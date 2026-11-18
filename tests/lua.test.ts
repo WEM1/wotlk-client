@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Lua, LuaError, LuaType } from "../src/lua/Lua.ts";
+
+test("Lua 5.1 runs, with setfenv, WoW's bit library and the client's number format", () => {
+  const vm = Lua.create();
+  try {
+    vm.run(`
+      result = { _VERSION, type(setfenv), bit.band(0xFF, 0x0F), bit.lshift(1, 4), tostring(1e15), tostring(1/0) }
+    `, "=test");
+    vm.getGlobal("result");
+    const values: string[] = [];
+    for (let index = 1; index <= 6; index++) {
+      vm.rawGetI(-1, index);
+      values.push(vm.toString(-1) ?? String(vm.toBoolean(-1)));
+      vm.pop(1);
+    }
+    vm.pop(1);
+    // MSVC's "%.14g", as Wow.exe prints numbers (tools/lua-wasm/BUILD.json patches).
+    assert.deepEqual(values, ["Lua 5.1", "function", "15", "16", "1e+015", "1.#INF"]);
+  } finally {
+    vm.close();
+  }
+});
+
+test("host functions take arguments and return results; their errors are Lua errors", () => {
+  const vm = Lua.create();
+  try {
+    vm.setGlobalFunction("Add", (lua) => {
+      lua.pushNumber(lua.argNumber(1) + lua.argNumber(2));
+      return 1;
+    });
+    vm.setGlobalFunction("Greet", (lua) => {
+      lua.pushString(`Hallo, ${lua.argString(1)} – äöü`);
+      lua.pushBoolean(true);
+      return 2;
+    });
+    vm.setGlobalFunction("Fail", (lua) => lua.raise("broken on purpose"));
+    vm.setGlobalFunction("Throw", () => { throw new Error("from JavaScript"); });
+    vm.run(`
+      sum = Add(2, 40)
+      text, flag = Greet("Welt")
+      okFail, failMessage = pcall(Fail)
+      okThrow, throwMessage = pcall(Throw)
+      okArg, argMessage = pcall(Add, "x")
+    `, "=test");
+    const read = (name: string) => {
+      vm.getGlobal(name);
+      const value = vm.type(-1) === LuaType.Boolean ? vm.toBoolean(-1) : vm.toString(-1);
+      vm.pop(1);
+      return value;
+    };
+    assert.equal(read("sum"), "42");
+    assert.equal(read("text"), "Hallo, Welt – äöü");
+    assert.equal(read("flag"), true);
+    assert.equal(read("okFail"), false);
+    assert.match(String(read("failMessage")), /broken on purpose/);
+    assert.equal(read("okThrow"), false);
+    assert.match(String(read("throwMessage")), /from JavaScript/);
+    assert.match(String(read("argMessage")), /bad argument #1 \(number expected, got string\)/);
+    assert.equal(vm.top(), 0, "the stack is balanced");
+  } finally {
+    vm.close();
+  }
+});
+
+test("compile and runtime errors throw LuaError with the chunk name and a traceback", () => {
+  const vm = Lua.create();
+  try {
+    assert.throws(() => vm.run("this is not lua", "@Interface\\GlueXML\\Broken.lua"), (error: unknown) =>
+      error instanceof LuaError && /Broken\.lua:1:/.test(error.message));
+    assert.throws(() => vm.run("local t = nil\nreturn t.field", "@Interface\\GlueXML\\Nil.lua"), (error: unknown) =>
+      error instanceof LuaError && /Nil\.lua:2: attempt to index local 't'/.test(error.message) && /stack traceback/.test(error.message));
+    assert.equal(vm.top(), 0);
+  } finally {
+    vm.close();
+  }
+});
+
+test("registry references keep a Lua function for later calls", () => {
+  const vm = Lua.create();
+  try {
+    vm.run("function Handler(a) return a * 2 end", "=test");
+    vm.getGlobal("Handler");
+    const ref = vm.ref();
+    vm.pushRef(ref);
+    vm.pushNumber(21);
+    vm.pcall(1, 1);
+    assert.equal(vm.toNumber(-1), 42);
+    vm.pop(1);
+    vm.unref(ref);
+  } finally {
+    vm.close();
+  }
+});

@@ -16,6 +16,11 @@ only after the review in [SPEC-M1.md §6](SPEC-M1.md). Every part that did is li
 | `src/net/WorldSession.ts` | `WorldClient.connect`, `SessionProtocol.buildAddonBlock`, `CharacterProtocol.parseCharacterList` | Ported, reduced to what Milestone 1 needs up to the character list. |
 | `tools/generate-protocol.ts` | — | New. Reads the enums straight from a sparse AzerothCore checkout in `.azerothcore/`; output git-ignored (GPL-derived). |
 
+| `src/lua/lua51.wasm`, `tools/lua-wasm/*`, `third_party/lua-5.1.5/` | same paths under `src/browser/lua/`, `tools/lua-wasm/`, `third_party/` | Taken as built: PUC Lua 5.1.5 (MIT) plus WoW's number formatting and `bit` library. The wasm's SHA-256 and all 57 source hashes match `tools/lua-wasm/BUILD.json`. Rebuilding needs wasi-sdk 34.0, which is not installed here. |
+| `src/lua/LuaWasm.ts` | `src/browser/lua/LuaWasm.ts` | Ported (the loader), old-project path handling removed. |
+| `src/lua/Lua.ts` | — | New typed API over the same C exports, replacing the old fengari-shaped facade (`LuaApi.ts`, `LuaShapes.ts`). |
+| `src/ui/Xml.ts` | — | New XML parser for interface files; parses every GlueXML file of both locales. |
+
 ## Reviewed and not taken
 
 | Old path | Why not |
