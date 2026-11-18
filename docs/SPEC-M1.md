@@ -1,0 +1,200 @@
+# Milestone 1 — Clean foundation: login to world, enGB/deDE
+
+**Status:** Draft for owner review. Nothing is built until the owner approves this document.
+**Date:** 18 Nov 2026 (revised after a source check the same day)
+**Repository:** `F:\wotlk-web` (new). The old project `F:\wotlk-browser-clean` is reference material only.
+
+## 1. Why a new repository
+
+The old project is about 400,000 lines of TypeScript built for a Russian client, a TSWoW dataset and
+a Spanish fork. Russian and Spanish text, Russian-only behavior and silent locale fallbacks are
+spread through it (3,261 code lines with Cyrillic alone, 18 Nov 2026). Cleaning it exposes the next
+problem with every fix. The new repository starts with the rules below in place; nothing enters it
+that breaks them.
+
+## 2. Owner decisions (fixed)
+
+1. A browser client for WoW 3.3.5a (build 12340) against AzerothCore, written in TypeScript.
+   Lua runs as C compiled to WebAssembly; a measured hot path may later move to Rust/WASM.
+2. enGB and deDE only. No Russian, no Spanish, anywhere. An unset or unknown locale is an error.
+3. No hand-written game text, in any language. Client text comes from the installed client's
+   enGB/deDE files; server text from AzerothCore's `*_locale` tables (with AzerothCore's own
+   base-row fallback) and AzerothCore's DBC data.
+4. A language switch behaves like WoW's `/reload`: loading screen, everything rebuilt in the new
+   language, no mixed languages afterwards. Same browser tab where possible.
+5. Browser-only text that has no client source (for example "gateway unreachable") is English and
+   is listed in `docs/BROWSER-TEXT.md`, so the list stays small and visible.
+
+## 3. The central design choice: run the client's own interface
+
+The original client builds its login screens from `Interface\GlueXML` and its in-game interface from
+`Interface\FrameXML`, both XML and Lua inside the locale's MPQ chain. The new client does the same:
+it runs those files unchanged in a Lua 5.1 virtual machine and draws the widgets they create.
+
+Consequences:
+
+- Every interface text is the client's own, in the language of the MPQ chain that was loaded.
+- A language switch is "load the other chain and run the interface again".
+- The browser implements what the original `Wow.exe` provides to the interface: the widget API, the
+  layout engine, events, CVars, saved variables, key bindings, and the unit/network functions. It
+  does not add interface text.
+
+### 3.1 How the interface is drawn and used
+
+- **Rendering:** one WebGL canvas for the interface (in M2 the 3D world draws below it in the same
+  page). Textures, texture coordinates, vertex colors, blend modes and gradients map onto WebGL the
+  way the original client draws them.
+- **Layout:** the client's model — anchors, strata and frame levels, the 768-unit-high UI coordinate
+  space and UI scale — implemented as one layout engine, not per window.
+- **Text:** the client's own fonts (`Fonts\*.ttf` from the locale's chain) loaded as web fonts and
+  rasterized into a glyph atlas. Every text that reaches the screen passes through the FontString
+  layer, which is also where the acceptance scan (§7) reads it.
+- **Text input:** an EditBox with focus is backed by a hidden HTML input, so keyboard layouts,
+  umlauts and dead keys work like in any browser field.
+- **Textures:** BLP files (palette, DXT1/3/5) are fetched raw from the gateway and decoded in the
+  browser.
+- **CVars and saved variables:** stored per account and character in the browser (IndexedDB), in the
+  same shape as the client's `WTF` files, so the interface's own `SavedVariables` work.
+
+## 4. Architecture
+
+### 4.1 Gateway (Node.js)
+
+- **Session proxy:** WebSocket ↔ TCP for the authserver and worldserver, byte-exact.
+- **Client data service:** reads the installed client's MPQ chain for one locale.
+  - The locale is in the path: `/v1/enGB/file?path=…`, `/v1/deDE/dbc/…`. It is part of every cache
+    key by construction; a request without a supported locale is a 400.
+  - Files are served as stored in the MPQ (Lua, XML, TOC, TTF, BLP); nothing is rewritten.
+  - DBC data comes from the client chain, never from AzerothCore's server DBCs.
+- **Network:** binds to `127.0.0.1`, checks the request origin. Ports do not collide with the old
+  project: gateway `8092`, web `5174`.
+- No dataset, no TSWoW, no module system.
+
+### 4.2 Browser
+
+| Part | Responsibility |
+| --- | --- |
+| `app/AppController` | The one owner of application state: `Boot → Glue(locale) → World(locale, session) → …`. Performs every transition, including the language switch. |
+| `net/` | SRP6 logon, realm list, world header encryption, packet framing. |
+| `protocol/` | Opcodes and enums generated from the AzerothCore source. |
+| `world/` | Session state M1 needs: character list, the player's update fields, name cache, chat. |
+| `lua/` | Lua 5.1.5 in WebAssembly. |
+| `ui/` | XML loader, widget tree, layout engine, events, the client API, the WebGL interface renderer. |
+| `config/` | CVars, saved variables, key bindings (IndexedDB). |
+| `data/` | Typed clients for the gateway's locale routes; every instance is bound to one locale. |
+
+### 4.3 Language switch and session lifecycle
+
+1. The selected locale is stored; a loading screen covers the page.
+2. In the world: a normal logout; the world session ends.
+3. The Lua VM, the widget tree and every locale-bound data client are disposed, not reused.
+4. The new locale's chain is loaded and GlueXML runs again: the login screen in the new language,
+   account name filled in.
+5. The player logs in again. The logon challenge carries the new locale; AzerothCore writes it to
+   `account.locale` and the next world session answers in it.
+6. The loading screen is removed only when the new interface is ready. On failure the result is a
+   usable login screen in the new locale.
+
+Verified in the AzerothCore source (`authserver/Server/AuthSession.cpp`): only the normal logon
+stores the locale; the password-less reconnect (`HandleReconnectProof`) does not. A switch therefore
+needs the password once. It is not stored to avoid that prompt.
+
+### 4.4 Server text built from AzerothCore's DBCs
+
+Some server messages are assembled from AzerothCore's own DBC files rather than `*_locale` tables:
+zone channel names, `/who` zone names, battleground names, mail templates, auction suffixes.
+AzerothCore's data volume currently has English DBCs only, so these come out English in a deDE
+session.
+
+Verified in the AzerothCore source (`game/DataStores/DBCStores.cpp:225-241`): AzerothCore loads
+additional locale strings from `data/dbc/<locale>/<file>.dbc` when that folder exists. Copying the
+deDE client's `DBFilesClient` files to `data/dbc/deDE/` makes these messages German. This changes
+the server's data volume (shared with the old project), so it needs the owner's approval (§8).
+
+## 5. Milestone 1 scope
+
+**In scope**
+
+- Gateway: session proxy and the client data service.
+- GlueXML from the client: login, realm list, character selection, enter world, the language choice
+  on the login screen.
+- In the world: FrameXML from the client with the base interface (chat frames, player frame, action
+  bar, micro menu, game menu, logout). Chat and system messages in both directions.
+- The language switch on the login screen and in the world (§4.3).
+- Error paths: wrong password, gateway down, server down; each shows the client's own message where
+  the client has one.
+
+**Performance targets** (measured on this machine and reported, not assumed):
+
+- Login screen interactive within 3 s of page load with warm caches.
+- World interface ready within 5 s after the server confirms the login.
+- After that, no frame longer than 50 ms while idle in the world (the old client's load spike).
+
+**Out of scope for M1**
+
+- 3D world rendering. The world is an empty background behind the interface, and model frames on the
+  glue screens draw nothing (the login screen has no animated background yet).
+- Sound and music, add-ons, gameplay windows beyond the base interface, Electron, distribution.
+
+**Later milestones (direction, not commitments):** M2 the 3D world (terrain, buildings, models,
+camera, movement); M3 targeting, spells and combat with their interface; M4 dungeon and raid content,
+up to boss training in ICC.
+
+## 6. Reusing code from the old project
+
+Nothing is copied wholesale. A part enters only after a review that checks:
+
+- no Cyrillic, no Spanish, no `ruRU`/`esES`/`esMX`, no locale default or fallback;
+- no TSWoW, dataset or old-machine paths (`F:\Circle`, Tswow installs);
+- no code derived from WoWee (its license adds a commercial restriction; the old `NOTICE.md` marks
+  Wowee-influenced rendering and interaction code);
+- tests rewritten against enGB/deDE source data, not copied with their expectations.
+
+Each reused part is recorded in `docs/PORTING.md` with its source path and commit.
+
+Candidates for M1, all small and self-contained:
+
+| Old path | What | Size |
+| --- | --- | --- |
+| `tools/lua-wasm/` + `src/browser/lua/` | Reproducible PUC Lua 5.1.5 WebAssembly build (wasi-sdk) and its binding | ~1,000 lines + build script |
+| `src/auth/` | SRP6 and SHA-1 for the logon | ~510 lines |
+| `src/transport/`, `src/protocol/` | World header crypt and packet framing | ~600 lines |
+| `tools/mpq.mjs` | MPQ chain reading over `@wowserhq/stormjs` (MIT) | ~570 lines |
+| `tools/generate-protocol.mjs` | Opcodes and enums from the AzerothCore source | review needed |
+
+Not reused: the FrameXML "seam" layers, hand-built windows, settings model, DOM renderer and 3D
+renderer of the old project.
+
+The AzerothCore source for the protocol generator is a fresh checkout inside the new repository
+(git-ignored), not the old project's copy.
+
+## 7. Tooling and acceptance
+
+**Tooling:** Node.js 22+, TypeScript in strict mode, Vite, `node:test`. Client-derived data is never
+committed (`.gitignore` from the first commit).
+
+**Acceptance criteria for M1:**
+
+1. With deDE selected, from the login screen to the world and back, every visible text is German:
+   checked in the running browser, plus an automated check over the FontString layer that reports
+   any text that is not in the deDE client files or the server's answers.
+2. The same in enGB.
+3. A switch on the login screen and a switch in the world each end in the new language only, without
+   a page reload in the normal case.
+4. `git grep` finds no Cyrillic and no `ruRU`/`esES`/`esMX`, except the DBC format's fixed locale-slot
+   list.
+5. Type check and tests pass; each feature has a browser check against the running AzerothCore.
+6. The performance targets in §5 are measured and reported.
+
+## 8. Decisions needed from the owner before building
+
+Each with a recommendation:
+
+1. **Repository:** `F:\wotlk-web`, local only for now. *Recommended.*
+2. **Server stack:** keep using the existing AzerothCore containers unchanged for M1; move their
+   runtime config out of `F:\wotlk-browser` later, with separate approval. *Recommended.*
+3. **German server text (§4.4):** copy the deDE client's DBC files into AzerothCore's data volume
+   under `dbc/deDE/` and restart the worldserver. *Recommended*, before the M1 acceptance check.
+4. **Test account:** a dedicated AzerothCore account for automated browser checks, so tests can log
+   in without your password. You create it, or approve that I create it in the auth database.
+   *Recommended*; without it you do the login step of each check yourself.

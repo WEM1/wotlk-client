@@ -1,0 +1,28 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Client-derived data and caches: never committed (game files belong to their owners)
+data/
+*.mpq
+*.MPQ
+*.dbc
+*.blp
+
+# The AzerothCore source used by the protocol generator (its own git checkout)
+.azerothcore/
+
+# Local configuration and secrets
+.env
+.env.local
+*.local.json
+
+# Editors and OS
+.vscode/
+.idea/
+*.log
+Thumbs.db
+.DS_Store
+
+# Generated from GPL-2.0 AzerothCore headers by tools/generate-protocol.ts
+src/generated/
