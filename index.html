@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WoW 3.3.5a</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+    #screen { display: block; width: 100vw; height: 100vh; }
+    #status, #locale-chooser {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; gap: 16px;
+      color: #ccc; font: 16px system-ui, sans-serif;
+    }
+    [hidden] { display: none !important; }
+    #locale-chooser button { font: inherit; padding: 10px 22px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <canvas id="screen"></canvas>
+  <div id="status" hidden></div>
+  <div id="locale-chooser" hidden>
+    <button data-locale="enGB">enGB</button>
+    <button data-locale="deDE">deDE</button>
+  </div>
+  <script type="module" src="/src/browser/main.ts"></script>
+</body>
+</html>

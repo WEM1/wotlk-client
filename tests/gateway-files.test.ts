@@ -26,7 +26,7 @@ test("the env file parser reads KEY=value and ignores comments", () => {
 
 test("/v1/<locale>/file serves each locale's own interface files", withClient, async (t) => {
   const files = new ClientFiles(CLIENT_DIR);
-  const server = createGatewayServer({ files, allowedOrigins: [ORIGIN] });
+  const server = createGatewayServer({ files, allowedOrigins: [ORIGIN], clientDirectory: CLIENT_DIR });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
@@ -60,4 +60,10 @@ test("/v1/<locale>/file serves each locale's own interface files", withClient, a
   assert.equal((await get("/v1/deDE/file?path=Interface/GlueXML/GlueStrings.lua", "http://evil.test")).status, 403);
   assert.equal((await get("/v1/deDE/file?path=Interface/GlueXML/GlueStrings.lua", null)).status, 403);
   assert.equal((await get("/health", null)).status, 200);
+
+  // The client's own Config.wtf, for the initial CVars.
+  const config = await get("/v1/config");
+  assert.equal(config.status, 200);
+  assert.equal(typeof (await config.json() as Record<string, string>)["readTOS"], "string");
+  assert.equal((await get("/v1/config", "http://evil.test")).status, 403);
 });

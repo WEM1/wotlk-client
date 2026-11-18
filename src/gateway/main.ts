@@ -5,7 +5,7 @@ import { attachSessionProxy } from "./SessionProxy.ts";
 
 const config = loadGatewayConfig();
 const files = new ClientFiles(config.clientDirectory);
-const server = createGatewayServer({ files, allowedOrigins: config.allowedOrigins });
+const server = createGatewayServer({ files, allowedOrigins: config.allowedOrigins, clientDirectory: config.clientDirectory });
 const sockets = attachSessionProxy(server, { auth: config.auth, world: config.world, allowedOrigins: config.allowedOrigins });
 server.listen(config.port, config.host, () => {
   console.log(`gateway listening on http://${config.host}:${config.port} (client ${config.clientDirectory})`);

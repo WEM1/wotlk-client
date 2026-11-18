@@ -6,4 +6,7 @@ words for must use the client's words instead.
 
 | Where | Text | Why the client has no words for it |
 | --- | --- | --- |
-| — | — | Nothing yet. |
+| `index.html` locale chooser | `enGB`, `deDE` | Locale codes, shown before any client file is loaded (the language decides which files to load). |
+| `src/browser/main.ts` | `Loading…` | Shown while the gateway delivers the client's files, before the client's interface exists. |
+| `src/browser/main.ts` | `Could not start: <reason>` | The page failed before the client's interface could run (gateway unreachable, WebGL missing). |
+| `src/gateway/SessionProxy.ts` close reasons | `authserver unreachable`, `worldserver unreachable`, `… connection failed`, `… closed the connection` | Gateway connection states; the client's own dialogs replace them once the login is wired (they are not shown to the player yet). |

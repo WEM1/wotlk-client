@@ -26,3 +26,6 @@ Thumbs.db
 
 # Generated from GPL-2.0 AzerothCore headers by tools/generate-protocol.ts
 src/generated/
+
+# Local tool settings
+.claude/

@@ -428,6 +428,7 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     let text = self.state.get("fontString") as FontString | undefined;
     if (!text) {
       text = runtime.newFontString(undefined, self);
+      text.layer = "OVERLAY"; // above the button's state textures
       text.anchors = [{ point: "CENTER", relativeTo: self, relativePoint: "CENTER", x: 0, y: 0 }];
       text.font.parentFont = self.state.get("normalFont") as FontObject | undefined;
       self.state.set("fontString", text);

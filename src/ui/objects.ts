@@ -152,6 +152,8 @@ export class Frame extends Region {
 
   constructor(type: WidgetType, name: string | undefined) {
     super(type, name);
+    // Interactive widgets take the mouse without enableMouse, as in the client.
+    this.mouseEnabled = type === "Button" || type === "CheckButton" || type === "EditBox" || type === "Slider";
   }
 
   effectiveScale(): number {

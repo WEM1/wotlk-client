@@ -109,6 +109,16 @@ export class UiLoader implements CreateHooks {
 
   // ------------------------------------------------------------------ running
 
+  /** The font files the fetched XML names (`font="Fonts\…"`), to load before any script measures text. */
+  fontFiles(): Set<string> {
+    const files = new Set<string>();
+    for (const [path, text] of this.#files) {
+      if (!path.endsWith(".xml")) continue;
+      for (const match of text.matchAll(/\bfont\s*=\s*"([^"]+\.ttf)"/gi)) files.add(match[1]!);
+    }
+    return files;
+  }
+
   /** Runs the files of `fetchToc` in order. Errors are reported to the runtime; loading goes on. */
   run(order: readonly string[]): void {
     for (const path of order) this.#runFile(path);
@@ -318,7 +328,8 @@ export class UiLoader implements CreateHooks {
           break;
         }
         case "ButtonText": {
-          const text = this.#fontString(item, frame, "ARTWORK", file);
+          // A button's text is drawn above its state textures.
+          const text = this.#fontString(item, frame, "OVERLAY", file);
           if (text) {
             const previous = frame.state.get("fontString") as FontString | undefined;
             if (previous && previous !== text) frame.regions.splice(frame.regions.indexOf(previous), 1);
@@ -367,6 +378,7 @@ export class UiLoader implements CreateHooks {
     let text = frame.state.get("fontString") as FontString | undefined;
     if (!text) {
       text = this.#runtime.newFontString(this.#name("$parentText", frame), frame);
+      text.layer = "OVERLAY"; // above the button's state textures
       text.anchors = [{ point: "CENTER", relativeTo: frame, relativePoint: "CENTER", x: 0, y: 0 }];
       text.font.parentFont = frame.state.get("normalFont") as FontObject | undefined;
       frame.state.set("fontString", text);
