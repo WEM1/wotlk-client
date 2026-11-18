@@ -1,0 +1,577 @@
+// Loads an interface (GlueXML or FrameXML) from its TOC: every file is fetched first, then run in
+// order — Lua files as chunks, XML files as frames, regions, fonts and templates.
+
+import { FRAME_POINTS, FontObject, FontString, Frame, Texture, WIDGET_TYPES, type Anchor, type Color,
+  type DrawLayer, type FramePoint, type Region, type WidgetType } from "./objects.ts";
+import type { CreateHooks } from "./methods.ts";
+import type { UiRuntime } from "./UiRuntime.ts";
+import { parseXml, type XmlElement } from "./Xml.ts";
+
+/** Reads one client file (backslash path); `undefined` when the client has no such file. */
+export type ReadFile = (path: string) => Promise<string | undefined>;
+
+const WIDGETS = new Set<string>(WIDGET_TYPES);
+const TEXTURE_ELEMENTS: Readonly<Record<string, [key: string, layer: DrawLayer]>> = {
+  NormalTexture: ["normalTexture", "ARTWORK"], PushedTexture: ["pushedTexture", "ARTWORK"],
+  HighlightTexture: ["highlightTexture", "HIGHLIGHT"], DisabledTexture: ["disabledTexture", "ARTWORK"],
+  CheckedTexture: ["checkedTexture", "OVERLAY"], DisabledCheckedTexture: ["disabledCheckedTexture", "OVERLAY"],
+  ThumbTexture: ["thumbTexture", "OVERLAY"], BarTexture: ["barTexture", "ARTWORK"],
+};
+const FONT_ELEMENTS: Readonly<Record<string, string>> = {
+  NormalFont: "normalFont", HighlightFont: "highlightFont", DisabledFont: "disabledFont",
+};
+
+/** `a\b\..\c.lua` → `a\c.lua`; the client's paths are case-insensitive backslash paths. */
+export function normalizePath(path: string): string {
+  const parts: string[] = [];
+  for (const part of path.replaceAll("/", "\\").split("\\")) {
+    if (part === "..") parts.pop();
+    else if (part !== "." && part !== "") parts.push(part);
+  }
+  return parts.join("\\");
+}
+
+const directoryOf = (path: string) => path.slice(0, path.lastIndexOf("\\") + 1);
+const bool = (value: string | undefined) => value?.toLowerCase() === "true";
+const number = (value: string | undefined, fallback = 0) => {
+  const parsed = Number(value);
+  return value !== undefined && Number.isFinite(parsed) ? parsed : fallback;
+};
+const child = (element: XmlElement, name: string) => element.children.find((c) => c.name === name);
+
+function dimension(element: XmlElement | undefined): { x: number; y: number } | undefined {
+  if (!element) return undefined;
+  const abs = child(element, "AbsDimension");
+  if (abs) return { x: number(abs.attributes.get("x")), y: number(abs.attributes.get("y")) };
+  if (element.attributes.has("x") || element.attributes.has("y")) {
+    return { x: number(element.attributes.get("x")), y: number(element.attributes.get("y")) };
+  }
+  return undefined;
+}
+
+function inset(element: XmlElement | undefined): { left: number; right: number; top: number; bottom: number } | undefined {
+  if (!element) return undefined;
+  const source = child(element, "AbsInset") ?? element;
+  const side = (name: string) => number(source.attributes.get(name));
+  return { left: side("left"), right: side("right"), top: side("top"), bottom: side("bottom") };
+}
+
+function absValue(element: XmlElement | undefined): number | undefined {
+  if (!element) return undefined;
+  const value = child(element, "AbsValue")?.attributes.get("val") ?? element.attributes.get("val");
+  return value === undefined ? undefined : number(value);
+}
+
+function color(element: XmlElement | undefined): Color | undefined {
+  if (!element) return undefined;
+  const channel = (name: string, fallback: number) => number(element.attributes.get(name), fallback);
+  return { r: channel("r", 0), g: channel("g", 0), b: channel("b", 0), a: channel("a", 1) };
+}
+
+export class UiLoader implements CreateHooks {
+  readonly #runtime: UiRuntime;
+  readonly #files = new Map<string, string>();
+  readonly #fonts = new Map<string, FontObject>();
+  readonly #unknown = new Set<string>();
+
+  constructor(runtime: UiRuntime) {
+    this.#runtime = runtime;
+  }
+
+  // ------------------------------------------------------------------ fetching
+
+  /** Fetches the TOC and everything it reaches (XML `Script`/`Include` files); answers the run order. */
+  async fetchToc(tocPath: string, read: ReadFile): Promise<string[]> {
+    const toc = await read(tocPath);
+    if (toc === undefined) throw new Error(`The client has no ${tocPath}`);
+    const directory = directoryOf(tocPath);
+    const order = toc.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"))
+      .map((entry) => normalizePath(directory + entry));
+    const pending = [...order];
+    const seen = new Set<string>();
+    while (pending.length > 0) {
+      const batch = pending.splice(0).filter((path) => !seen.has(path.toLowerCase()));
+      for (const path of batch) seen.add(path.toLowerCase());
+      const texts = await Promise.all(batch.map((path) => read(path)));
+      batch.forEach((path, index) => {
+        const text = texts[index];
+        if (text === undefined) return;
+        this.#files.set(path.toLowerCase(), text);
+        if (path.toLowerCase().endsWith(".xml")) {
+          for (const match of text.matchAll(/<(?:Script|Include)\s[^>]*\bfile\s*=\s*"([^"]+)"/g)) {
+            pending.push(normalizePath(directoryOf(path) + match[1]!));
+          }
+        }
+      });
+    }
+    return order;
+  }
+
+  // ------------------------------------------------------------------ running
+
+  /** Runs the files of `fetchToc` in order. Errors are reported to the runtime; loading goes on. */
+  run(order: readonly string[]): void {
+    for (const path of order) this.#runFile(path);
+  }
+
+  #runFile(path: string): void {
+    const text = this.#files.get(path.toLowerCase());
+    if (text === undefined) {
+      this.#runtime.report(`${path}: file not found`);
+      return;
+    }
+    if (path.toLowerCase().endsWith(".lua")) {
+      try {
+        this.#runtime.lua.run(text, `@${path}`);
+      } catch (error) {
+        this.#runtime.report(error instanceof Error ? error.message : String(error));
+      }
+    } else if (path.toLowerCase().endsWith(".xml")) {
+      let root: XmlElement;
+      try {
+        root = parseXml(text, path);
+      } catch (error) {
+        this.#runtime.report(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      this.#ui(root, path);
+    }
+  }
+
+  #ui(root: XmlElement, file: string): void {
+    for (const element of root.children) {
+      switch (element.name) {
+        case "Script": {
+          const source = element.attributes.get("file");
+          if (source) this.#runFile(normalizePath(directoryOf(file) + source));
+          if (element.text.trim()) {
+            try {
+              this.#runtime.lua.run(`${"\n".repeat(element.line - 1)}${element.text}`, `@${file}`);
+            } catch (error) {
+              this.#runtime.report(error instanceof Error ? error.message : String(error));
+            }
+          }
+          break;
+        }
+        case "Include": {
+          const source = element.attributes.get("file");
+          if (source) this.#runFile(normalizePath(directoryOf(file) + source));
+          break;
+        }
+        case "Font":
+          this.#font(element, file);
+          break;
+        case "Texture":
+        case "FontString":
+          if (bool(element.attributes.get("virtual"))) this.#template(element, file);
+          else this.#warn(file, element, `a top-level ${element.name} without a parent is not supported`);
+          break;
+        default:
+          if (WIDGETS.has(element.name)) this.#frame(element, undefined, file);
+          else this.#warnOnce(element.name, file, element);
+      }
+    }
+  }
+
+  #template(element: XmlElement, file: string): void {
+    const name = element.attributes.get("name");
+    if (!name) return this.#warn(file, element, "a virtual element without a name");
+    this.#runtime.templates.set(name.toLowerCase(), { element, file });
+  }
+
+  #warn(file: string, element: XmlElement, message: string): void {
+    this.#runtime.report(`${file}:${element.line}: ${message}`);
+  }
+
+  #warnOnce(name: string, file: string, element: XmlElement): void {
+    if (this.#unknown.has(name)) return;
+    this.#unknown.add(name);
+    this.#warn(file, element, `element <${name}> is not supported yet`);
+  }
+
+  /** Templates named in `inherits`, outermost first: each one's own `inherits` before it. */
+  #inheritance(inherits: string | undefined, file: string, element: XmlElement, seen = new Set<string>()): { element: XmlElement; file: string }[] {
+    const chain: { element: XmlElement; file: string }[] = [];
+    for (const raw of (inherits ?? "").split(",")) {
+      const name = raw.trim();
+      if (!name) continue;
+      const template = this.#runtime.templates.get(name.toLowerCase());
+      if (!template) {
+        if (!this.#fonts.has(name.toLowerCase())) this.#warn(file, element, `unknown template "${name}"`);
+        continue;
+      }
+      if (seen.has(name.toLowerCase())) continue;
+      seen.add(name.toLowerCase());
+      chain.push(...this.#inheritance(template.element.attributes.get("inherits"), template.file, template.element, seen), template);
+    }
+    return chain;
+  }
+
+  #name(raw: string | undefined, parent: Frame | undefined): string | undefined {
+    if (!raw) return undefined;
+    return raw.replace(/\$parent/gi, parent?.name ?? "");
+  }
+
+  #text(value: string): string {
+    return this.#runtime.globalString(value) ?? value;
+  }
+
+  // ------------------------------------------------------------------ frames
+
+  /** A frame from XML (or registers it as a template); runs its OnLoad after its children. */
+  #frame(element: XmlElement, parent: Frame | undefined, file: string): Frame | undefined {
+    if (bool(element.attributes.get("virtual"))) {
+      this.#template(element, file);
+      return undefined;
+    }
+    const parentName = element.attributes.get("parent");
+    let actualParent = parent;
+    if (parentName) {
+      const named = this.#lookup(this.#name(parentName, parent) ?? parentName);
+      if (named instanceof Frame) actualParent = named;
+      else this.#warn(file, element, `parent "${parentName}" does not exist`);
+    }
+    const frame = this.#runtime.newFrame(element.name as WidgetType, this.#name(element.attributes.get("name"), actualParent), actualParent);
+    this.#applyFrame(frame, element, file);
+    this.#runtime.callScript(frame, "OnLoad");
+    return frame;
+  }
+
+  /** Templates first, then the element itself: later attributes and children add to or replace earlier ones. */
+  #applyFrame(frame: Frame, element: XmlElement, file: string): void {
+    for (const template of this.#inheritance(element.attributes.get("inherits"), file, element)) {
+      this.#frameAttributes(frame, template.element);
+      this.#frameChildren(frame, template.element, template.file);
+    }
+    this.#frameAttributes(frame, element);
+    this.#frameChildren(frame, element, file);
+  }
+
+  #frameAttributes(frame: Frame, element: XmlElement): void {
+    const a = element.attributes;
+    if (a.has("hidden")) frame.shown = !bool(a.get("hidden"));
+    if (bool(a.get("setAllPoints"))) this.#setAllPoints(frame);
+    if (a.has("toplevel")) frame.toplevel = bool(a.get("toplevel"));
+    if (a.has("movable")) frame.movable = bool(a.get("movable"));
+    if (a.has("enableMouse")) frame.mouseEnabled = bool(a.get("enableMouse"));
+    if (a.has("enableKeyboard")) frame.keyboardEnabled = bool(a.get("enableKeyboard"));
+    if (a.has("clampedToScreen")) frame.clampedToScreen = bool(a.get("clampedToScreen"));
+    if (a.has("frameStrata")) frame.strata = a.get("frameStrata")!.toUpperCase() as Frame["strata"];
+    if (a.has("frameLevel")) frame.level = number(a.get("frameLevel"));
+    if (a.has("id")) frame.id = number(a.get("id"));
+    if (a.has("alpha")) frame.alpha = number(a.get("alpha"), 1);
+    if (a.has("scale")) frame.scale = number(a.get("scale"), 1);
+    if (a.has("text")) this.#buttonText(frame).text = this.#text(a.get("text")!);
+    if (a.has("letters")) frame.state.set("maxLetters", number(a.get("letters")));
+    for (const key of ["password", "numeric", "autoFocus", "multiLine"]) {
+      if (a.has(key)) frame.state.set(key, bool(a.get(key)));
+    }
+    if (a.has("historyLines")) frame.state.set("historyLines", number(a.get("historyLines")));
+    if (a.has("orientation")) frame.state.set("orientation", a.get("orientation")!.toUpperCase());
+    if (a.has("minValue")) frame.state.set("min", number(a.get("minValue")));
+    if (a.has("maxValue")) frame.state.set("max", number(a.get("maxValue")));
+    if (a.has("defaultValue")) frame.state.set("value", number(a.get("defaultValue")));
+    if (a.has("valueStep")) frame.state.set("step", number(a.get("valueStep")));
+    if (a.has("hyperlinkFormat")) frame.state.set("hyperlinkFormat", a.get("hyperlinkFormat"));
+    if (a.has("checked")) frame.state.set("checked", bool(a.get("checked")));
+  }
+
+  #frameChildren(frame: Frame, element: XmlElement, file: string): void {
+    for (const item of element.children) {
+      switch (item.name) {
+        case "Size": {
+          const size = dimension(item);
+          if (size) { frame.width = size.x; frame.height = size.y; }
+          break;
+        }
+        case "Anchors": this.#anchors(frame, item, frame.parent); break;
+        case "Layers":
+          for (const layer of item.children) {
+            const level = (layer.attributes.get("level") ?? "ARTWORK").toUpperCase() as DrawLayer;
+            for (const region of layer.children) {
+              if (region.name === "Texture") this.#texture(region, frame, level, file);
+              else if (region.name === "FontString") this.#fontString(region, frame, level, file);
+            }
+          }
+          break;
+        case "Frames":
+          for (const nested of item.children) {
+            if (WIDGETS.has(nested.name)) this.#frame(nested, frame, file);
+            else this.#warnOnce(nested.name, file, nested);
+          }
+          break;
+        case "Scripts": this.#scripts(frame, item, file); break;
+        case "Backdrop": this.#backdrop(frame, item); break;
+        case "HitRectInsets": {
+          const insets = inset(item);
+          if (insets) frame.hitRectInsets = insets;
+          break;
+        }
+        case "TextInsets": {
+          const insets = inset(item);
+          if (insets) frame.state.set("textInsets", [insets.left, insets.right, insets.top, insets.bottom]);
+          break;
+        }
+        case "PushedTextOffset": {
+          const offset = dimension(child(item, "Offset") ?? item);
+          if (offset) frame.state.set("pushedTextOffset", offset);
+          break;
+        }
+        case "ButtonText": {
+          const text = this.#fontString(item, frame, "ARTWORK", file);
+          if (text) {
+            const previous = frame.state.get("fontString") as FontString | undefined;
+            if (previous && previous !== text) frame.regions.splice(frame.regions.indexOf(previous), 1);
+            text.font.parentFont ??= frame.state.get("normalFont") as FontObject | undefined;
+            frame.state.set("fontString", text);
+          }
+          break;
+        }
+        case "FontString":
+        case "FontStringHeader1":
+        case "FontStringHeader2":
+        case "FontStringHeader3": {
+          // An EditBox's or SimpleHTML's own font.
+          const font = (frame.state.get("font") as FontObject | undefined) ?? new FontObject(undefined);
+          frame.state.set("font", font);
+          this.#fontProperties(font, item, file);
+          break;
+        }
+        case "ScrollChild":
+          for (const nested of item.children) {
+            const scrollChild = WIDGETS.has(nested.name) ? this.#frame(nested, frame, file) : undefined;
+            if (scrollChild) frame.state.set("scrollChild", scrollChild);
+          }
+          break;
+        case "FogColor": frame.state.set("model.SetFogColor", color(item)); break;
+        default:
+          if (item.name in TEXTURE_ELEMENTS) {
+            const [key, layer] = TEXTURE_ELEMENTS[item.name]!;
+            const texture = this.#texture(item, frame, layer, file);
+            if (texture) frame.state.set(key, texture);
+          } else if (item.name in FONT_ELEMENTS) {
+            const font = this.#lookupFont(item.attributes.get("style"));
+            if (font) {
+              frame.state.set(FONT_ELEMENTS[item.name]!, font);
+              if (item.name === "NormalFont") {
+                const text = frame.state.get("fontString") as FontString | undefined;
+                if (text) text.font.parentFont = font;
+              }
+            }
+          } else this.#warnOnce(item.name, file, item);
+      }
+    }
+  }
+
+  #buttonText(frame: Frame): FontString {
+    let text = frame.state.get("fontString") as FontString | undefined;
+    if (!text) {
+      text = this.#runtime.newFontString(this.#name("$parentText", frame), frame);
+      text.anchors = [{ point: "CENTER", relativeTo: frame, relativePoint: "CENTER", x: 0, y: 0 }];
+      text.font.parentFont = frame.state.get("normalFont") as FontObject | undefined;
+      frame.state.set("fontString", text);
+    }
+    return text;
+  }
+
+  #setAllPoints(region: Region): void {
+    region.anchors = [
+      { point: "TOPLEFT", relativeTo: region.parent, relativePoint: "TOPLEFT", x: 0, y: 0 },
+      { point: "BOTTOMRIGHT", relativeTo: region.parent, relativePoint: "BOTTOMRIGHT", x: 0, y: 0 },
+    ];
+  }
+
+  #anchors(region: Region, element: XmlElement, parent: Frame | undefined): void {
+    for (const item of element.children) {
+      if (item.name !== "Anchor") continue;
+      const a = item.attributes;
+      const at = a.get("point")?.toUpperCase();
+      if (!(FRAME_POINTS as readonly string[]).includes(at ?? "")) continue;
+      const relativeName = this.#name(a.get("relativeTo"), parent);
+      const relative = relativeName ? this.#lookup(relativeName) : undefined;
+      const offset = dimension(child(item, "Offset")) ?? { x: number(a.get("x")), y: number(a.get("y")) };
+      const anchor: Anchor = {
+        point: at as FramePoint,
+        relativeTo: relativeName ? (relative as Region | undefined) : parent,
+        relativePoint: ((a.get("relativePoint")?.toUpperCase() ?? at) as FramePoint),
+        x: offset.x,
+        y: offset.y,
+      };
+      if (relativeName && !relative) anchor.relativeName = relativeName;
+      region.anchors = region.anchors.filter((existing) => existing.point !== anchor.point);
+      region.anchors.push(anchor);
+    }
+  }
+
+  #lookup(name: string): Region | undefined {
+    const vm = this.#runtime.lua;
+    vm.getGlobal(name);
+    const object = this.#runtime.objectAt(-1);
+    vm.pop(1);
+    return object instanceof Frame || object instanceof Texture || object instanceof FontString ? object : undefined;
+  }
+
+  #scripts(frame: Frame, element: XmlElement, file: string): void {
+    for (const item of element.children) {
+      const functionName = item.attributes.get("function");
+      if (functionName) {
+        const vm = this.#runtime.lua;
+        vm.getGlobal(functionName);
+        if (vm.isNoneOrNil(-1)) {
+          vm.pop(1);
+          this.#warn(file, item, `${item.name} function "${functionName}" is not defined`);
+          continue;
+        }
+        this.#runtime.setScript(frame, item.name, vm.ref());
+      } else if (item.text.trim()) {
+        const ref = this.#runtime.compileHandler(item.name, item.text, file, item.line);
+        if (ref >= 0) this.#runtime.setScript(frame, item.name, ref);
+      }
+    }
+  }
+
+  #backdrop(frame: Frame, element: XmlElement): void {
+    const a = element.attributes;
+    frame.backdrop = {
+      bgFile: a.get("bgFile"), edgeFile: a.get("edgeFile"), tile: bool(a.get("tile")),
+      tileSize: absValue(child(element, "TileSize")) ?? 0, edgeSize: absValue(child(element, "EdgeSize")) ?? 0,
+      insets: inset(child(element, "BackgroundInsets")) ?? { left: 0, right: 0, top: 0, bottom: 0 },
+      color: color(child(element, "Color")) ?? { r: 1, g: 1, b: 1, a: 1 },
+      borderColor: color(child(element, "BorderColor")) ?? { r: 1, g: 1, b: 1, a: 1 },
+    };
+  }
+
+  // ------------------------------------------------------------------ regions
+
+  #regionCommon(region: Region, element: XmlElement, parent: Frame): void {
+    const a = element.attributes;
+    if (a.has("hidden")) region.shown = !bool(a.get("hidden"));
+    if (bool(a.get("setAllPoints"))) this.#setAllPoints(region);
+    if (a.has("alpha")) region.alpha = number(a.get("alpha"), 1);
+    const size = dimension(child(element, "Size"));
+    if (size) { region.width = size.x; region.height = size.y; }
+    const anchors = child(element, "Anchors");
+    if (anchors) this.#anchors(region, anchors, parent);
+  }
+
+  #texture(element: XmlElement, parent: Frame, layer: DrawLayer, file: string): Texture | undefined {
+    if (bool(element.attributes.get("virtual"))) {
+      this.#template(element, file);
+      return undefined;
+    }
+    const texture = this.#runtime.newTexture(this.#name(element.attributes.get("name"), parent), parent);
+    texture.layer = layer;
+    for (const source of [...this.#inheritance(element.attributes.get("inherits"), file, element).map((t) => t.element), element]) {
+      this.#regionCommon(texture, source, parent);
+      const a = source.attributes;
+      if (a.has("file")) texture.file = a.get("file");
+      if (a.has("alphaMode")) texture.blendMode = a.get("alphaMode")!.toUpperCase();
+      const coords = child(source, "TexCoords");
+      if (coords) {
+        const side = (name: string, fallback: number) => number(coords.attributes.get(name), fallback);
+        const [left, right, top, bottom] = [side("left", 0), side("right", 1), side("top", 0), side("bottom", 1)];
+        texture.texCoord = [left, top, left, bottom, right, top, right, bottom];
+      }
+      const tint = color(child(source, "Color"));
+      if (tint) {
+        if (texture.file) texture.vertexColor = tint;
+        else texture.solid = tint;
+      }
+      const gradient = child(source, "Gradient");
+      if (gradient) {
+        texture.gradient = {
+          orientation: (gradient.attributes.get("orientation") ?? "HORIZONTAL").toUpperCase(),
+          min: color(child(gradient, "MinColor")) ?? { r: 1, g: 1, b: 1, a: 1 },
+          max: color(child(gradient, "MaxColor")) ?? { r: 1, g: 1, b: 1, a: 1 },
+        };
+      }
+    }
+    return texture;
+  }
+
+  #fontString(element: XmlElement, parent: Frame, layer: DrawLayer, file: string): FontString | undefined {
+    if (bool(element.attributes.get("virtual"))) {
+      this.#template(element, file);
+      return undefined;
+    }
+    const text = this.#runtime.newFontString(this.#name(element.attributes.get("name"), parent), parent);
+    text.layer = layer;
+    const inherits = element.attributes.get("inherits");
+    const font = this.#lookupFont(inherits);
+    if (font) text.font.parentFont = font;
+    for (const source of [...this.#inheritance(font ? undefined : inherits, file, element).map((t) => t.element), element]) {
+      this.#regionCommon(text, source, parent);
+      this.#fontProperties(text.font, source, file, true);
+      const a = source.attributes;
+      if (a.has("text")) text.text = this.#text(a.get("text")!);
+      if (a.has("nonspacewrap")) text.nonSpaceWrap = bool(a.get("nonspacewrap"));
+      if (a.has("maxLines")) text.maxLines = number(a.get("maxLines"));
+    }
+    return text;
+  }
+
+  // ------------------------------------------------------------------ fonts
+
+  #lookupFont(name: string | undefined): FontObject | undefined {
+    const first = name?.split(",")[0]?.trim();
+    return first ? this.#fonts.get(first.toLowerCase()) : undefined;
+  }
+
+  #font(element: XmlElement, file: string): void {
+    const name = element.attributes.get("name");
+    const font = this.#runtime.newFont(name);
+    if (name) this.#fonts.set(name.toLowerCase(), font);
+    this.#fontProperties(font, element, file);
+  }
+
+  /** Font attributes and children; `skipInherits` when the caller already resolved `inherits`. */
+  #fontProperties(font: FontObject, element: XmlElement, file: string, skipInherits = false): void {
+    const a = element.attributes;
+    if (!skipInherits && a.has("inherits")) {
+      const parent = this.#lookupFont(a.get("inherits"));
+      if (parent) font.parentFont = parent;
+      else this.#warn(file, element, `unknown font "${a.get("inherits")}"`);
+    }
+    if (a.has("font")) font.props.file = a.get("font");
+    if (a.has("outline")) {
+      const outline = a.get("outline")!.toUpperCase();
+      font.props.flags = outline === "NORMAL" ? "OUTLINE" : outline === "THICK" ? "THICKOUTLINE" : "";
+    }
+    if (bool(a.get("monochrome"))) font.props.flags = `${font.props.flags ? `${font.props.flags}, ` : ""}MONOCHROME`;
+    if (a.has("justifyH")) font.props.justifyH = a.get("justifyH")!.toUpperCase();
+    if (a.has("justifyV")) font.props.justifyV = a.get("justifyV")!.toUpperCase();
+    if (a.has("spacing")) font.props.spacing = number(a.get("spacing"));
+    const height = absValue(child(element, "FontHeight"));
+    if (height !== undefined) font.props.height = height;
+    const tint = color(child(element, "Color"));
+    if (tint) font.props.color = tint;
+    const shadow = child(element, "Shadow");
+    if (shadow) {
+      font.props.shadowColor = color(child(shadow, "Color")) ?? { r: 0, g: 0, b: 0, a: 1 };
+      font.props.shadowOffset = dimension(child(shadow, "Offset")) ?? { x: 0, y: 0 };
+    }
+  }
+
+  // ------------------------------------------------------------------ CreateHooks (CreateFrame & co.)
+
+  createFrame(typeName: string, name: string | undefined, parent: Frame | undefined, inherits: string | undefined): Frame {
+    // The client accepts the type in any case ("BUTTON", "Button").
+    const type = WIDGET_TYPES.find((known) => known.toLowerCase() === typeName.toLowerCase());
+    if (!type) throw new Error(`CreateFrame: unknown frame type "${typeName}"`);
+    const frame = this.#runtime.newFrame(type as WidgetType, this.#name(name, parent), parent);
+    const element: XmlElement = { name: type, attributes: new Map(inherits ? [["inherits", inherits]] : []), children: [], text: "", line: 0 };
+    this.#applyFrame(frame, element, "CreateFrame");
+    this.#runtime.callScript(frame, "OnLoad");
+    return frame;
+  }
+
+  createTexture(parent: Frame, name: string | undefined, layer: DrawLayer, inherits: string | undefined): Texture {
+    const element: XmlElement = { name: "Texture", attributes: new Map([...(name ? [["name", name]] : []), ...(inherits ? [["inherits", inherits]] : [])] as [string, string][]), children: [], text: "", line: 0 };
+    return this.#texture(element, parent, layer, "CreateTexture")!;
+  }
+
+  createFontString(parent: Frame, name: string | undefined, layer: DrawLayer, inherits: string | undefined): FontString {
+    const element: XmlElement = { name: "FontString", attributes: new Map([...(name ? [["name", name]] : []), ...(inherits ? [["inherits", inherits]] : [])] as [string, string][]), children: [], text: "", line: 0 };
+    return this.#fontString(element, parent, layer, "CreateFontString")!;
+  }
+}
