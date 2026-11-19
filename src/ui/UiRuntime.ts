@@ -320,7 +320,11 @@ export class UiRuntime {
 
   // ------------------------------------------------------------------ attributes
 
-  /** A frame's attributes are a Lua table, so they keep any Lua value (frames, tables, numbers). */
+  /**
+   * A frame's attributes are a Lua table, so they keep any Lua value (frames, tables, numbers).
+   * Names match regardless of case, as the engine's store hashes them case-folded (benilla-wotlk
+   * script/object/attributes.rs): kept here lower case.
+   */
   #attributeTable(frame: Frame): number {
     let ref = frame.state.get("attributes") as number | undefined;
     if (ref === undefined) {
@@ -336,7 +340,7 @@ export class UiRuntime {
     const vm = this.lua;
     vm.pushRef(this.#attributeTable(frame));
     vm.pushValue(-2);
-    vm.setField(-2, name);
+    vm.setField(-2, name.toLowerCase());
     vm.pop(1);
     const value = new LuaValue(vm.ref());
     try {
@@ -355,8 +359,23 @@ export class UiRuntime {
   pushAttribute(frame: Frame, name: string): void {
     const vm = this.lua;
     vm.pushRef(this.#attributeTable(frame));
-    vm.getField(-1, name);
+    vm.getField(-1, name.toLowerCase());
     vm.remove(-2);
+  }
+
+  /**
+   * GetAttribute(prefix, name, suffix), the modified attribute the secure templates read
+   * (SecureButton_GetModifiedAttribute): the first set of prefix..name..suffix, "*"..name..suffix,
+   * prefix..name.."*", "*"..name.."*" and name (the engine's 0x49f2d0, as benilla-wotlk traced it).
+   */
+  pushModifiedAttribute(frame: Frame, prefix: string, name: string, suffix: string): void {
+    const vm = this.lua;
+    for (const key of [prefix + name + suffix, `*${name}${suffix}`, `${prefix}${name}*`, `*${name}*`, name]) {
+      this.pushAttribute(frame, key);
+      if (vm.type(-1) !== LuaType.Nil) return;
+      vm.pop(1);
+    }
+    vm.pushNil();
   }
 
   report(message: string): void {

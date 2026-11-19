@@ -274,6 +274,12 @@ export class WorldTables {
     return row === undefined ? undefined : this.#creatureTypes.localized(row, 1, this.#locale) || undefined;
   }
 
+  /** CreatureType.dbc field 18, the flags: 1 never a TargetNearest* candidate (critter, non-combat pet, gas cloud). */
+  creatureTypeFlags(id: number): number {
+    const row = this.#creatureTypes.row(id);
+    return row === undefined ? 0 : this.#creatureTypes.u32(row, 18);
+  }
+
   /** Map.dbc's directory (field 1), the folder of the map's files under World\Maps. */
   mapDirectory(id: number): string | undefined {
     const row = this.#maps.row(id);

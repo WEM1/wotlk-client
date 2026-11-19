@@ -183,3 +183,14 @@ test("the client's tables: spell records, chat channels and emotes (enGB, deDE)"
     chain.close();
   }
 });
+
+test("casting Attack (6603) toggles the auto attack; it is never sent as a cast", () => {
+  const { session, sent } = fakeSession();
+  let toggled = 0;
+  const spells = new Spells({ session, emit: () => {}, text: () => undefined, target: () => 0x55n, attack: () => { toggled++; } });
+  spells.cast(6603);
+  assert.equal(toggled, 1);
+  assert.equal(sent.length, 0);
+  spells.cast(78);
+  assert.equal(sent.length, 1);
+});

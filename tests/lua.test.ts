@@ -113,3 +113,30 @@ test("strlenutf8 counts characters, not bytes", async () => {
   ui.runtime.lua.getGlobal("RESULT");
   assert.equal(ui.runtime.lua.toString(-1), "5,0,7");
 });
+
+test("frame attributes: names in any case, and the modified lookup the secure templates use", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const ui = createInterface();
+  try {
+    ui.runtime.lua.run(`
+      local f = CreateFrame("Button", "AttributeTestButton")
+      f:SetAttribute("Type", "action")
+      f:SetAttribute("action", 73)
+      f:SetAttribute("shift-type2", "macro")
+      f:SetAttribute("*unit2", "focus")
+      f:SetAttribute("alt-spell*", "Heal")
+      RESULT = table.concat({
+        tostring(f:GetAttribute("type")), tostring(f:GetAttribute("TYPE")),
+        -- prefix, name, suffix: exact, then "*"..name..suffix, prefix..name.."*", "*"..name.."*", name
+        tostring(f:GetAttribute("", "type", "1")), tostring(f:GetAttribute("shift-", "type", "2")),
+        tostring(f:GetAttribute("ctrl-", "unit", "2")), tostring(f:GetAttribute("alt-", "spell", "1")),
+        tostring(f:GetAttribute("", "action", "1")), tostring(f:GetAttribute("", "missing", "1")),
+        tostring(SecureButton_GetModifiedAttribute and SecureButton_GetModifiedAttribute(f, "type", "LeftButton")),
+      }, ",")`, "=test");
+    ui.runtime.lua.getGlobal("RESULT");
+    const expected = "action,action,action,macro,focus,Heal,73,nil";
+    assert.ok(ui.runtime.lua.toString(-1)!.startsWith(expected), ui.runtime.lua.toString(-1));
+  } finally {
+    ui.runtime.close();
+  }
+});

@@ -456,7 +456,17 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     runtime.setAttributeFromStack(self, name);
     return none;
   });
-  def<Frame>("Frame", "GetAttribute", (self, vm) => { runtime.pushAttribute(self, vm.argString(2)); return 1; });
+  // GetAttribute(name), or with exactly three arguments and a string name the modified attribute
+  // (prefix, name, suffix); a prefix or suffix that is not a string reads as empty.
+  def<Frame>("Frame", "GetAttribute", (self, vm) => {
+    if (vm.top() === 4 && vm.type(3) === LuaType.String) {
+      const text = (index: number) => (vm.type(index) === LuaType.String ? vm.toString(index) ?? "" : "");
+      runtime.pushModifiedAttribute(self, text(2), vm.toString(3) ?? "", text(4));
+      return 1;
+    }
+    runtime.pushAttribute(self, vm.argString(2));
+    return 1;
+  });
   def<Frame>("Frame", "SetBackdrop", (self, vm) => {
     if (vm.type(2) !== LuaType.Table) { self.backdrop = undefined; return none; }
     const field = (name: string) => { vm.getField(2, name); const index = vm.top(); return index; };

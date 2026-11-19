@@ -84,9 +84,11 @@ export interface WorldHost extends CommonHost {
   /** The player's world position (the map position functions). */
   position?(): { x: number; y: number } | undefined;
   /** The player's auto attack (AttackTarget, StartAttack, StopAttack). */
-  readonly melee?: { attack(guid?: bigint): void; stop(): void; attacking: bigint | undefined };
+  readonly melee?: { attack(guid?: bigint): void; stop(): void; toggle(): void; attacking: bigint | undefined };
   /** Selects a unit or nothing (CMSG_SET_SELECTION); undefined before the world session has a target API. */
   select?(guid: bigint | undefined): void;
+  /** A TargetNearest* press (TabTarget.ts): mode 0 any, 1 enemy, 2 enemy player, 3 friend, 4 friend player, 5 party, 6 raid. */
+  nearest?(mode: number, reverse: boolean): void;
   /** A creature's name, title, type, family and rank (rank 0 normal, 1 elite, 2 rare elite, 3 boss, 4 rare). */
   creature?(entry: number): { rank: number; type: number; title: string; typeFlags: number } | undefined;
   /** Sends a world packet (title choice and other requests without a module of their own). */
@@ -599,6 +601,9 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     host.select?.(undefined);
     return flag(vm, had);
   });
+  // TargetNearest*(reverse): one cycle in seven modes (Wow.exe 0x525a90 … 0x525c00, src/world/TabTarget.ts).
+  const NEAREST = ["TargetNearest", "TargetNearestEnemy", "TargetNearestEnemyPlayer", "TargetNearestFriend", "TargetNearestFriendPlayer", "TargetNearestPartyMember", "TargetNearestRaidMember"];
+  NEAREST.forEach((name, mode) => fn(name, (vm) => { host.nearest?.(mode, vm.toBoolean(1)); return 0; }));
   // TargetUnit(token): the unit a token names (player, target); names of others come with M3.
   fn("TargetUnit", (vm) => {
     const unit = unitAt(vm, 1);
@@ -948,9 +953,7 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   (host.combatLog ?? new CombatLog()).install(runtime, cvars);
   // The auto attack: AttackTarget toggles it on the target, StartAttack(unit) starts it, StopAttack stops it.
   fn("AttackTarget", () => {
-    const melee = host.melee;
-    if (melee?.attacking !== undefined && melee.attacking === world.target) melee.stop();
-    else melee?.attack();
+    host.melee?.toggle();
     return 0;
   });
   fn("StartAttack", (vm) => { host.melee?.attack(unitAt(vm, 1)?.guid); return 0; });

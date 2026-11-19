@@ -47,6 +47,8 @@ export interface SpellsHost {
   castSent?(id: number): void;
   /** The selected unit, which a cast names as its target (the server checks it per spell). */
   target?(): bigint | undefined;
+  /** AttackTarget(): the auto attack turned on at the target, or off (Melee.toggle). */
+  attack?(): void;
 }
 
 export class Spells {
@@ -229,6 +231,13 @@ export class Spells {
    * The server picks each effect's own targets from that (AzerothCore Spell::SelectSpellTargets).
    */
   cast(id: number): void {
+    // Attack (6603, the one spell with SPELL_EFFECT_ATTACK) is never sent as a cast: the client's
+    // cast attempt turns the auto attack on or off instead (benilla-wotlk ui_action SPELL_ATTACK,
+    // "toggles melee rather than casting"); the server ignores a CMSG_CAST_SPELL of it.
+    if (id === AUTO_ATTACK && this.#host.attack) {
+      this.#host.attack();
+      return;
+    }
     const target = this.#host.target?.();
     const packet = new PacketWriter().u8(this.nextCastCount()).u32(id).u8(0);
     if (target !== undefined) packet.u32(0x2).packedGuid(target);

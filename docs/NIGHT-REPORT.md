@@ -55,6 +55,39 @@ The owner saw creatures sink into the ground and did not see combat working.
   server (12 yd away). It then stayed in combat for 30 s without moving or swinging. Its position
   matched the server's, and the fight went on when the character walked over. This looks like
   AzerothCore's creature AI; checking it needs server-side GM commands.
+- **The action bar keys (1–=) did nothing.** There were two causes:
+  - The client's secure buttons read `frame:GetAttribute(prefix, name, suffix)`, the modified
+    attribute lookup in SecureButton_GetModifiedAttribute. Ours read only the first argument, so
+    every SecureActionButton_OnClick found no "type" and did nothing. GetAttribute now tries
+    prefix..name..suffix, "*"..name..suffix, prefix..name.."*", "*"..name.."*", then name
+    (benilla-wotlk attributes.rs, the engine's 0x49f2d0). Attribute names now match regardless of
+    case, as the engine's store does.
+  - Attack (6603) was sent as CMSG_CAST_SPELL, which the server ignores. The client's cast
+    attempt turns the auto attack on or off instead (benilla-wotlk ui_action SPELL_ATTACK), so
+    UseAction, CastSpell and /cast now do the same as AttackTarget.
+
+  Checked live: wolf targeted, key 1 pressed through the real input path, CMSG_ATTACKSWING, the
+  sword drawn, 9 swings, the wolf dead, XP. Tests: tests/lua.test.ts, tests/melee.test.ts,
+  tests/world-spells-stats-channels.test.ts.
+- **Tab (TargetNearest\*)**, read from Wow.exe (0x524fc0 the cycle, 0x524440 the candidates,
+  0x5131d0 the order, 0x518e40 the modes) and measured in the native client beforehand. The
+  measurement used an add-on in the native client while the browser recorded every unit's live
+  position; for it the native client and the realm list pointed at this server for a while,
+  restored since:
+  - **Candidates:** within 30° of the facing up to 41 yards (3D), any other way up to 10 yards. No
+    critters, pets or gas clouds (CreatureType.dbc flag 1). The unit's model must be drawn: a unit
+    behind the camera is not picked even straight ahead of the character. That check (unit+0xb8,
+    0x77f0b0) is missing from the old project's notes, which say "the camera is not consulted"; the
+    measurement and the binary agree on it.
+  - **Order and cycle:** the 30° ones first, then by distance. The list is kept while presses come
+    under 3 s apart and taken anew at a wrap once it is a second old.
+  - **Code:** src/world/TabTarget.ts, all seven TargetNearest\* functions, plus GetPlayerFacing.
+  - **Checked live:** Tab picks the thug ahead and stays on it when it is the only one in reach.
+    With the camera turned away (character unchanged) it picks nothing; with the camera back, the
+    thug again. Tests: tests/tab-target.test.ts.
+  - **Not done:** a vehicle as the mover, party and raid modes (no group yet).
+- **Keys still without their engine function:** TargetLastTarget, AssistUnit, FocusUnit,
+  InteractUnit, FollowUnit, the camera views (SetView, NextView, …), TakeScreenshot.
 - **Your Edge tab:** it had been open across several gateway restarts in the night ("Failed to
   fetch", 10,000 errors). Item records are asked for again each frame, but a model or building
   that failed once stays missing until the page is reloaded. Reload the page after a gateway

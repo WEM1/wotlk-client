@@ -179,6 +179,7 @@ export class WorldClient {
       text: (name) => this.text?.(name),
       castSent: (id) => this.casting.sent(id),
       target: () => this.world.target,
+      attack: () => this.melee.toggle(),
     });
     this.casting = new Casting({
       session, player: { guid: character.guid },

@@ -102,3 +102,12 @@ test("a dead or unattackable target ends the attack silently", () => {
     assert.deepEqual(errors(), []);
   }
 });
+
+test("the Attack action turns the auto attack on at the target, and off while it runs there", () => {
+  const { melee, receive, sent } = setup();
+  melee.toggle();
+  assert.deepEqual(sent, [OPCODES.CMSG_ATTACKSWING]);
+  receive(OPCODES.SMSG_ATTACKSTART, new PacketWriter().u64(ME).u64(MOB));
+  melee.toggle();
+  assert.deepEqual(sent, [OPCODES.CMSG_ATTACKSWING, OPCODES.CMSG_ATTACKSTOP]);
+});

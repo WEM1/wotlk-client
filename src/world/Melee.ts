@@ -131,6 +131,12 @@ export class Melee {
     this.#host.session.send(OPCODES.CMSG_ATTACKSTOP, new Uint8Array());
   }
 
+  /** AttackTarget() and the Attack action: off while it runs at the target, else on at the target. */
+  toggle(): void {
+    if (this.attacking !== undefined && this.attacking === this.#host.target()) this.stop();
+    else this.attack();
+  }
+
   #swing(reader: PacketReader): void {
     const host = this.#host;
     const hit = reader.u32();

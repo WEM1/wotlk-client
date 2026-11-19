@@ -29,6 +29,7 @@ import type { ItemRecord } from "../gateway/ItemRecords.ts";
 import type { WorldClient } from "../world/WorldClient.ts";
 import { TYPE_ID, type WorldObject } from "../world/WorldState.ts";
 import { reaction, selectionColor } from "../world/Units.ts";
+import { TabTargeting, UNIT_FLAGS_NEVER_ATTACKABLE } from "../world/TabTarget.ts";
 import { unitLabels } from "../world3d/UnitNames.ts";
 import { AddOns, type AddOnEntry } from "../world/AddOns.ts";
 import { Bindings } from "../world/Bindings.ts";
@@ -254,13 +255,14 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     let addOns: AddOns | undefined;
     let bindings: Bindings | undefined;
     // The movement and camera functions reach these once the 3D world runs (below).
-    const controls: { mover?: Mover; view?: WorldView } = {};
+    const controls: { mover?: Mover; view?: WorldView; nearest?: (mode: number, reverse: boolean) => void } = {};
     const self: WorldObject = { guid: client.world.player.guid, type: TYPE_ID.player, fields: client.world.player.fields, position: undefined, path: undefined };
     const world = await mount("world", "Interface\\FrameXML\\FrameXML.toc", (runtime) => { installWorldApi(runtime, {
       locale, cvars, input: inputState, screen, videoCaps: () => videoCaps(canvas),
       world: client.world, characters, tables: worldTables, latency: () => client.session.latency,
       engine, chat: client.chat, spells: client.spells, channels: client.channels, items: client.items, itemCache: client.itemCache, inventory: client.inventory, cursor: client.cursor, casting: client.casting, logout: client.logout,
       select: (guid) => client.select(guid), creature: (entry) => client.creatures.get(entry, 0n),
+      nearest: (mode, reverse) => controls.nearest?.(mode, reverse),
       combatLog: client.combatLog, melee: client.melee, auras: client.auras, threat: client.threat, loot: client.loot, quests: client.quests, merchant: client.merchant, trainer: client.trainer, death: client.death, position: () => client.position,
       send: (opcode, payload) => client.session.send(opcode, payload),
     });
@@ -404,6 +406,47 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     world.world3d = view;
     world.renderer.portrait = (guid) => view.portrait(guid);
     controls.view = view;
+    // Tab and the other TargetNearest* functions (src/world/TabTarget.ts): the candidates are the units
+    // drawn last frame (the client's "model in the scene, not culled"), with the mode's filter.
+    const tab = new TabTargeting();
+    const passesNearest = (guid: bigint, mode: number): boolean => {
+      const facts = unitFacts(guid);
+      if (!facts || guid === self.guid) return false;
+      const fields = facts.object.fields;
+      const health = fields.get(UNIT_FIELDS.UNIT_FIELD_HEALTH) ?? 0;
+      if (mode === 0) return true;
+      if ((mode === 2 || mode === 4) && !facts.player) return false;
+      if (mode === 1 || mode === 2) {
+        // 0x518e40 mode 1: CanAttack, not dead, no UNIT_DYNFLAG_DEAD, not lying dead (stand state 7).
+        const reactionToPlayer = facts.toPlayer ?? 5;
+        const canAttack = reactionToPlayer <= 4 && !(facts.player && reactionToPlayer === 4)
+          && ((fields.get(UNIT_FIELDS.UNIT_FIELD_FLAGS) ?? 0) & UNIT_FLAGS_NEVER_ATTACKABLE) === 0;
+        return canAttack && health > 0 && ((fields.get(UNIT_FIELDS.UNIT_DYNAMIC_FLAGS) ?? 0) & 0x20) === 0
+          && ((fields.get(UNIT_FIELDS.UNIT_FIELD_BYTES_1) ?? 0) & 0xff) !== 7;
+      }
+      // Modes 3 and 4: CanAssist and alive; 5 and 6 (party, raid) have no group yet.
+      if (mode === 3 || mode === 4) return (facts.toPlayer ?? 0) >= 5 && health > 0;
+      return false;
+    };
+    controls.nearest = (mode, reverse) => {
+      const target = tab.press({
+        now: performance.now(), mode, reverse, current: client.world.target,
+        passes: (guid) => passesNearest(guid, mode),
+        collect: () => {
+          const at = controls.mover?.position;
+          if (!at) return undefined;
+          const units = [];
+          for (const [object, placed] of view.placedUnits()) {
+            if (!passesNearest(object.guid, mode)) continue;
+            const type = unitFacts(object.guid)?.creature?.type ?? 0;
+            if (worldTables.creatureTypeFlags(type) & 1) continue;
+            units.push({ guid: object.guid, x: placed.x, y: placed.y, z: placed.z });
+          }
+          return { mover: { x: at.x, y: at.y, z: at.z, facing: at.facing }, units };
+        },
+      });
+      if (target !== undefined && target !== client.world.target) client.select(target);
+    };
     const start = client.position ?? { map: 0, x: 0, y: 0, z: 0, facing: 0 };
     const mover = new Mover({
       guid: client.world.player.guid, send: (opcode, payload) => client.session.send(opcode, payload),
