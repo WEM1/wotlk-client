@@ -4,7 +4,7 @@ import test from "node:test";
 import { WebSocket } from "ws";
 import { ClientFiles } from "../src/gateway/ClientFiles.ts";
 import { createGatewayServer } from "../src/gateway/server.ts";
-import { attachSessionProxy, CLOSE_BACKEND_FAILED } from "../src/gateway/SessionProxy.ts";
+import { attachSessionProxy, CLOSE_BACKEND_UNREACHABLE } from "../src/gateway/SessionProxy.ts";
 
 const ORIGIN = "http://127.0.0.1:5174";
 
@@ -43,5 +43,5 @@ test("the proxy forwards bytes both ways exactly and refuses foreign origins", a
 
   const world = new WebSocket(url("/v1/world"), { origin: ORIGIN });
   const closed = await new Promise<[number, string]>((resolve) => world.once("close", (code, reason) => resolve([code, reason.toString()])));
-  assert.deepEqual(closed, [CLOSE_BACKEND_FAILED, "worldserver unreachable"]);
+  assert.deepEqual(closed, [CLOSE_BACKEND_UNREACHABLE, "worldserver unreachable"]);
 });

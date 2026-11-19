@@ -1,0 +1,36 @@
+// SMSG_INVENTORY_CHANGE_FAILURE's result (AzerothCore's InventoryResult) to the client string of its
+// red error line. The client maps it in a switch at 0x753bb0 of Wow.exe 12340; this table is that
+// switch as Onixaz/benilla-wotlk transcribed it (`crates/benilla-app/src/ui_items/equip_error.rs`),
+// not re-derived here. Results 0, 81 and 83 show nothing; anything past 91 shows ERR_BAG_FULL.
+
+const KEYS: ReadonlyMap<number, string> = new Map<number, string>([
+  [1, "ERR_CANT_EQUIP_LEVEL_I"], [2, "ERR_CANT_EQUIP_SKILL"], [3, "ERR_WRONG_SLOT"],
+  ...[4, 53, 56, 62, 74].map((result): [number, string] => [result, "ERR_BAG_FULL"]),
+  [5, "ERR_BAG_IN_BAG"], [6, "ERR_TRADE_EQUIPPED_BAG"], [7, "ERR_AMMO_ONLY"], [8, "ERR_PROFICIENCY_NEEDED"],
+  ...[9, 12, 18].map((result): [number, string] => [result, "ERR_NO_SLOT_AVAILABLE"]),
+  [10, "ERR_CANT_EQUIP_EVER"], [11, "ERR_CANT_EQUIP_EVER"], [13, "ERR_2HANDED_EQUIPPED"], [14, "ERR_2HSKILLNOTFOUND"],
+  [15, "ERR_WRONG_BAG_TYPE"], [16, "ERR_WRONG_BAG_TYPE"], [17, "ERR_ITEM_MAX_COUNT"], [19, "ERR_CANT_STACK"], [55, "ERR_CANT_STACK"],
+  [20, "ERR_NOT_EQUIPPABLE"], [21, "ERR_CANT_SWAP"], [22, "ERR_SLOT_EMPTY"], [23, "ERR_ITEM_NOT_FOUND"], [54, "ERR_ITEM_NOT_FOUND"],
+  [24, "ERR_DROP_BOUND_ITEM"], [25, "ERR_OUT_OF_RANGE"], [26, "ERR_TOO_FEW_TO_SPLIT"], [27, "ERR_SPLIT_FAILED"],
+  [28, "ERR_SPELL_FAILED_REAGENTS_GENERIC"], [29, "ERR_NOT_ENOUGH_MONEY"], [30, "ERR_NOT_A_BAG"], [31, "ERR_DESTROY_NONEMPTY_BAG"],
+  [32, "ERR_NOT_OWNER"], [33, "ERR_ONLY_ONE_QUIVER"], [34, "ERR_NO_BANK_SLOT"], [35, "ERR_NO_BANK_HERE"], [36, "ERR_ITEM_LOCKED"],
+  [37, "ERR_GENERIC_STUNNED"], [38, "ERR_PLAYER_DEAD"], [39, "ERR_CLIENT_LOCKED_OUT"], [40, "ERR_INTERNAL_BAG_ERROR"], [73, "ERR_INTERNAL_BAG_ERROR"],
+  [41, "ERR_ONLY_ONE_BOLT"], [42, "ERR_ONLY_ONE_AMMO"], [43, "ERR_CANT_WRAP_STACKABLE"], [44, "ERR_CANT_WRAP_EQUIPPED"],
+  [45, "ERR_CANT_WRAP_WRAPPED"], [46, "ERR_CANT_WRAP_BOUND"], [47, "ERR_CANT_WRAP_UNIQUE"], [48, "ERR_CANT_WRAP_BAGS"],
+  [49, "ERR_LOOT_GONE"], [50, "ERR_INV_FULL"], [51, "ERR_BANK_FULL"], [52, "ERR_VENDOR_SOLD_OUT"], [57, "ERR_VENDOR_SOLD_OUT"],
+  [58, "ERR_OBJECT_IS_BUSY"], [59, "ERR_CANT_BE_DISENCHANTED"], [60, "ERR_NOT_IN_COMBAT"], [61, "ERR_NOT_WHILE_DISARMED"],
+  [63, "ERR_CANT_EQUIP_RANK"], [64, "ERR_CANT_EQUIP_REPUTATION"], [65, "ERR_TOO_MANY_SPECIAL_BAGS"], [66, "ERR_LOOT_CANT_LOOT_THAT_NOW"],
+  [67, "ERR_ITEM_UNIQUE_EQUIPPABLE"], [68, "ERR_VENDOR_MISSING_TURNINS"], [69, "ERR_NOT_ENOUGH_HONOR_POINTS"],
+  [70, "ERR_NOT_ENOUGH_ARENA_POINTS"], [71, "ERR_ITEM_MAX_COUNT_SOCKETED"], [72, "ERR_MAIL_BOUND_ITEM"],
+  [75, "ERR_ITEM_MAX_COUNT_EQUIPPED_SOCKETED"], [76, "ERR_ITEM_UNIQUE_EQUIPPABLE_SOCKETED"], [77, "ERR_TOO_MUCH_GOLD"],
+  [78, "ERR_NOT_DURING_ARENA_MATCH"], [79, "ERR_TRADE_BOUND_ITEM"], [80, "ERR_CANT_EQUIP_RATING"], [82, "ERR_NOT_SAME_ACCOUNT"],
+  [84, "ERR_ITEM_MAX_LIMIT_CATEGORY_COUNT_EXCEEDED_IS"], [85, "ERR_ITEM_MAX_LIMIT_CATEGORY_SOCKETED_EXCEEDED_IS"],
+  [86, "ERR_SCALING_STAT_ITEM_LEVEL_EXCEEDED"], [87, "ERR_PURCHASE_LEVEL_TOO_LOW"], [88, "ERR_CANT_EQUIP_NEED_TALENT"],
+  [89, "ERR_ITEM_MAX_LIMIT_CATEGORY_EQUIPPED_EXCEEDED_IS"], [90, "ERR_SHAPESHIFT_FORM_CANNOT_EQUIP"], [91, "ERR_ITEM_INVENTORY_FULL_SATCHEL"],
+]);
+
+/** The client string's name for an inventory result, or undefined for the results that show nothing. */
+export function equipErrorKey(result: number): string | undefined {
+  if (result === 0 || result === 81 || result === 83) return undefined;
+  return KEYS.get(result) ?? "ERR_BAG_FULL";
+}

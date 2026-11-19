@@ -1,11 +1,29 @@
 // Draws the interface with WebGL2: every visible, placed region as a textured quad, in the client's
-// order (strata, frame level, tree order; inside a frame its backdrop, then the draw layers).
+// painter order. Frames fall into buckets by strata and frame level; inside a bucket the draw layer
+// outranks the frame (every frame's BACKGROUND before any frame's BORDER), and within a layer every
+// texture draws before every font string. This is the order samwhosung/benilla traced from the 1.12
+// Wow.exe (`crates/benilla-ui/src/order.rs`: emitter 0x765920, layer drain 0x76fb00); it is what
+// lets text sit on a status bar's fill in the same layer (SkillFrame's skill names). Not done yet:
+// a ScrollFrame's child subtree, which the client draws as a tree walk at its ScrollFrame's place,
+// and the texture-handle sort inside a layer.
 
+import { COOLDOWN_EDGE, COOLDOWN_FLASH_RGB, COOLDOWN_STAR, COOLDOWN_SWIPE_ALPHA, cooldownPaint, cooldownState, type QuadUvs } from "../ui/cooldowns.ts";
 import type { DecodedTexture } from "./Blp.ts";
 import type { TextRenderer } from "./Text.ts";
 import type { Layout, Rect } from "../ui/Layout.ts";
 import { DRAW_LAYERS, FontObject, FontString, Frame, STRATA, Texture, type Color, type Region } from "../ui/objects.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
+
+/** A frame ready to draw: its rectangle, alpha and the button state textures that show. */
+interface PreparedFrame {
+  frame: Frame;
+  rect: Rect | undefined;
+  alpha: number;
+  hover: boolean;
+  pushed: boolean;
+  stateTextures: Set<Texture>;
+  active: Set<Texture>;
+}
 
 /** What the input layer knows about the pointer and the keyboard. */
 export interface InteractionState {
@@ -16,6 +34,9 @@ export interface InteractionState {
 }
 
 interface GpuTexture { texture: WebGLTexture; width: number; height: number }
+
+/** A region's own alpha as drawn: with what its playing Alpha animations change, within 0..1. */
+const shownAlpha = (region: Region) => Math.min(1, Math.max(0, region.alpha + region.animationAlpha));
 type Corners = readonly [number, number, number, number, number, number, number, number];
 const FULL: Corners = [0, 0, 0, 1, 1, 0, 1, 1];
 const WHITE: Color = { r: 1, g: 1, b: 1, a: 1 };
@@ -61,6 +82,8 @@ export class UiRenderer {
   readonly #white: GpuTexture;
   readonly #textures = new Map<string, GpuTexture | "pending" | "missing">();
   readonly #texts = new Map<FontString | Frame, { key: string; gpu: GpuTexture }>();
+  /** Set by dispose: textures still loading are not uploaded any more. */
+  #disposed = false;
   #vertices = new Float32Array(FLOATS * 6 * 1024);
   #count = 0;
   #batchTexture: GpuTexture | undefined;
@@ -84,6 +107,19 @@ export class UiRenderer {
     this.#uScreen = gl.getUniformLocation(this.#program, "uScreen")!;
     this.#uAlphaKey = gl.getUniformLocation(this.#program, "uAlphaKey")!;
     this.#white = this.#upload({ width: 1, height: 1, pixels: Uint8Array.of(255, 255, 255, 255), format: "bgra" });
+  }
+
+  /** Frees every GPU object of this renderer (the interface it drew is gone; the canvas stays). */
+  dispose(): void {
+    this.#disposed = true;
+    const gl = this.#gl;
+    for (const texture of this.#textures.values()) if (typeof texture === "object") gl.deleteTexture(texture.texture);
+    for (const { gpu } of this.#texts.values()) gl.deleteTexture(gpu.texture);
+    this.#textures.clear();
+    this.#texts.clear();
+    gl.deleteTexture(this.#white.texture);
+    gl.deleteBuffer(this.#buffer);
+    gl.deleteProgram(this.#program);
   }
 
   #link(): WebGLProgram {
@@ -128,7 +164,7 @@ export class UiRenderer {
         this.missing.add(file);
         return;
       }
-      this.#textures.set(key, this.#upload(decoded));
+      if (!this.#disposed) this.#textures.set(key, this.#upload(decoded));
     }, () => {
       this.#textures.set(key, "missing");
       this.missing.add(file);
@@ -154,6 +190,24 @@ export class UiRenderer {
     gl.bufferData(gl.ARRAY_BUFFER, this.#vertices.subarray(0, this.#count * FLOATS), gl.STREAM_DRAW);
     gl.drawArrays(gl.TRIANGLES, 0, this.#count);
     this.#count = 0;
+  }
+
+  /** Triangles of (x, y, u, v) points in screen units, in one color. */
+  #triangles(points: readonly (readonly [number, number, number, number])[], texture: GpuTexture, color: Color, blend: string): void {
+    if (texture !== this.#batchTexture || blend !== this.#batchBlend) {
+      this.#flush();
+      this.#batchTexture = texture;
+      this.#batchBlend = blend;
+    }
+    while ((this.#count + points.length) * FLOATS > this.#vertices.length) {
+      const grown = new Float32Array(this.#vertices.length * 2);
+      grown.set(this.#vertices);
+      this.#vertices = grown;
+    }
+    for (const [x, y, u, v] of points) {
+      this.#vertices.set([x, y, u, v, color.r, color.g, color.b, color.a, 0], this.#count * FLOATS);
+      this.#count++;
+    }
   }
 
   /** One quad: corners in screen units, texture coordinates as UL, LL, UR, LR, per-corner colors. */
@@ -184,6 +238,13 @@ export class UiRenderer {
 
   // ------------------------------------------------------------------ the frame
 
+  /**
+   * An icon the cursor carries (an item picked up) and where the pointer is, in interface units. The
+   * client makes it the hardware cursor: 32 × 32 device pixels hanging down-right from the hotspot
+   * (Onixaz/benilla-wotlk `benilla-app/src/cursor.rs`, `ui_script/extract/mod.rs` cursor_icon_quad).
+   */
+  cursor: { icon: string; x: number; y: number } | undefined;
+
   render(width: number, height: number, state: InteractionState): void {
     const gl = this.#gl;
     const screen = { left: 0, bottom: 0, width: 768 * width / height, height: 768 };
@@ -207,7 +268,20 @@ export class UiRenderer {
     attribute("aColor", 4, 4);
     attribute("aDesat", 1, 8);
     this.quads = 0;
-    for (const frame of this.#drawOrder()) this.#drawFrame(frame, state, height / 768);
+    const ordered = this.#drawOrder();
+    const unitPixels = height / 768;
+    for (let start = 0; start < ordered.length;) {
+      let end = start + 1;
+      while (end < ordered.length && ordered[end]!.strata === ordered[start]!.strata && ordered[end]!.level === ordered[start]!.level) end++;
+      this.#drawBucket(ordered.slice(start, end), state, unitPixels);
+      start = end;
+    }
+    if (this.cursor) {
+      const size = 32 / unitPixels;
+      const icon = new Texture(undefined);
+      icon.file = this.cursor.icon;
+      this.#drawTexture(icon, { left: this.cursor.x, bottom: this.cursor.y - size, width: size, height: size }, 1);
+    }
     this.#flush();
   }
 
@@ -227,18 +301,28 @@ export class UiRenderer {
 
   #alpha(region: Region): number {
     let alpha = 1;
-    for (let r: Region | undefined = region; r; r = r.parent) alpha *= r.alpha;
+    for (let r: Region | undefined = region; r; r = r.parent) alpha *= shownAlpha(r);
     return alpha;
   }
 
-  #drawFrame(frame: Frame, state: InteractionState, unitPixels: number): void {
+  /** One strata/level bucket: backdrops, then each layer across the frames (textures, then text), then edit box text. */
+  #drawBucket(frames: Frame[], state: InteractionState, unitPixels: number): void {
+    const prepared = frames.map((frame) => this.#prepare(frame, state)).filter((each): each is PreparedFrame => each !== undefined);
+    for (const each of prepared) if (each.frame.backdrop && each.rect) this.#drawBackdrop(each.frame, each.rect, each.alpha);
+    for (const layer of DRAW_LAYERS) {
+      for (const each of prepared) this.#drawLayer(each, layer, "texture", unitPixels);
+      for (const each of prepared) this.#drawLayer(each, layer, "text", unitPixels);
+    }
+    for (const each of prepared) if (each.frame.type === "EditBox" && each.rect) this.#drawEditBox(each.frame, each.rect, each.alpha, state, unitPixels);
+  }
+
+  #prepare(frame: Frame, state: InteractionState): PreparedFrame | undefined {
     // A frame without a position of its own still draws the regions that have one (AccountLogin.xml
     // has an anchorless frame whose only font string is anchored to the login button); only the
     // frame's own parts — backdrop, edit box text, anchorless state textures — need its rectangle.
     const rect = this.#layout.rect(frame);
     const alpha = this.#alpha(frame);
-    if (alpha <= 0) return;
-    if (frame.backdrop && rect) this.#drawBackdrop(frame, rect, alpha);
+    if (alpha <= 0) return undefined;
 
     const isButton = frame.type === "Button" || frame.type === "CheckButton";
     const disabled = Boolean(frame.state.get("disabled"));
@@ -269,28 +353,95 @@ export class UiRenderer {
       const t = frame.state.get(texture);
       if (t instanceof Texture) active.add(t);
     }
+    return { frame, rect, alpha, hover, pushed, stateTextures, active };
+  }
 
-    for (const layer of DRAW_LAYERS) {
-      for (const region of frame.regions) {
-        if (!(region instanceof Texture || region instanceof FontString) || region.layer !== layer) continue;
-        if (region instanceof Texture && stateTextures.has(region) && !active.has(region)) continue;
-        if (layer === "HIGHLIGHT" && !hover && !(region instanceof Texture && active.has(region))) continue;
-        if (!region.shown) continue;
-        const own = this.#layout.rect(region) ?? (region instanceof Texture && stateTextures.has(region) ? rect : undefined);
-        if (!own) continue;
-        const regionAlpha = alpha * region.alpha;
-        if (region instanceof Texture) this.#drawTexture(region, own, regionAlpha);
-        else {
-          const offset = pushed && region === frame.state.get("fontString")
-            ? (frame.state.get("pushedTextOffset") as { x: number; y: number } | undefined) : undefined;
-          this.#drawText(region, offset ? { ...own, left: own.left + offset.x, bottom: own.bottom + offset.y } : own, regionAlpha, unitPixels);
-        }
+  /** A frame's textures or font strings of one draw layer. */
+  #drawLayer(prepared: PreparedFrame, layer: (typeof DRAW_LAYERS)[number], kind: "texture" | "text", unitPixels: number): void {
+    const { frame, rect, alpha, hover, pushed, stateTextures, active } = prepared;
+    for (const region of frame.regions) {
+      if (!(region instanceof Texture || region instanceof FontString) || region.layer !== layer) continue;
+      if ((kind === "texture") !== (region instanceof Texture)) continue;
+      if (region instanceof Texture && stateTextures.has(region) && !active.has(region)) continue;
+      if (layer === "HIGHLIGHT" && !hover && !(region instanceof Texture && active.has(region))) continue;
+      if (!region.shown) continue;
+      const own = this.#layout.rect(region) ?? (region instanceof Texture && stateTextures.has(region) ? rect : undefined);
+      if (!own) continue;
+      const regionAlpha = alpha * shownAlpha(region);
+      if (region instanceof Texture && frame.type === "StatusBar" && region === frame.state.get("barTexture")) {
+        this.#drawStatusBar(frame, region, own, regionAlpha);
+      } else if (region instanceof Texture) this.#drawTexture(region, own, regionAlpha);
+      else if (region instanceof FontString) {
+        const offset = pushed && region === frame.state.get("fontString")
+          ? (frame.state.get("pushedTextOffset") as { x: number; y: number } | undefined) : undefined;
+        this.#drawText(region, offset ? { ...own, left: own.left + offset.x, bottom: own.bottom + offset.y } : own, regionAlpha, unitPixels);
       }
     }
-    if (frame.type === "EditBox" && rect) this.#drawEditBox(frame, rect, alpha, state, unitPixels);
+    if (frame.type === "Cooldown" && kind === "texture" && rect) this.#drawCooldown(frame, layer, rect, alpha);
+  }
+
+  /** A Cooldown's sweep and flash (ARTWORK) and its edge (OVERLAY); src/ui/cooldowns.ts. */
+  #drawCooldown(frame: Frame, layer: (typeof DRAW_LAYERS)[number], rect: Rect, alpha: number): void {
+    const state = cooldownState(frame);
+    const paint = state && cooldownPaint(state, frame.effectiveScale());
+    if (!paint) return;
+    // Unit coordinates (x right, y down from the top-left corner) to the screen.
+    const at = ([x, y]: readonly [number, number]) => [rect.left + x * rect.width, rect.bottom + (1 - y) * rect.height] as const;
+    const quad = (file: string, uvs: QuadUvs, color: Color, blend: string) => {
+      const gpu = this.#texture(file);
+      if (!gpu) return;
+      // UL, LL, UR, LR from top-left, top-right, bottom-right, bottom-left.
+      const [tl, tr, br, bl] = uvs;
+      this.#quad(rect, gpu, [tl[0], tl[1], bl[0], bl[1], tr[0], tr[1], br[0], br[1]], [color, color, color, color], blend);
+    };
+    if (layer === "ARTWORK") {
+      if (paint.swipe.length >= 2) {
+        // star4.blp is opaque, so its black tint alone shows: drawn with the plain white texture.
+        const centre = at([0.5, 0.5]);
+        const points: [number, number, number, number][] = [];
+        for (let i = 0; i + 1 < paint.swipe.length; i++) {
+          const [a, b] = [at(paint.swipe[i]!), at(paint.swipe[i + 1]!)];
+          points.push([centre[0], centre[1], 0.5, 0.5], [a[0], a[1], 0, 0], [b[0], b[1], 1, 1]);
+        }
+        this.#triangles(points, this.#white, { r: 0, g: 0, b: 0, a: alpha * COOLDOWN_SWIPE_ALPHA }, "BLEND");
+      }
+      if (paint.flash) quad(COOLDOWN_STAR, paint.flash.uvs, { ...COOLDOWN_FLASH_RGB, a: alpha * paint.flash.alpha }, "ADD");
+    } else if (layer === "OVERLAY" && paint.edge) quad(COOLDOWN_EDGE, paint.edge, { r: 1, g: 1, b: 1, a: alpha }, "BLEND");
+  }
+
+  /**
+   * A status bar's texture covers the value's share of min..max: from the left (horizontal) or the
+   * bottom (vertical), cropped to that share, tinted with the bar color.
+   */
+  #drawStatusBar(frame: Frame, bar: Texture, rect: Rect, alpha: number): void {
+    const min = (frame.state.get("min") as number | undefined) ?? 0;
+    const max = (frame.state.get("max") as number | undefined) ?? 0;
+    const value = (frame.state.get("value") as number | undefined) ?? 0;
+    const share = max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
+    if (share <= 0) return;
+    const vertical = frame.state.get("orientation") === "VERTICAL";
+    const [l, t, , b, r] = [bar.texCoord[0]!, bar.texCoord[1]!, 0, bar.texCoord[3]!, bar.texCoord[4]!];
+    const crop = (vertical
+      ? [l, b - (b - t) * share, l, b, r, b - (b - t) * share, r, b]
+      : [l, t, l, b, l + (r - l) * share, t, l + (r - l) * share, b]);
+    const shown = vertical
+      ? { ...rect, height: rect.height * share }
+      : { ...rect, width: rect.width * share };
+    const color = frame.state.get("barColor") as Color | undefined;
+    const saved = { texCoord: bar.texCoord, vertexColor: bar.vertexColor };
+    bar.texCoord = crop;
+    if (color) bar.vertexColor = { r: color.r * saved.vertexColor.r, g: color.g * saved.vertexColor.g, b: color.b * saved.vertexColor.b, a: color.a * saved.vertexColor.a };
+    try {
+      this.#drawTexture(bar, shown, alpha);
+    } finally {
+      bar.texCoord = saved.texCoord;
+      bar.vertexColor = saved.vertexColor;
+    }
   }
 
   #drawTexture(texture: Texture, rect: Rect, alpha: number): void {
+    // A texture without an image draws nothing, unless it is a color (SetTexture(r, g, b) or <Color>).
+    if (!texture.file && !texture.solid) return;
     const gpu = texture.file ? this.#texture(texture.file) : this.#white;
     if (!gpu) return;
     const base = texture.solid ?? WHITE;
@@ -317,7 +468,9 @@ export class UiRenderer {
     const key = [text.text, width.toFixed(1), height.toFixed(1), JSON.stringify(text.font.resolve("color")),
       text.font.resolve("file"), text.font.resolve("height"), text.font.resolve("flags"), text.font.resolve("justifyH"),
       text.font.resolve("justifyV"), JSON.stringify(text.font.resolve("shadowColor"))].join("\u0001");
-    this.#drawTextTexture(text, key, () => this.#text.draw(text, width, height, unitPixels), rect, alpha);
+    // The rectangle carries the region's effective scale; the font size and the wrap width must too.
+    const scaled = unitPixels * this.#layout.scaleOf(text);
+    this.#drawTextTexture(text, `${key}\u0001${scaled}`, () => this.#text.draw(text, width, height, scaled), rect, alpha);
   }
 
   #drawTextTexture(owner: FontString | Frame, key: string, draw: () => OffscreenCanvas, rect: Rect, alpha: number): void {
@@ -353,7 +506,9 @@ export class UiRenderer {
     const width = inner.width * unitPixels;
     const height = inner.height * unitPixels;
     if (width < 1 || height < 1) return;
-    this.#drawTextTexture(frame, `${shown}\u0001${width}\u0001${height}\u0001${font?.resolve("file")}`, () => this.#text.draw(proxy, width, height, unitPixels), inner, alpha);
+    // The font size and the wrap width carry the frame's effective scale, as the rectangle does.
+    this.#drawTextTexture(frame, `${shown}\u0001${width}\u0001${height}\u0001${font?.resolve("file")}\u0001${scale}`,
+      () => this.#text.draw(proxy, width, height, unitPixels * scale), inner, alpha);
   }
 
   #drawBackdrop(frame: Frame, rect: Rect, alpha: number): void {

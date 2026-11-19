@@ -5,10 +5,17 @@
 // (`lua_topointer`) identifies the object for the host functions.
 
 import { Lua, LuaError, LuaType } from "../lua/Lua.ts";
-import { Frame, FontObject, FontString, Region, Texture, isA, type ObjectType, type UiObject, type WidgetType } from "./objects.ts";
+import { Frame, FontObject, FontString, Region, Texture, isA, type ObjectType, type ScriptObject, type UiObject, type WidgetType } from "./objects.ts";
+import { Animator } from "./animations.ts";
 import type { XmlElement } from "./Xml.ts";
 
-export type ScriptArg = string | number | boolean | undefined | UiObject;
+/** Any Lua value, by registry reference (for script arguments that are tables or functions). */
+export class LuaValue {
+  readonly ref: number;
+  constructor(ref: number) { this.ref = ref; }
+}
+
+export type ScriptArg = string | number | boolean | undefined | UiObject | LuaValue;
 
 export interface UiError {
   readonly message: string;
@@ -26,7 +33,8 @@ export type Method<T extends UiObject = UiObject> = (runtime: UiRuntime, self: T
 const CONCRETE_TYPES: readonly ObjectType[] = [
   "Frame", "Button", "CheckButton", "EditBox", "ScrollFrame", "Slider", "SimpleHTML", "StatusBar",
   "Model", "PlayerModel", "DressUpModel", "ModelFFX", "MovieFrame", "MessageFrame", "ScrollingMessageFrame",
-  "ColorSelect", "Cooldown", "GameTooltip", "Texture", "FontString", "Font",
+  "ColorSelect", "Cooldown", "GameTooltip", "WorldFrame", "Minimap", "QuestPOIFrame", "TabardModel",
+  "Texture", "FontString", "Font", "AnimationGroup", "Animation", "Alpha", "Scale", "Translate", "Rotation",
 ];
 
 /** The parameters each script handler receives after `self` (3.3.5, as the client's XML scripts use them). */
@@ -37,6 +45,7 @@ export const HANDLER_PARAMS: Readonly<Record<string, readonly string[]>> = {
   OnScrollRangeChanged: ["xrange", "yrange"], OnMouseWheel: ["delta"], OnEnter: ["motion"], OnLeave: ["motion"],
   OnTextChanged: ["userInput"], OnHyperlinkClick: ["link", "text", "button"], OnHyperlinkEnter: ["link", "text"],
   OnHyperlinkLeave: ["link", "text"], OnMovieShowSubtitle: ["text"], OnSizeChanged: ["width", "height"],
+  OnAttributeChanged: ["name", "value"],
 };
 /** Handlers that also receive the event's (or call's) extra arguments as `...`. */
 const VARARG_HANDLERS = new Set(["OnEvent", "OnLoad", "OnShow", "OnHide"]);
@@ -48,6 +57,12 @@ export class UiRuntime {
   readonly templates = new Map<string, Template>();
   /** Every frame in creation order. */
   readonly frames: Frame[] = [];
+  /** Plays the animation groups (advanced in update()). */
+  readonly animator = new Animator(this);
+  /** Per-frame work of widget types (message fading); run after the OnUpdate scripts. */
+  readonly updaters = new Set<(elapsed: number) => void>();
+  /** GetTime's clock, seconds (installLuaEnvironment sets it). */
+  clock: () => number = () => performance.now() / 1000;
   readonly #objects = new Map<number, UiObject>();
   readonly #methods = new Map<string, Map<string, Method>>();
   readonly #metatables = new Map<ObjectType, number>();
@@ -78,8 +93,8 @@ export class UiRuntime {
     for (const type of CONCRETE_TYPES) {
       vm.newTable();
       // Least specific first, so a subtype's method overrides its ancestor's.
-      const ancestors = ["UIObject", "ParentedObject", "Region", "LayeredRegion", "FontInstance", "Frame", "Model",
-        "PlayerModel", "Button", type];
+      const ancestors = ["UIObject", "ParentedObject", "ScriptObject", "Region", "LayeredRegion", "FontInstance", "Frame",
+        "Model", "PlayerModel", "Button", "Animation", type];
       for (const ancestor of ancestors) {
         if (!isA(type, ancestor)) continue;
         for (const [name, method] of this.#methods.get(ancestor) ?? []) {
@@ -180,6 +195,39 @@ export class UiRuntime {
     }
   }
 
+  /**
+   * SetFrameLevel: the frame's level, and its same-strata children moved by the same amount, as the
+   * client does (samwhosung/benilla `crates/benilla-ui/src/widget/propagation.rs` set_frame_level,
+   * traced from the 1.12 Wow.exe at 0x76a4f0). Children in another strata keep theirs.
+   */
+  setFrameLevel(frame: Frame, level: number): void {
+    const next = Math.max(0, Math.floor(level));
+    const delta = next - frame.level;
+    if (delta === 0) return;
+    frame.level = next;
+    for (const child of frame.children) {
+      if (child.strata === frame.strata) this.setFrameLevel(child, child.level + delta);
+    }
+  }
+
+  /**
+   * Raise: the nearest toplevel frame at or above `frame` moves above the other shown frames of its
+   * strata, its children following (setFrameLevel); without a toplevel frame nothing happens.
+   * CSimpleTop::Raise (0x7650f0) as samwhosung/benilla traced it (`script/object/toplevel.rs`) also
+   * lifts only an overlapped frame and compacts the strata's levels first; neither is done here.
+   */
+  raise(frame: Frame): void {
+    let top: Frame | undefined = frame;
+    while (top && !top.toplevel) top = top.parent;
+    if (!top) return;
+    const inside = (candidate: Frame) => { for (let f: Frame | undefined = candidate; f; f = f.parent) if (f === top) return true; return false; };
+    let highest = -1;
+    for (const other of this.frames) {
+      if (other.strata === top.strata && other.shown && !inside(other)) highest = Math.max(highest, other.level);
+    }
+    if (highest + 1 > top.level) this.setFrameLevel(top, highest + 1);
+  }
+
   // ------------------------------------------------------------------ globals
 
   /** The string global `name`, if there is one (how `text="KEY"` attributes are resolved). */
@@ -213,7 +261,7 @@ export class UiRuntime {
     }
   }
 
-  setScript(frame: Frame, handler: string, ref: number): void {
+  setScript(frame: ScriptObject, handler: string, ref: number): void {
     const old = frame.scripts.get(handler);
     if (old !== undefined) this.lua.unref(old);
     if (ref < 0) frame.scripts.delete(handler);
@@ -225,7 +273,7 @@ export class UiRuntime {
    * `this` and `arg1`…`argN` for the duration of the call (GlueXML's TrialConvert.lua still reads
    * them). An error is reported and does not stop the caller.
    */
-  callScript(frame: Frame, handler: string, ...args: ScriptArg[]): void {
+  callScript(frame: ScriptObject, handler: string, ...args: ScriptArg[]): void {
     const ref = frame.scripts.get(handler);
     if (ref === undefined) return;
     const vm = this.lua;
@@ -251,8 +299,50 @@ export class UiRuntime {
   }
 
   #pushArg(arg: ScriptArg): void {
-    if (arg !== undefined && typeof arg === "object") this.pushObject(arg);
+    if (arg instanceof LuaValue) this.lua.pushRef(arg.ref);
+    else if (arg !== undefined && typeof arg === "object") this.pushObject(arg);
     else this.lua.push(arg);
+  }
+
+  // ------------------------------------------------------------------ attributes
+
+  /** A frame's attributes are a Lua table, so they keep any Lua value (frames, tables, numbers). */
+  #attributeTable(frame: Frame): number {
+    let ref = frame.state.get("attributes") as number | undefined;
+    if (ref === undefined) {
+      this.lua.newTable();
+      ref = this.lua.ref();
+      frame.state.set("attributes", ref);
+    }
+    return ref;
+  }
+
+  /** `SetAttribute` with the value on top of the stack (popped); runs OnAttributeChanged. */
+  setAttributeFromStack(frame: Frame, name: string): void {
+    const vm = this.lua;
+    vm.pushRef(this.#attributeTable(frame));
+    vm.pushValue(-2);
+    vm.setField(-2, name);
+    vm.pop(1);
+    const value = new LuaValue(vm.ref());
+    try {
+      this.callScript(frame, "OnAttributeChanged", name.toLowerCase(), value);
+    } finally {
+      vm.unref(value.ref);
+    }
+  }
+
+  setAttribute(frame: Frame, name: string, value: string | number | boolean | undefined): void {
+    this.lua.push(value);
+    this.setAttributeFromStack(frame, name);
+  }
+
+  /** Pushes the attribute's value (nil when unset). */
+  pushAttribute(frame: Frame, name: string): void {
+    const vm = this.lua;
+    vm.pushRef(this.#attributeTable(frame));
+    vm.getField(-1, name);
+    vm.remove(-2);
   }
 
   report(message: string): void {
@@ -321,5 +411,7 @@ export class UiRuntime {
     for (const frame of this.frames) {
       if (frame.scripts.has("OnUpdate") && frame.isVisible()) this.callScript(frame, "OnUpdate", elapsed);
     }
+    this.animator.update(elapsed);
+    for (const updater of this.updaters) updater(elapsed);
   }
 }

@@ -98,6 +98,17 @@ export class ClientArchives {
     return undefined;
   }
 
+  /** Every file of the chain whose name matches the wildcard `mask` (`*`, `?`), each name once. */
+  search(mask: string): string[] {
+    const found = new Map<string, string>();
+    for (const archive of this.#archives) {
+      for (const entry of archive.search(mpqPath(mask)) as { fileName: string }[]) {
+        if (!found.has(entry.fileName.toLowerCase())) found.set(entry.fileName.toLowerCase(), entry.fileName);
+      }
+    }
+    return [...found.values()];
+  }
+
   /** Which archive answers `path` (for diagnostics and tests). */
   sourceOf(path: string): string | undefined {
     const name = mpqPath(path);

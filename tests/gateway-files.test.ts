@@ -10,10 +10,11 @@ const CLIENT_DIR = process.env["CLIENT_DIR"] ?? "F:/Wow/wow_second";
 const withClient = { skip: existsSync(`${CLIENT_DIR}/Data`) ? false : `no client at ${CLIENT_DIR}` };
 const ORIGIN = "http://127.0.0.1:5174";
 
-test("only interface files under Interface\\ or Fonts\\ pass the path check", () => {
+test("only interface files, fonts and DBCs pass the path check", () => {
   assert.equal(validClientFilePath("Interface/FrameXML/GlobalStrings.lua"), "Interface\\FrameXML\\GlobalStrings.lua");
   assert.equal(validClientFilePath("Fonts\\FRIZQT__.TTF"), "Fonts\\FRIZQT__.TTF");
-  for (const bad of [null, "", "DBFilesClient\\Spell.dbc", "Interface\\..\\WTF\\Config.wtf", "C:\\x.lua",
+  assert.equal(validClientFilePath("DBFilesClient/ChrRaces.dbc"), "DBFilesClient\\ChrRaces.dbc");
+  for (const bad of [null, "", "DBFilesClient\\x.lua", "Fonts\\x.blp", "Interface\\x.dbc", "Interface\\..\\WTF\\Config.wtf", "C:\\x.lua",
     "\\Interface\\x.lua", "Interface\\\\x.lua", "Interface/x.exe", "World\\Maps\\x.adt", "Interface\\a<b.lua"]) {
     assert.equal(validClientFilePath(bad), undefined, String(bad));
   }
@@ -55,7 +56,11 @@ test("/v1/<locale>/file serves each locale's own interface files", withClient, a
   for (const locale of ["ruRU", "esES", "esMX", "enUS", "x"]) {
     assert.equal((await get(`/v1/${locale}/file?path=Interface/GlueXML/GlueStrings.lua`)).status, 400, locale);
   }
-  assert.equal((await get("/v1/deDE/file?path=DBFilesClient/Spell.dbc")).status, 400);
+  // The locale's DBCs carry its strings (deDE fills slot 3, see src/data/Dbc.ts).
+  const races = await get("/v1/deDE/file?path=DBFilesClient/ChrRaces.dbc");
+  assert.equal(races.status, 200);
+  assert.ok(new TextDecoder().decode(await races.arrayBuffer()).includes("Blutelfe"));
+  assert.equal((await get("/v1/deDE/file?path=DBFilesClient/Spell.lua")).status, 400);
   assert.equal((await get("/v1/deDE/file?path=Interface/FrameXML/NoSuchFile.lua")).status, 404);
   assert.equal((await get("/v1/deDE/file?path=Interface/GlueXML/GlueStrings.lua", "http://evil.test")).status, 403);
   assert.equal((await get("/v1/deDE/file?path=Interface/GlueXML/GlueStrings.lua", null)).status, 403);

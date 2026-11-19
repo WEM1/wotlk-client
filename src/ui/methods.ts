@@ -5,14 +5,21 @@ import type { Lua } from "../lua/Lua.ts";
 import { LuaType } from "../lua/Lua.ts";
 import {
   DRAW_LAYERS, FRAME_POINTS, STRATA, FontObject, FontString, Frame, Region, Texture,
-  type Backdrop, type Color, type DrawLayer, type FramePoint, type FrameStrata, type UiObject,
+  type Backdrop, type Color, type DrawLayer, type FramePoint, type FrameStrata, type ScriptObject, type UiObject,
 } from "./objects.ts";
+import { parseSimpleHtml } from "./SimpleHtml.ts";
+import { installTooltipMethods } from "./tooltipMethods.ts";
+import { installAnimationMethods } from "./animations.ts";
+import { installMessageFrameMethods } from "./messageFrames.ts";
+import { installCooldownMethods } from "./cooldowns.ts";
 import type { UiRuntime } from "./UiRuntime.ts";
 
 /** Answers a region's computed rectangle once layout exists (stage 3); `undefined` before that. */
 export interface LayoutProvider {
   rect(region: Region): { left: number; bottom: number; width: number; height: number } | undefined;
-  stringWidth(text: FontString): number;
+  /** The widest line of the text: unwrapped, or after word wrapping to `wrapWidth`. */
+  stringWidth(text: FontString, wrapWidth?: number): number;
+  /** The text's height, word wrapped to the font string's width when it has one. */
   stringHeight(text: FontString): number;
 }
 
@@ -101,6 +108,36 @@ function setButtonTexture(runtime: UiRuntime, button: Frame, key: string, layer:
   if (key === "highlightTexture") buttonTexture(runtime, button, key, layer).blendMode = vm.optString(3) ?? "ADD";
 }
 
+/** SimpleHTML fonts by block type (the XML's FontString, FontStringHeader1-3). */
+export const HTML_FONT_KEYS = { P: "font", H1: "htmlFont.H1", H2: "htmlFont.H2", H3: "htmlFont.H3" } as const;
+
+/**
+ * `SimpleHTML:SetText`: each block becomes a font string of the widget (not visible to Lua), stacked
+ * top to bottom across the widget's width, so layout and drawing treat it as any other text.
+ */
+function setHtml(frame: Frame, text: string): void {
+  frame.state.set("text", text);
+  for (const old of (frame.state.get("htmlBlocks") as FontString[] | undefined) ?? []) {
+    frame.regions.splice(frame.regions.indexOf(old), 1);
+  }
+  const blocks: FontString[] = [];
+  for (const block of parseSimpleHtml(text, frame.state.get("hyperlinkFormat") as string | undefined)) {
+    const fontString = new FontString(undefined);
+    fontString.parent = frame;
+    fontString.font.parentFont = (frame.state.get(HTML_FONT_KEYS[block.type]) ?? frame.state.get("font")) as FontObject | undefined;
+    if (block.align) fontString.font.props.justifyH = block.align;
+    fontString.text = block.text;
+    const above = blocks.at(-1);
+    fontString.anchors.push(
+      { point: "TOPLEFT", relativeTo: above, relativePoint: above ? "BOTTOMLEFT" : "TOPLEFT", x: 0, y: 0 },
+      { point: "TOPRIGHT", relativeTo: above, relativePoint: above ? "BOTTOMRIGHT" : "TOPRIGHT", x: 0, y: 0 },
+    );
+    frame.regions.push(fontString);
+    blocks.push(fontString);
+  }
+  frame.state.set("htmlBlocks", blocks);
+}
+
 export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: () => LayoutProvider | undefined): void {
   const def = <T extends UiObject>(ancestor: string, name: string, method: (self: T, vm: Lua) => number) =>
     runtime.defineMethod<T>(ancestor, name, (_rt, self, vm) => method(self, vm));
@@ -128,8 +165,14 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   def<Region>("Region", "SetHeight", (self, vm) => { self.height = vm.argNumber(2); return none; });
   def<Region>("Region", "SetSize", (self, vm) => { self.width = vm.argNumber(2); self.height = vm.argNumber(3); return none; });
   const size = (self: Region) => {
-    const rect = layout()?.rect(self);
-    return rect ? { width: rect.width, height: rect.height } : { width: self.width, height: self.height };
+    const provider = layout();
+    const rect = provider?.rect(self);
+    if (rect) return { width: rect.width, height: rect.height };
+    // Not placed (yet): a font string without a set size is as large as its text, as when placed.
+    if (self instanceof FontString && provider) {
+      return { width: self.width || provider.stringWidth(self), height: self.height || provider.stringHeight(self) };
+    }
+    return { width: self.width, height: self.height };
   };
   def<Region>("Region", "GetWidth", (self, vm) => { vm.pushNumber(size(self).width); return 1; });
   def<Region>("Region", "GetHeight", (self, vm) => { vm.pushNumber(size(self).height); return 1; });
@@ -312,7 +355,7 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     runtime.setParent(self, parent instanceof Frame ? parent : undefined);
     return none;
   });
-  def<Frame>("Frame", "SetScript", (self, vm) => {
+  def<ScriptObject>("ScriptObject", "SetScript", (self, vm) => {
     const handler = vm.argString(2);
     if (vm.type(3) === LuaType.Function) {
       vm.pushValue(3);
@@ -320,13 +363,30 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     } else runtime.setScript(self, handler, -1);
     return none;
   });
-  def<Frame>("Frame", "GetScript", (self, vm) => {
+  def<ScriptObject>("ScriptObject", "GetScript", (self, vm) => {
     const ref = self.scripts.get(vm.argString(2));
     if (ref === undefined) vm.pushNil();
     else vm.pushRef(ref);
     return 1;
   });
-  def<Frame>("Frame", "HasScript", (_self, vm) => { vm.pushBoolean(true); return 1; });
+  def<ScriptObject>("ScriptObject", "HasScript", (_self, vm) => { vm.pushBoolean(true); return 1; });
+  // HookScript: the hook runs after the existing handler, with the same arguments.
+  def<ScriptObject>("ScriptObject", "HookScript", (self, vm) => {
+    const handler = vm.argString(2);
+    if (vm.type(3) !== LuaType.Function) return vm.raise("Usage: HookScript(handler, function)");
+    const existing = self.scripts.get(handler);
+    if (existing === undefined) {
+      vm.pushValue(3);
+      runtime.setScript(self, handler, vm.ref());
+      return none;
+    }
+    vm.load("local original, hook = ...\nreturn function(...) original(...) hook(...) end", "=HookScript");
+    vm.pushRef(existing);
+    vm.pushValue(3);
+    vm.pcall(2, 1);
+    runtime.setScript(self, handler, vm.ref());
+    return none;
+  });
   def<Frame>("Frame", "RegisterEvent", (self, vm) => { runtime.registerEvent(self, vm.argString(2)); return none; });
   def<Frame>("Frame", "UnregisterEvent", (self, vm) => { runtime.unregisterEvent(self, vm.argString(2)); return none; });
   def<Frame>("Frame", "UnregisterAllEvents", (self) => { for (const event of [...self.events]) runtime.unregisterEvent(self, event); return none; });
@@ -338,7 +398,7 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     return none;
   });
   def<Frame>("Frame", "GetFrameStrata", (self, vm) => { vm.pushString(self.strata); return 1; });
-  def<Frame>("Frame", "SetFrameLevel", (self, vm) => { self.level = Math.max(0, Math.floor(vm.argNumber(2))); return none; });
+  def<Frame>("Frame", "SetFrameLevel", (self, vm) => { runtime.setFrameLevel(self, vm.argNumber(2)); return none; });
   def<Frame>("Frame", "GetFrameLevel", (self, vm) => { vm.pushNumber(self.level); return 1; });
   def<Frame>("Frame", "SetID", (self, vm) => { self.id = vm.argNumber(2); return none; });
   def<Frame>("Frame", "GetID", (self, vm) => { vm.pushNumber(self.id); return 1; });
@@ -359,8 +419,9 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   def<Frame>("Frame", "SetScale", (self, vm) => { self.scale = vm.argNumber(2); return none; });
   def<Frame>("Frame", "GetScale", (self, vm) => { vm.pushNumber(self.scale); return 1; });
   def<Frame>("Frame", "GetEffectiveScale", (self, vm) => { vm.pushNumber(self.effectiveScale()); return 1; });
-  def<Frame>("Frame", "Raise", (self) => { self.level += 1; return none; });
-  def<Frame>("Frame", "Lower", (self) => { self.level = Math.max(0, self.level - 1); return none; });
+  def<Frame>("Frame", "Raise", (self) => { runtime.raise(self); return none; });
+  // Lower does nothing in the client (0x7652a0 is `xor eax, eax; ret 4`, benilla toplevel.rs).
+  def<Frame>("Frame", "Lower", () => none);
   def<Frame>("Frame", "StartMoving", () => none);
   def<Frame>("Frame", "StopMovingOrSizing", () => none);
   def<Frame>("Frame", "SetUserPlaced", () => none);
@@ -379,16 +440,12 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     return 4;
   });
   def<Frame>("Frame", "SetAttribute", (self, vm) => {
-    const attributes = (self.state.get("attributes") as Map<string, unknown> | undefined) ?? new Map<string, unknown>();
-    self.state.set("attributes", attributes);
-    attributes.set(vm.argString(2), vm.toString(3) ?? (vm.type(3) === LuaType.Boolean ? vm.toBoolean(3) : undefined));
+    const name = vm.argString(2);
+    vm.setTop(3);
+    runtime.setAttributeFromStack(self, name);
     return none;
   });
-  def<Frame>("Frame", "GetAttribute", (self, vm) => {
-    const value = (self.state.get("attributes") as Map<string, unknown> | undefined)?.get(vm.argString(2));
-    vm.push(value as string | boolean | undefined);
-    return 1;
-  });
+  def<Frame>("Frame", "GetAttribute", (self, vm) => { runtime.pushAttribute(self, vm.argString(2)); return 1; });
   def<Frame>("Frame", "SetBackdrop", (self, vm) => {
     if (vm.type(2) !== LuaType.Table) { self.backdrop = undefined; return none; }
     const field = (name: string) => { vm.getField(2, name); const index = vm.top(); return index; };
@@ -529,7 +586,15 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   def<Frame>("EditBox", "HasFocus", (self, vm) => { vm.pushBoolean(runtime.focused === self); return 1; });
   def<Frame>("EditBox", "HighlightText", () => none);
   def<Frame>("EditBox", "SetCursorPosition", (self, vm) => { self.state.set("cursor", vm.argNumber(2)); return none; });
-  def<Frame>("EditBox", "GetCursorPosition", (self, vm) => { vm.pushNumber((self.state.get("cursor") as number | undefined) ?? 0); return 1; });
+  // The cursor is kept in characters; GetCursorPosition counts the UTF-8 bytes before it, as Lua's
+  // string functions do, GetUTF8CursorPosition the characters.
+  const cursorOf = (self: Frame) => (self.state.get("cursor") as number | undefined) ?? 0;
+  def<Frame>("EditBox", "GetCursorPosition", (self, vm) => {
+    const before = [...((self.state.get("text") as string | undefined) ?? "")].slice(0, cursorOf(self)).join("");
+    vm.pushNumber(new TextEncoder().encode(before).length);
+    return 1;
+  });
+  def<Frame>("EditBox", "GetUTF8CursorPosition", (self, vm) => { vm.pushNumber(cursorOf(self)); return 1; });
   for (const [setter, getter, key] of [
     ["SetMaxLetters", "GetMaxLetters", "maxLetters"], ["SetHistoryLines", "GetHistoryLines", "historyLines"],
     ["SetBlinkSpeed", "GetBlinkSpeed", "blinkSpeed"],
@@ -617,14 +682,32 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   def<Frame>("ScrollFrame", "UpdateScrollChildRect", () => none);
 
   // ---------------------------------------------------------------- SimpleHTML
-  def<Frame>("SimpleHTML", "SetText", (self, vm) => { self.state.set("text", vm.toString(2) ?? ""); return none; });
+  def<Frame>("SimpleHTML", "SetText", (self, vm) => { setHtml(self, vm.toString(2) ?? ""); return none; });
   def<Frame>("SimpleHTML", "GetText", (self, vm) => { vm.push(self.state.get("text") as string | undefined); return 1; });
   def<Frame>("SimpleHTML", "SetHyperlinkFormat", (self, vm) => { self.state.set("hyperlinkFormat", vm.argString(2)); return none; });
+  def<Frame>("SimpleHTML", "GetHyperlinkFormat", (self, vm) => { vm.push(self.state.get("hyperlinkFormat") as string | undefined); return 1; });
+  // left, bottom, width, height of the laid-out text.
+  def<Frame>("SimpleHTML", "GetBoundsRect", (self, vm) => {
+    const blocks = (self.state.get("htmlBlocks") as FontString[] | undefined) ?? [];
+    const frame = layout()?.rect(self);
+    const first = blocks[0] && layout()?.rect(blocks[0]);
+    const last = blocks.at(-1) && layout()?.rect(blocks.at(-1)!);
+    if (!frame || !first || !last) {
+      for (let index = 0; index < 4; index++) vm.pushNumber(0);
+      return 4;
+    }
+    const top = first.bottom + first.height;
+    vm.pushNumber(frame.left);
+    vm.pushNumber(last.bottom);
+    vm.pushNumber(frame.width);
+    vm.pushNumber(top - last.bottom);
+    return 4;
+  });
 
   // ---------------------------------------------------------------- Model (no 3D in Milestone 1: state only)
   for (const name of ["SetModel", "SetCamera", "SetSequence", "SetSequenceTime", "SetPosition", "SetFacing", "SetFogColor",
     "SetFogNear", "SetFogFar", "ClearFog", "SetLight", "SetModelScale", "AdvanceTime", "SetGlow", "ClearModel",
-    "ReplaceIconTexture", "SetUnit", "SetRotation", "RefreshUnit"]) {
+    "ReplaceIconTexture", "SetUnit", "SetRotation", "RefreshUnit", "ResetLights", "AddLight"]) {
     def<Frame>("Model", name, (self, vm) => { self.state.set(`model.${name}`, vm.toString(2) ?? vm.toNumber(2)); return none; });
   }
   def<Frame>("Model", "GetFacing", (self, vm) => { vm.pushNumber(Number(self.state.get("model.SetFacing") ?? 0)); return 1; });
@@ -636,5 +719,46 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   def<Frame>("MovieFrame", "StopMovie", () => none);
   def<Frame>("MovieFrame", "EnableSubtitles", () => none);
 
+  // ---------------------------------------------------------------- odds and ends
+  def<Frame>("Frame", "SetClampRectInsets", (self, vm) => {
+    self.state.set("clampRectInsets", [vm.toNumber(2) ?? 0, vm.toNumber(3) ?? 0, vm.toNumber(4) ?? 0, vm.toNumber(5) ?? 0]);
+    return none;
+  });
+  def<Frame>("Frame", "GetClampRectInsets", (self, vm) => {
+    for (const value of (self.state.get("clampRectInsets") as number[] | undefined) ?? [0, 0, 0, 0]) vm.pushNumber(value);
+    return 4;
+  });
+  // Depth (3D stereo) settings of a frame: there is no stereo rendering in the browser.
+  def<Frame>("Frame", "IgnoreDepth", (self, vm) => { self.state.set("ignoreDepth", vm.toBoolean(2)); return none; });
+  def<Frame>("Frame", "IsIgnoringDepth", (self, vm) => { vm.pushBoolean(Boolean(self.state.get("ignoreDepth"))); return 1; });
+  def<Frame>("EditBox", "SetMaxBytes", (self, vm) => { self.state.set("maxBytes", vm.toNumber(2) ?? 0); return none; });
+  def<Frame>("EditBox", "GetMaxBytes", (self, vm) => { vm.pushNumber(Number(self.state.get("maxBytes") ?? 0)); return 1; });
+  // The minimap's drawing (Milestone 2): its textures and sizes are kept.
+  for (const name of ["SetPlayerTexture", "SetPlayerTextureHeight", "SetPlayerTextureWidth", "SetBlipTexture",
+    "SetIconTexture", "SetMaskTexture", "SetPOIArrowTexture", "SetCorpsePOIArrowTexture", "SetStaticPOIArrowTexture",
+    "SetArrowModel", "SetPlayerModel"]) {
+    def<Frame>("Minimap", name, (self, vm) => { self.state.set(`minimap.${name}`, vm.toString(2) ?? vm.toNumber(2)); return none; });
+  }
+  def<Frame>("Minimap", "SetZoom", (self, vm) => { self.state.set("minimap.zoom", vm.toNumber(2) ?? 0); return none; });
+  def<Frame>("Minimap", "GetZoom", (self, vm) => { vm.pushNumber(Number(self.state.get("minimap.zoom") ?? 0)); return 1; });
+  // Six zoom steps (Minimap.lua's buttons stop at GetZoomLevels() - 1); the count is not yet checked against the native client.
+  def<Frame>("Minimap", "GetZoomLevels", (_self, vm) => { vm.pushNumber(6); return 1; });
+  def<Frame>("Minimap", "GetPingPosition", (_self, vm) => { vm.pushNumber(0); vm.pushNumber(0); return 2; });
+  def<Frame>("Minimap", "PingLocation", () => none);
+  // QuestPOIFrame and ColorSelect drawing parts, kept as state.
+  def<Frame>("QuestPOIFrame", "SetFillTexture", (self, vm) => { self.state.set("fillTexture", vm.toString(2)); return none; });
+  def<Frame>("QuestPOIFrame", "SetBorderTexture", (self, vm) => { self.state.set("borderTexture", vm.toString(2)); return none; });
+  def<Frame>("QuestPOIFrame", "SetFillAlpha", (self, vm) => { self.state.set("fillAlpha", vm.toNumber(2)); return none; });
+  def<Frame>("QuestPOIFrame", "SetBorderAlpha", (self, vm) => { self.state.set("borderAlpha", vm.toNumber(2)); return none; });
+  def<Frame>("QuestPOIFrame", "SetBorderScalar", (self, vm) => { self.state.set("borderScalar", vm.toNumber(2)); return none; });
+  def<Frame>("QuestPOIFrame", "DrawQuestBlob", () => none);
+  def<Frame>("QuestPOIFrame", "DrawNone", () => none);
+  def<Frame>("QuestPOIFrame", "UpdateMouseOverTooltip", () => none);
+  def<Frame>("QuestPOIFrame", "UpdateQuestPOI", () => none);
+
+  installTooltipMethods(runtime, hooks, layout);
+  installAnimationMethods(runtime);
+  installMessageFrameMethods(runtime, layout);
+  installCooldownMethods(runtime);
   runtime.finishMethods();
 }

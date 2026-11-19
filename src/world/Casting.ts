@@ -1,0 +1,206 @@
+// The player's casts and cooldowns.
+//
+// Casts, from the server's answers (AzerothCore Spell::SendSpellStart / SendSpellGo / SendInterrupted;
+// Spell::SendCastResult for SMSG_CAST_FAILED, handled in Spells.ts): SMSG_SPELL_START of a spell with a
+// cast time starts the cast bar (UNIT_SPELLCAST_START), SMSG_SPELL_GO ends it (UNIT_SPELLCAST_SUCCEEDED,
+// then UNIT_SPELLCAST_STOP), SMSG_SPELL_FAILURE interrupts it (UNIT_SPELLCAST_INTERRUPTED, then STOP).
+// The events carry the unit, the spell's name and rank and the cast's id, as CastingBarFrame.lua reads them.
+//
+// Cooldowns, as the client keeps them (Onixaz/benilla-wotlk `benilla-app/src/spell/cooldowns.rs`,
+// handlers 0x806dd0): the global cooldown (the spell's StartRecoveryCategory and StartRecoveryTime)
+// starts when the cast is sent; the spell's own recovery and its category's start when our own
+// SMSG_SPELL_GO arrives, from Spell.dbc, or from the item's template for an item's spell where it sets
+// one (AzerothCore Player::AddSpellAndCategoryCooldowns: cooldown or category cooldown >= 0). The server
+// sends SMSG_SPELL_COOLDOWN only to override; it replaces the spell's recovery. Each change fires
+// SPELL_UPDATE_COOLDOWN, ACTIONBAR_UPDATE_COOLDOWN and BAG_UPDATE_COOLDOWN.
+//
+// At world entry SMSG_INITIAL_SPELLS re-sends every running cooldown after the spell list: spell u32,
+// item u16, category u16, spell ms left u32, category ms left u32 (bit 31: on hold). The client keeps
+// the full recovery started that long ago: the item's cooldown for its use spell where it sets one,
+// else the spell's, at least what is left (benilla-wotlk `spell/cooldowns.rs` seed_initial, 0x805b10).
+// A cooldown on hold (it starts when combat ends) is not kept yet.
+//
+// Times are milliseconds on GetTime's clock (performance.now()).
+
+import { OPCODES } from "../generated/protocol.ts";
+import { PacketReader } from "../net/PacketReader.ts";
+import { readPackedGuid } from "../net/UpdateObject.ts";
+import type { WorldSession } from "../net/WorldSession.ts";
+import type { SpellRecord } from "../gateway/SpellRecords.ts";
+import type { ItemSpell } from "./ItemCache.ts";
+
+export interface Cast { castId: number; spellId: number; start: number; end: number }
+export interface Cooldown { start: number; duration: number }
+interface InitialCooldown { spellId: number; itemId: number; category: number; spellLeft: number; categoryLeft: number }
+
+export interface CastingHost {
+  readonly session: Pick<WorldSession, "on">;
+  readonly player: { guid: bigint };
+  spell(id: number): SpellRecord | undefined;
+  /** The item's spell entry for this spell, from its template. */
+  itemSpell?(itemId: number, spellId: number): ItemSpell | undefined;
+  /** Loads the spell records and item templates the initial cooldowns need. */
+  load?(spellIds: number[], itemIds: number[]): Promise<void>;
+  emit(event: string, ...args: (string | number | undefined)[]): void;
+  now(): number;
+}
+
+export class Casting {
+  readonly #host: CastingHost;
+  cast: Cast | undefined;
+  #castIds = 0;
+  readonly #spellCooldowns = new Map<number, Cooldown>();
+  readonly #categoryCooldowns = new Map<number, Cooldown>();
+  #global: (Cooldown & { category: number }) | undefined;
+  /** The item spell a cast was sent for, whose template cooldowns apply when it goes off. */
+  #pendingItemSpells = new Map<number, ItemSpell>();
+
+  constructor(host: CastingHost) {
+    this.#host = host;
+    const { session } = host;
+    const mine = (reader: PacketReader) => readPackedGuid(reader) === host.player.guid;
+    session.on(OPCODES.SMSG_SPELL_START, (packet) => {
+      const reader = new PacketReader(packet.payload);
+      readPackedGuid(reader); // the item, or the caster
+      if (!mine(reader)) return;
+      reader.u8(); // cast count
+      const spellId = reader.u32();
+      reader.u32(); // cast flags
+      const castTime = reader.i32();
+      if (castTime <= 0) return;
+      const now = host.now();
+      this.cast = { castId: ++this.#castIds, spellId, start: now, end: now + castTime };
+      this.#event("UNIT_SPELLCAST_START", spellId, this.cast.castId);
+    });
+    session.on(OPCODES.SMSG_SPELL_GO, (packet) => {
+      const reader = new PacketReader(packet.payload);
+      readPackedGuid(reader);
+      if (!mine(reader)) return;
+      reader.u8();
+      const spellId = reader.u32();
+      const cast = this.cast?.spellId === spellId ? this.cast : undefined;
+      const castId = cast?.castId ?? ++this.#castIds;
+      if (cast) this.cast = undefined;
+      this.#event("UNIT_SPELLCAST_SUCCEEDED", spellId, castId);
+      if (cast) this.#event("UNIT_SPELLCAST_STOP", spellId, castId);
+      this.#startCooldowns(spellId);
+    });
+    session.on(OPCODES.SMSG_SPELL_FAILURE, (packet) => {
+      const reader = new PacketReader(packet.payload);
+      if (!mine(reader)) return;
+      reader.u8();
+      const spellId = reader.u32();
+      const cast = this.cast?.spellId === spellId ? this.cast : undefined;
+      if (!cast) return;
+      this.cast = undefined;
+      this.#pendingItemSpells.delete(spellId);
+      this.#event("UNIT_SPELLCAST_INTERRUPTED", spellId, cast.castId);
+      this.#event("UNIT_SPELLCAST_STOP", spellId, cast.castId);
+    });
+    session.on(OPCODES.SMSG_INITIAL_SPELLS, (packet) => {
+      const reader = new PacketReader(packet.payload);
+      reader.u8();
+      const spells = reader.u16();
+      reader.bytes(spells * 6); // spell u32, u16 each
+      const count = reader.u16();
+      const cooldowns: InitialCooldown[] = [];
+      // AzerothCore writes the count before it leaves out cooldowns it does not send
+      // (Player::SendInitialSpells, needSendToClient): read only what the packet holds.
+      for (let index = 0; index < count && reader.remaining >= 16; index++) {
+        cooldowns.push({ spellId: reader.u32(), itemId: reader.u16(), category: reader.u16(), spellLeft: reader.u32(), categoryLeft: reader.u32() });
+      }
+      if (cooldowns.length > 0) void this.#seed(cooldowns, host.now());
+    });
+    session.on(OPCODES.SMSG_SPELL_COOLDOWN, (packet) => {
+      const reader = new PacketReader(packet.payload);
+      if (reader.u64() !== host.player.guid) return;
+      reader.u8(); // flags
+      const now = host.now();
+      while (reader.remaining >= 8) {
+        const spellId = reader.u32();
+        const duration = reader.u32();
+        if (duration > 0) this.#spellCooldowns.set(spellId, { start: now, duration });
+      }
+      this.#changed();
+    });
+  }
+
+  /** A cast is being sent: the global cooldown starts; an item's spell remembers its template cooldowns. */
+  sent(spellId: number, itemSpell?: ItemSpell): void {
+    const record = this.#host.spell(spellId);
+    if (itemSpell) this.#pendingItemSpells.set(spellId, itemSpell);
+    const length = record?.text.startRecoveryTime ?? 0;
+    if (length > 0) {
+      this.#global = { start: this.#host.now(), duration: length, category: record!.text.startRecoveryCategory };
+      this.#changed();
+    }
+  }
+
+  /** start, duration (ms) of a spell's cooldown: the longest of its own, its category's and the global one. */
+  cooldown(spellId: number, itemSpell?: ItemSpell): Cooldown | undefined {
+    const record = this.#host.spell(spellId);
+    // An item's spell shares its template's category where the template sets one.
+    const category = itemSpell && itemSpell.categoryCooldown >= 0 ? itemSpell.category : record?.text.category;
+    const now = this.#host.now();
+    const live = (cooldown: Cooldown | undefined) => (cooldown && cooldown.start + cooldown.duration > now ? cooldown : undefined);
+    const candidates = [
+      live(this.#spellCooldowns.get(spellId)),
+      category ? live(this.#categoryCooldowns.get(category)) : undefined,
+      record?.text.startRecoveryTime && this.#global?.category === record.text.startRecoveryCategory ? live(this.#global) : undefined,
+    ].filter((each): each is Cooldown => each !== undefined);
+    const longest = candidates.sort((a, b) => b.start + b.duration - (a.start + a.duration))[0];
+    return longest && { start: longest.start, duration: longest.duration };
+  }
+
+  async #seed(cooldowns: InitialCooldown[], receivedAt: number): Promise<void> {
+    const host = this.#host;
+    await host.load?.(cooldowns.map((each) => each.spellId), cooldowns.map((each) => each.itemId).filter((id) => id > 0));
+    // The full recovery, started (full − left) before the packet came.
+    const backDated = (full: number, left: number): Cooldown => {
+      const duration = Math.max(full, left);
+      return { start: receivedAt - (duration - left), duration };
+    };
+    for (const each of cooldowns) {
+      const record = host.spell(each.spellId);
+      if (!record) continue;
+      const item = each.itemId ? host.itemSpell?.(each.itemId, each.spellId) : undefined;
+      if (each.spellLeft > 0) {
+        const base = item && item.cooldown >= 0 ? item.cooldown : record.text.recoveryTime;
+        this.#spellCooldowns.set(each.spellId, backDated(base, each.spellLeft));
+      }
+      const categoryLeft = each.categoryLeft & 0x7fffffff;
+      if (categoryLeft > 0 && !(each.categoryLeft & 0x80000000) && each.category > 0) {
+        const base = item && item.categoryCooldown >= 0 ? item.categoryCooldown : record.text.categoryRecoveryTime;
+        this.#categoryCooldowns.set(each.category, backDated(base, categoryLeft));
+      }
+    }
+    this.#changed();
+  }
+
+  #startCooldowns(spellId: number): void {
+    const record = this.#host.spell(spellId);
+    const item = this.#pendingItemSpells.get(spellId);
+    this.#pendingItemSpells.delete(spellId);
+    let recovery = record?.text.recoveryTime ?? 0;
+    let categoryRecovery = record?.text.categoryRecoveryTime ?? 0;
+    let category = record?.text.category ?? 0;
+    if (item && (item.cooldown >= 0 || item.categoryCooldown >= 0)) {
+      recovery = Math.max(0, item.cooldown);
+      categoryRecovery = Math.max(0, item.categoryCooldown);
+      category = item.category;
+    }
+    const now = this.#host.now();
+    if (recovery > 0) this.#spellCooldowns.set(spellId, { start: now, duration: recovery });
+    if (categoryRecovery > 0 && category > 0) this.#categoryCooldowns.set(category, { start: now, duration: categoryRecovery });
+    if (recovery > 0 || categoryRecovery > 0) this.#changed();
+  }
+
+  #event(event: string, spellId: number, castId: number): void {
+    const record = this.#host.spell(spellId);
+    this.#host.emit(event, "player", record?.name ?? "", record?.rank ?? "", castId);
+  }
+
+  #changed(): void {
+    for (const event of ["SPELL_UPDATE_COOLDOWN", "ACTIONBAR_UPDATE_COOLDOWN", "BAG_UPDATE_COOLDOWN"]) this.#host.emit(event);
+  }
+}

@@ -3,7 +3,7 @@ node_modules/
 dist/
 
 # Client-derived data and caches: never committed (game files belong to their owners)
-data/
+/data/
 *.mpq
 *.MPQ
 *.dbc

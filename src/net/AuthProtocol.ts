@@ -166,9 +166,13 @@ export interface LogonResult {
   readonly realms: readonly RealmInfo[];
 }
 
+/** How far a logon got, for the status the player sees. */
+export type LogonStage = "authenticated";
+
 /** Challenge, proof and realm list over one authserver connection. */
 export async function logon(
   stream: ByteStream, usernameInput: string, password: string, locale: ClientLocale,
+  onStage?: (stage: LogonStage) => void,
 ): Promise<LogonResult> {
   const username = uppercaseBasicLatin(usernameInput);
   stream.send(buildLogonChallenge(username, locale));
@@ -185,6 +189,7 @@ export async function logon(
   const proofHeader = await stream.readExactly(2);
   if (proofHeader[1] !== 0) parseLogonProof(proofHeader, proof.M2); // throws with the result code
   parseLogonProof(concatBytes(proofHeader, await stream.readExactly(30)), proof.M2);
+  onStage?.("authenticated");
 
   return { username, sessionKey: proof.sessionKey, realms: await readRealmList(stream) };
 }

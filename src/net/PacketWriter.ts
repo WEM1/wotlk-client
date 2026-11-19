@@ -60,6 +60,19 @@ export class PacketWriter {
     return this;
   }
 
+  /** A packed GUID: a mask of the non-zero bytes, then those bytes, low to high. */
+  packedGuid(value: bigint): this {
+    let mask = 0;
+    const bytes: number[] = [];
+    for (let index = 0; index < 8; index++) {
+      const byte = Number((value >> BigInt(index * 8)) & 0xffn);
+      if (byte !== 0) { mask |= 1 << index; bytes.push(byte); }
+    }
+    this.u8(mask);
+    for (const byte of bytes) this.u8(byte);
+    return this;
+  }
+
   bytes(value: Uint8Array): this {
     const at = this.#reserve(value.byteLength);
     this.#bytes.set(value, at);

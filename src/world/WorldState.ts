@@ -1,0 +1,83 @@
+// What the client knows about the world it is in: the player and the other units it has been told
+// about. Filled from the character list entry at login and from the server's packets after that.
+// Everything not known yet is `undefined`, never a made-up value.
+
+export interface UnitState {
+  guid: bigint;
+  name: string;
+  race: number;
+  classId: number;
+  /** The server's gender value: 0 male, 1 female. */
+  gender: number;
+  level: number;
+  health: number | undefined;
+  maxHealth: number | undefined;
+  /** The power type index (0 mana, 1 rage, 2 focus, 3 energy, 6 runic power). */
+  powerType: number | undefined;
+  /** Current and maximum value per power type. */
+  power: Map<number, number>;
+  maxPower: Map<number, number>;
+  /** Every update field the server has sent for the player, raw 32-bit values by index. */
+  readonly fields: Map<number, number>;
+  /** The shapeshift form (stance), 0 for none (UNIT_FIELD_BYTES_2 byte 3). */
+  shapeshiftForm: number;
+  /** Main and off hand base attack time in milliseconds. */
+  attackTime: [number, number] | undefined;
+}
+
+export interface PlayerState extends UnitState {
+  /** Copper. */
+  money: number | undefined;
+  xp: number | undefined;
+  nextLevelXp: number | undefined;
+  restedXp: number | undefined;
+  zone: number;
+  map: number;
+}
+
+export class WorldState {
+  readonly player: PlayerState;
+  /** The player's item and container objects by GUID: their update fields (durability, flags, stack). */
+  readonly items = new Map<bigint, Map<number, number>>();
+  /** Where the hearthstone takes the player (SMSG_BINDPOINTUPDATE): map and area. */
+  home: { map: number; area: number } | undefined;
+  /** The server's calendar date at login (SMSG_LOGIN_SETTIMESPEED); weekday 0 is Sunday. */
+  date: { weekday: number; day: number; month: number; year: number } | undefined;
+  /** Server game time at a moment of the local clock (SMSG_LOGIN_SETTIMESPEED), and its speed. */
+  #clock: { minutesOfDay: number; at: number; speed: number } | undefined;
+
+  constructor(player: PlayerState) {
+    this.player = player;
+  }
+
+  /** The server's game time of day, from SMSG_LOGIN_SETTIMESPEED onwards. */
+  setGameTime(minutesOfDay: number, speed: number, now = Date.now()): void {
+    this.#clock = { minutesOfDay, at: now, speed };
+  }
+
+  gameTime(now = Date.now()): { hours: number; minutes: number } | undefined {
+    if (!this.#clock) return undefined;
+    // `speed` is game minutes per real second (AzerothCore sends 0.01666667: one per real minute).
+    const elapsedMinutes = (now - this.#clock.at) / 1000 * this.#clock.speed;
+    const minutes = Math.floor(this.#clock.minutesOfDay + elapsedMinutes) % (24 * 60);
+    return { hours: Math.floor(minutes / 60), minutes: minutes % 60 };
+  }
+
+  /** The unit a token names, as far as this client knows it (`player` only, until targets exist). */
+  unit(token: string): UnitState | undefined {
+    const lower = token.toLowerCase();
+    if (lower === "player") return this.player;
+    return undefined;
+  }
+}
+
+export function playerFromCharacter(character: {
+  guid: bigint; name: string; race: number; classId: number; gender: number; level: number; zone: number; map: number;
+}): PlayerState {
+  return {
+    guid: character.guid, name: character.name, race: character.race, classId: character.classId,
+    gender: character.gender, level: character.level, zone: character.zone, map: character.map,
+    health: undefined, maxHealth: undefined, powerType: undefined, power: new Map(), maxPower: new Map(), attackTime: undefined, shapeshiftForm: 0, fields: new Map(),
+    money: undefined, xp: undefined, nextLevelXp: undefined, restedXp: undefined,
+  };
+}

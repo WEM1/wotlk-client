@@ -8,10 +8,14 @@ import { Frame, FontString, Texture } from "../src/ui/objects.ts";
 const CLIENT_DIR = process.env["CLIENT_DIR"] ?? "F:/Wow/wow_second";
 const withClient = { skip: existsSync(`${CLIENT_DIR}/Data`) ? false : `no client at ${CLIENT_DIR}` };
 
+/** The part of the client's UI.xsd these tests rely on: names the loader reads in the schema's spelling. */
+const SCHEMA = `<xs:schema><xs:element name="FontString"/><xs:element name="Layer"/><xs:attribute name="parentKey"/></xs:schema>`;
+
 /** Loads files given as `path → text` (TOC first) into a fresh interface. */
 async function load(files: Record<string, string>): Promise<Interface> {
   const ui = createInterface();
-  const order = await ui.loader.fetchToc("Interface\\Test\\Test.toc", async (path) => files[path]);
+  const all: Record<string, string> = { "Interface\\FrameXML\\UI.xsd": SCHEMA, ...files };
+  const order = await ui.loader.fetchToc("Interface\\Test\\Test.toc", async (path) => all[path]);
   ui.loader.run(order);
   return ui;
 }
@@ -129,5 +133,43 @@ test("the client's GlueXML loads; what remains are only C functions not provided
       ui.runtime.close();
       chain.close();
     }
+  }
+});
+
+test("element and attribute names are read in the schema's spelling, whatever their case", async () => {
+  // FrameXML writes <Fontstring> in places (PartyFrameTemplates.xml, FloatingChatFrame.xml).
+  const ui = await load({
+    "Interface\\Test\\Test.toc": "Test.xml\n",
+    "Interface\\Test\\Test.xml": `<Ui>
+      <Frame name="TestOwner">
+        <Layers><layer level="ARTWORK"><Fontstring name="$parentName" parentkey="label" text="x"/></layer></Layers>
+      </Frame>
+    </Ui>`,
+  });
+  try {
+    assert.deepEqual(ui.runtime.errors.map((e) => e.message), []);
+    ui.runtime.lua.run("labelIsName = TestOwner.label == TestOwnerName", "=test");
+    ui.runtime.lua.getGlobal("labelIsName");
+    assert.equal(ui.runtime.lua.toBoolean(-1), true);
+    ui.runtime.lua.pop(1);
+  } finally {
+    ui.runtime.close();
+  }
+});
+
+test("a FontString template that inherits a font object gives the font string that font", async () => {
+  const ui = await load({
+    "Interface\\Test\\Test.toc": "Test.xml\n",
+    "Interface\\Test\\Test.xml": `<Ui>
+      <Font name="TestFont" font="Fonts\\FRIZQT__.TTF"><FontHeight><AbsValue val="12"/></FontHeight></Font>
+      <FontString name="TestFontTemplate" inherits="TestFont" virtual="true"/>
+      <Frame name="TestFrame"><Layers><Layer><FontString name="$parentText" inherits="TestFontTemplate"/></Layer></Layers></Frame>
+    </Ui>`,
+  });
+  try {
+    ui.runtime.lua.run(`local file, height = TestFrameText:GetFont() RESULT = file .. " " .. height .. " " .. TestFrameText:GetFontObject():GetName()`, "=test");
+    assert.equal(global(ui, "RESULT"), "Fonts\\FRIZQT__.TTF 12 TestFont");
+  } finally {
+    ui.runtime.close();
   }
 });

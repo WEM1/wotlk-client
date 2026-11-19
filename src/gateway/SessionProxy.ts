@@ -6,6 +6,7 @@ import { connect, type Socket } from "node:net";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
+import { CLOSE_BACKEND_CLOSED, CLOSE_BACKEND_FAILED, CLOSE_BACKEND_UNREACHABLE } from "../net/CloseCodes.ts";
 
 export interface ProxyTarget {
   readonly host: string;
@@ -18,9 +19,7 @@ export interface SessionProxyOptions {
   readonly allowedOrigins: readonly string[];
 }
 
-/** WebSocket close codes this proxy uses: 1011 when the server side failed, 1001 when it closed. */
-export const CLOSE_BACKEND_FAILED = 1011;
-export const CLOSE_BACKEND_CLOSED = 1001;
+export { CLOSE_BACKEND_CLOSED, CLOSE_BACKEND_FAILED, CLOSE_BACKEND_UNREACHABLE };
 
 const ROUTES = { "/v1/auth": "auth", "/v1/world": "world" } as const;
 
@@ -34,7 +33,8 @@ function bridge(socket: WebSocket, target: ProxyTarget, label: string): void {
   });
   tcp.on("error", () => {
     if (socket.readyState === WebSocket.OPEN) {
-      socket.close(CLOSE_BACKEND_FAILED, open ? `${label} connection failed` : `${label} unreachable`);
+      if (open) socket.close(CLOSE_BACKEND_FAILED, `${label} connection failed`);
+      else socket.close(CLOSE_BACKEND_UNREACHABLE, `${label} unreachable`);
     }
   });
   tcp.on("close", () => {

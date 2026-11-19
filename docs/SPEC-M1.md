@@ -54,7 +54,11 @@ Consequences:
 - **Textures:** BLP files (palette, DXT1/3/5) are fetched raw from the gateway and decoded in the
   browser.
 - **CVars and saved variables:** stored per account and character in the browser (IndexedDB), in the
-  same shape as the client's `WTF` files, so the interface's own `SavedVariables` work.
+  same shape as the client's `WTF` files, so the interface's own `SavedVariables` work. Initial CVar
+  values are the client's `Config.wtf` over the engine's defaults, which the gateway reads from the
+  CVar registrations in the installed `Wow.exe` (`/v1/<locale>/cvar-defaults`; a few defaults, such as the 24-hour clock, depend on the locale). A handful of CVars whose
+  default the engine picks at run time (`gxWindow`, `gxMaximize`, `gxFixLag`,
+  `Sound_EnableDSPEffects`) have none.
 
 ## 4. Architecture
 
@@ -62,10 +66,21 @@ Consequences:
 
 - **Session proxy:** WebSocket ↔ TCP for the authserver and worldserver, byte-exact.
 - **Client data service:** reads the installed client's MPQ chain for one locale.
-  - The locale is in the path: `/v1/enGB/file?path=…`, `/v1/deDE/dbc/…`. It is part of every cache
-    key by construction; a request without a supported locale is a 400.
-  - Files are served as stored in the MPQ (Lua, XML, TOC, TTF, BLP); nothing is rewritten.
+  - The locale is in the path: `/v1/enGB/file?path=…`, `/v1/deDE/file?path=DBFilesClient\…`. It is
+    part of every cache key by construction; a request without a supported locale is a 400.
+  - Files are served as stored in the MPQ (Lua, XML, TOC, BLP under `Interface\`, TTF under `Fonts\`,
+    DBC under `DBFilesClient\`); nothing is rewritten.
   - DBC data comes from the client chain, never from AzerothCore's server DBCs.
+  - Tables too large to send whole are answered per id from the locale's DBCs:
+    `/v1/<locale>/spells?ids=…` (Spell.dbc and its icon, cast time, range and skill line tables) and
+    `/v1/<locale>/items?ids=…` (Item.dbc class and inventory type, ItemDisplayInfo.dbc icon).
+    Item names, quality and tooltip data come from the server's item query
+    (`CMSG_ITEM_QUERY_SINGLE`) in the session's locale, as in the native client.
+- **Development login:** started with `--test-login` on a loopback address, the gateway answers
+  `/v1/dev/test-login` with the test account from `.env` (`TEST_ACCOUNT`, `TEST_PASSWORD`). The dev
+  page opened with `?autologin` types it into the client's own login screen, so the interface can
+  be checked in a browser without anyone at the keyboard. Off by default; a production build of the
+  page never asks for it.
 - **Network:** binds to `127.0.0.1`, checks the request origin. Ports do not collide with the old
   project: gateway `8092`, web `5174`.
 - No dataset, no TSWoW, no module system.
@@ -134,7 +149,9 @@ the server's data volume (shared with the old project), so it needs the owner's 
 
 - 3D world rendering. The world is an empty background behind the interface, and model frames on the
   glue screens draw nothing (the login screen has no animated background yet).
-- Sound and music, add-ons, gameplay windows beyond the base interface, Electron, distribution.
+- Sound and music, the player's own add-ons, gameplay windows beyond the base interface, Electron,
+  distribution. (Blizzard's load-on-demand parts of the interface, `Interface\AddOns\Blizzard_*`,
+  belong to the client and load as in the client.)
 
 **Later milestones (direction, not commitments):** M2 the 3D world (terrain, buildings, models,
 camera, movement); M3 targeting, spells and combat with their interface; M4 dungeon and raid content,
@@ -146,8 +163,6 @@ Nothing is copied wholesale. A part enters only after a review that checks:
 
 - no Cyrillic, no Spanish, no `ruRU`/`esES`/`esMX`, no locale default or fallback;
 - no TSWoW, dataset or old-machine paths (`F:\Circle`, Tswow installs);
-- no code derived from WoWee (its license adds a commercial restriction; the old `NOTICE.md` marks
-  Wowee-influenced rendering and interaction code);
 - tests rewritten against enGB/deDE source data, not copied with their expectations.
 
 Each reused part is recorded in `docs/PORTING.md` with its source path and commit.

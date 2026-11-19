@@ -95,8 +95,33 @@ export interface WorldLogin {
   readonly realmId: number;
 }
 
+/** The native client's keepalive: AzerothCore counts pings closer than 27 s apart as over-speed. */
+export const PING_INTERVAL_MS = 30_000;
+
+/** The session ended under a pending request, or was closed by this client. */
+export class WorldSessionClosedError extends Error {
+  constructor(cause: unknown) {
+    super("The world session is closed", { cause });
+    this.name = "WorldSessionClosedError";
+  }
+}
+
+interface PacketWaiter {
+  resolve(packet: WorldPacket): void;
+  reject(error: Error): void;
+}
+
 export class WorldSession {
   readonly #connection: WorldConnection;
+  readonly #waiters = new Map<number, PacketWaiter[]>();
+  readonly #handlers = new Map<number, Set<(packet: WorldPacket) => void>>();
+  #closed: Error | undefined;
+  #pingTimer: ReturnType<typeof setInterval> | undefined;
+  #pingSequence = 0;
+  #pingSentAt = 0;
+  #latency = 0;
+  /** Called once when the server or the network ends the session (not after `close()`). */
+  onDisconnect: ((error: Error) => void) | undefined;
 
   private constructor(connection: WorldConnection) {
     this.#connection = connection;
@@ -105,6 +130,12 @@ export class WorldSession {
   /** Authenticates on the worldserver; resolves once the realm lets the session in (after any queue). */
   static async open(stream: ByteStream, login: WorldLogin, onQueue?: (position: number) => void): Promise<WorldSession> {
     const connection = new WorldConnection(stream);
+    const next = async (opcode: number) => {
+      while (true) {
+        const packet = await connection.read();
+        if (packet.opcode === opcode) return packet;
+      }
+    };
     const challengePacket = await connection.read();
     if (challengePacket.opcode !== OPCODES.SMSG_AUTH_CHALLENGE) throw new Error("The worldserver did not send SMSG_AUTH_CHALLENGE");
     const challenge = new PacketReader(challengePacket.payload);
@@ -131,34 +162,111 @@ export class WorldSession {
     connection.send(OPCODES.CMSG_AUTH_SESSION, payload);
     connection.enableEncryption(login.sessionKey);
 
-    const session = new WorldSession(connection);
-    while (true) {
-      const response = await session.waitFor(OPCODES.SMSG_AUTH_RESPONSE);
-      const code = response.payload[0]!;
-      if (code === RESPONSE_CODES.AUTH_OK) return session;
-      if (code !== RESPONSE_CODES.AUTH_WAIT_QUEUE) throw new WorldAuthError(code);
-      // The long form (first answer) carries the position at 11, later queue updates at 1.
-      const at = response.payload.byteLength >= 15 ? 11 : 1;
-      if (response.payload.byteLength >= at + 4) {
-        onQueue?.(new DataView(response.payload.buffer, response.payload.byteOffset + at, 4).getUint32(0, true));
+    try {
+      while (true) {
+        const response = await next(OPCODES.SMSG_AUTH_RESPONSE);
+        const code = response.payload[0]!;
+        if (code === RESPONSE_CODES.AUTH_OK) break;
+        if (code !== RESPONSE_CODES.AUTH_WAIT_QUEUE) throw new WorldAuthError(code);
+        // The long form (first answer) carries the position at 11, later queue updates at 1.
+        const at = response.payload.byteLength >= 15 ? 11 : 1;
+        if (response.payload.byteLength >= at + 4) {
+          onQueue?.(new DataView(response.payload.buffer, response.payload.byteOffset + at, 4).getUint32(0, true));
+        }
       }
+    } catch (error) {
+      connection.close();
+      throw error;
     }
+    const session = new WorldSession(connection);
+    session.#start();
+    return session;
   }
 
-  /** The next packet with `opcode`; packets before it are discarded (Milestone 1 handles no others yet). */
-  async waitFor(opcode: number): Promise<WorldPacket> {
-    while (true) {
-      const packet = await this.#connection.read();
-      if (packet.opcode === opcode) return packet;
-    }
+  get closed(): boolean {
+    return this.#closed !== undefined;
+  }
+
+  /** The round trip of the last ping, in milliseconds (what the client reports to the server). */
+  get latency(): number {
+    return this.#latency;
+  }
+
+  send(opcode: number, payload?: Uint8Array): void {
+    if (this.#closed) throw new WorldSessionClosedError(this.#closed);
+    this.#connection.send(opcode, payload);
+  }
+
+  /**
+   * Every packet with `opcode` from now on, until the returned function is called. A handler that
+   * throws is reported to `onHandlerError` and does not stop the session.
+   */
+  on(opcode: number, handler: (packet: WorldPacket) => void): () => void {
+    let set = this.#handlers.get(opcode);
+    if (!set) this.#handlers.set(opcode, (set = new Set()));
+    set.add(handler);
+    return () => set.delete(handler);
+  }
+
+  onHandlerError: ((opcode: number, error: unknown) => void) | undefined;
+
+  /** The next packet with `opcode`. Packets nobody waits for or handles are dropped. */
+  waitFor(opcode: number): Promise<WorldPacket> {
+    if (this.#closed) return Promise.reject(new WorldSessionClosedError(this.#closed));
+    return new Promise((resolve, reject) => {
+      const list = this.#waiters.get(opcode) ?? [];
+      list.push({ resolve, reject });
+      this.#waiters.set(opcode, list);
+    });
   }
 
   async characters(): Promise<CharacterSummary[]> {
-    this.#connection.send(OPCODES.CMSG_CHAR_ENUM);
-    return parseCharacterList((await this.waitFor(OPCODES.SMSG_CHAR_ENUM)).payload);
+    const answer = this.waitFor(OPCODES.SMSG_CHAR_ENUM);
+    this.send(OPCODES.CMSG_CHAR_ENUM);
+    return parseCharacterList((await answer).payload);
   }
 
   close(): void {
+    this.#end(new Error("closed by the client"), false);
+  }
+
+  /** One reader for the session's lifetime (the header cipher is a stream), and the keepalive. */
+  #start(): void {
+    this.#pingTimer = setInterval(() => this.#ping(), PING_INTERVAL_MS);
+    void (async () => {
+      try {
+        while (!this.#closed) {
+          const packet = await this.#connection.read();
+          if (packet.opcode === OPCODES.SMSG_PONG) this.#latency = Math.round(performance.now() - this.#pingSentAt);
+          for (const handler of [...this.#handlers.get(packet.opcode) ?? []]) {
+            try {
+              handler(packet);
+            } catch (error) {
+              this.onHandlerError?.(packet.opcode, error);
+            }
+          }
+          const waiter = this.#waiters.get(packet.opcode)?.shift();
+          waiter?.resolve(packet);
+        }
+      } catch (error) {
+        this.#end(error instanceof Error ? error : new Error(String(error)), true);
+      }
+    })();
+  }
+
+  #ping(): void {
+    if (this.#closed) return;
+    this.#pingSentAt = performance.now();
+    this.send(OPCODES.CMSG_PING, new PacketWriter().u32(++this.#pingSequence).u32(this.#latency).toUint8Array());
+  }
+
+  #end(reason: Error, notify: boolean): void {
+    if (this.#closed) return;
+    this.#closed = reason;
+    clearInterval(this.#pingTimer);
+    for (const list of this.#waiters.values()) for (const waiter of list) waiter.reject(new WorldSessionClosedError(reason));
+    this.#waiters.clear();
     this.#connection.close();
+    if (notify) this.onDisconnect?.(reason);
   }
 }

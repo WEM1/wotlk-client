@@ -1,50 +1,52 @@
-// The C functions Wow.exe gives GlueXML (3.3.5a), for the login and character screens.
+// The C functions Wow.exe gives GlueXML (3.3.5a), for the login and character screens, on top of the
+// ones both interfaces share (src/client/CommonApi.ts).
 //
 // Values come from the client (its strings, via Lua globals), its configuration (CVars), the build
 // (version numbers) or the session (the host). Functions whose effect does not exist in Milestone 1
-// (sound, 3D models, URLs, screenshots) are listed in NOT_IN_M1 and do nothing.
+// (sound, 3D models) are listed in NOT_IN_M1 and do nothing.
 
+import { BUILD, CLIENT_EXPANSION_LEVEL, installCommonApi, type CommonHost } from "../client/CommonApi.ts";
 import type { Lua } from "../lua/Lua.ts";
-import type { ClientLocale } from "../locale/ClientLocale.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
-import type { CVars } from "./CVars.ts";
+import type { GlueCharacter } from "./GlueSession.ts";
 
-/** The 3.3.5a build this client is. */
-export const BUILD = Object.freeze({ version: "3.3.5", build: "12340", date: "Jun 24 2010", tocVersion: 30300 });
-/** Wrath of the Lich King: expansion level 2. */
-export const CLIENT_EXPANSION_LEVEL = 2;
-/** The browser canvas this client draws to (the renderer requests exactly this format). */
-export const SURFACE_FORMAT = Object.freeze({ colorBits: 24, depthBits: 24, multisample: 1 });
+export { BUILD, CLIENT_EXPANSION_LEVEL, SURFACE_FORMAT, type VideoCaps } from "../client/CommonApi.ts";
 
 /** What the glue screens need from the rest of the client. */
-export interface GlueHost {
-  readonly locale: ClientLocale;
-  readonly cvars: CVars;
-  /** The drawing surface in pixels. */
-  screen(): { width: number; height: number };
+export interface GlueHost extends CommonHost {
+  readonly session: GlueSessionApi;
+}
+
+/** The connection to the servers, as the glue screens drive it (implemented by GlueSession). */
+export interface GlueSessionApi {
   /** `DefaultServerLogin`: starts the logon; progress arrives as glue events. */
   login(account: string, password: string): void;
   cancelLogin(): void;
-  /** The selected realm's name, once the authserver has listed it. */
-  serverName(): string | undefined;
+  statusDialogClick(): void;
+  /** The realm this session is on, once the authserver has listed it. */
+  realm(): { name: string; pvp: boolean; rp: boolean } | undefined;
   isConnected(): boolean;
   disconnect(): void;
+  requestCharacterList(): void;
+  characters(): readonly GlueCharacter[];
+  selectCharacter(index: number): void;
+  readyForAccountDataTimes(): void;
+  requestRealmSplitInfo(): void;
+  enterWorld(): void;
 }
 
-/** Functions whose effect does not exist in Milestone 1; they are accepted and do nothing. */
+/** Glue functions whose effect does not exist in Milestone 1; they are accepted and do nothing. */
 export const NOT_IN_M1 = Object.freeze([
-  // Sound (Milestone 1 has no audio).
-  "PlaySound", "PlaySoundFile", "PlayMusic", "StopMusic", "PlayGlueMusic", "StopGlueMusic", "PlayGlueAmbience",
-  "StopGlueAmbience", "PlayCreditsMusic", "StopAllSFX",
+  // Glue music (Milestone 1 has no audio).
+  "PlayGlueMusic", "StopGlueMusic", "PlayGlueAmbience", "StopGlueAmbience", "PlayCreditsMusic",
   // 3D models and lighting behind the glue screens (Milestone 2).
   "SetCharSelectModelFrame", "SetCharCustomizeFrame", "SetCharSelectBackground", "SetCharCustomizeBackground", "ResetLights",
-  // Leaving the browser page, files and the operating system.
-  "LaunchURL", "LaunchAddOnURL", "Screenshot", "ShowCursor",
-  // Hardware options of the native client.
-  "SetGamma", "SetTerrainMip", "SetScreenResolution", "SetMultisampleFormat",
+  "UpdateSelectionCustomizationScene",
+  "LaunchAddOnURL",
 ]);
 
 export function installGlueApi(runtime: UiRuntime, host: GlueHost): void {
+  installCommonApi(runtime, host);
   const fn = (name: string, body: (vm: Lua) => number) => runtime.setGlobalFunction(name, body);
   const yes = (vm: Lua) => { vm.pushNumber(1); return 1; };
   const no = (vm: Lua) => { vm.pushNil(); return 1; };
@@ -63,53 +65,15 @@ export function installGlueApi(runtime: UiRuntime, host: GlueHost): void {
     return 5;
   });
   fn("GetClientExpansionLevel", (vm) => { vm.pushNumber(CLIENT_EXPANSION_LEVEL); return 1; });
-  fn("GetLocale", (vm) => { vm.pushString(host.locale); return 1; });
-  fn("IsMacClient", no);
-  fn("IsWindowsClient", yes);
-  fn("IsLinuxClient", no);
   fn("IsStreamingTrial", no);
-  fn("IsStereoVideoAvailable", no);
   fn("IsSystemSupported", yes);
   fn("IsTrialAccount", no);
   fn("IsInvalidLocale", no);
-
-  // ------------------------------------------------------------------ screen
-  // The interface is 768 units high; its width follows the surface's aspect ratio.
-  const uiWidth = () => { const s = host.screen(); return 768 * s.width / s.height; };
-  fn("GetScreenWidth", (vm) => { vm.pushNumber(uiWidth()); return 1; });
-  fn("GetScreenHeight", (vm) => { vm.pushNumber(768); return 1; });
-  fn("GetScreenResolutions", (vm) => { const s = host.screen(); vm.pushString(`${s.width}x${s.height}`); return 1; });
-  // Indices into GetScreenResolutions / the one multisample format the browser surface has.
-  fn("GetCurrentResolution", (vm) => { vm.pushNumber(1); return 1; });
-  fn("GetCurrentMultisampleFormat", (vm) => { vm.pushNumber(1); return 1; });
-  // One format: the canvas. The client lists (colorBits, depthBits, multisample) triples.
-  fn("GetMultisampleFormats", (vm) => {
-    vm.pushNumber(SURFACE_FORMAT.colorBits); vm.pushNumber(SURFACE_FORMAT.depthBits); vm.pushNumber(SURFACE_FORMAT.multisample);
-    return 3;
-  });
-  // A single 0 is the client's "refresh rate cannot be set" (windowed), which disables the dropdown.
-  fn("GetRefreshRates", (vm) => { vm.pushNumber(0); return 1; });
-  fn("GetGamma", (vm) => { vm.pushNumber(1); return 1; });
-  // No audio output in Milestone 1.
-  fn("Sound_GameSystem_GetNumOutputDrivers", (vm) => { vm.pushNumber(0); return 1; });
   // There is no ScanDLL in a browser, and no native options that changed since the last session.
   fn("IsScanDLLFinished", yes);
   fn("ShowChangedOptionWarnings", no);
   fn("GetChangedOptionWarnings", () => 0);
-  fn("GetTerrainMip", (vm) => { vm.pushNumber(0); return 1; });
-  fn("GetCursorPosition", (vm) => { vm.pushNumber(0); vm.pushNumber(0); return 2; });
-  for (const key of ["IsShiftKeyDown", "IsControlKeyDown", "IsAltKeyDown"]) fn(key, no);
   fn("SetCurrentScreen", () => 0);
-
-  // ------------------------------------------------------------------ CVars
-  fn("GetCVar", (vm) => { vm.push(host.cvars.get(vm.argString(1))); return 1; });
-  fn("GetCVarBool", (vm) => { vm.push(host.cvars.bool(vm.argString(1)) ? 1 : undefined); return 1; });
-  fn("GetCVarDefault", (vm) => { vm.push(host.cvars.get(vm.argString(1))); return 1; });
-  fn("SetCVar", (vm) => { host.cvars.set(vm.argString(1), vm.toString(2) ?? ""); return 0; });
-  fn("RegisterCVar", (vm) => {
-    if (host.cvars.get(vm.argString(1)) === undefined) host.cvars.set(vm.argString(1), vm.toString(2) ?? "");
-    return 0;
-  });
 
   // ------------------------------------------------------------------ user agreements (Config.wtf readXXX)
   const agreements: [accepted: string, accept: string, show: string, cvar: string][] = [
@@ -133,15 +97,53 @@ export function installGlueApi(runtime: UiRuntime, host: GlueHost): void {
   fn("GetUsesToken", no);
   fn("SetUsesToken", () => 0);
   fn("TokenEntered", () => 0);
-  fn("GetServerName", (vm) => { vm.push(host.serverName() ?? host.cvars.get("realmName")); return 1; });
-  fn("DefaultServerLogin", (vm) => { host.login(vm.toString(1) ?? "", vm.toString(2) ?? ""); return 0; });
-  fn("CancelLogin", () => { host.cancelLogin(); return 0; });
-  fn("IsConnectedToServer", (vm) => { vm.push(host.isConnected() ? 1 : undefined); return 1; });
-  fn("DisconnectFromServer", () => { host.disconnect(); return 0; });
-  fn("QuitGame", () => { host.disconnect(); return 0; });
+  const { session } = host;
+  // Name, isPVP, isRP; before a logon the realm saved in Config.wtf.
+  fn("GetServerName", (vm) => {
+    const realm = session.realm();
+    vm.push(realm?.name ?? host.cvars.get("realmName"));
+    vm.push(realm?.pvp ? 1 : undefined);
+    vm.push(realm?.rp ? 1 : undefined);
+    return 3;
+  });
+  fn("DefaultServerLogin", (vm) => { session.login(vm.toString(1) ?? "", vm.toString(2) ?? ""); return 0; });
+  fn("CancelLogin", () => { session.cancelLogin(); return 0; });
+  fn("StatusDialogClick", () => { session.statusDialogClick(); return 0; });
+  fn("IsConnectedToServer", (vm) => { vm.push(session.isConnected() ? 1 : undefined); return 1; });
+  fn("DisconnectFromServer", () => { session.disconnect(); return 0; });
+  fn("QuitGame", () => { session.disconnect(); return 0; });
 
-  // ------------------------------------------------------------------ characters (filled with the session in the next step)
-  fn("GetNumCharacters", (vm) => { vm.pushNumber(0); return 1; });
+  // ------------------------------------------------------------------ characters
+  const character = (vm: Lua) => session.characters()[(vm.toNumber(1) ?? 0) - 1];
+  fn("GetCharacterListUpdate", () => { session.requestCharacterList(); return 0; });
+  fn("ReadyForAccountDataTimes", () => { session.readyForAccountDataTimes(); return 0; });
+  fn("RequestRealmSplitInfo", () => { session.requestRealmSplitInfo(); return 0; });
+  fn("GetNumCharacters", (vm) => { vm.pushNumber(session.characters().length); return 1; });
+  // name, race, class, level, zone, sex, ghost, PCC, PRC, PFC. `sex` is the server's gender value
+  // (0 male, 1 female); GlueXML reads it nowhere.
+  fn("GetCharacterInfo", (vm) => {
+    const info = character(vm);
+    if (!info) return 0;
+    vm.pushString(info.name);
+    vm.pushString(info.race);
+    vm.pushString(info.className);
+    vm.pushNumber(info.level);
+    vm.push(info.zone);
+    vm.pushNumber(info.gender);
+    vm.push(info.ghost ? 1 : undefined);
+    vm.push(info.paidCustomize ? 1 : undefined);
+    vm.push(info.paidRaceChange ? 1 : undefined);
+    vm.push(info.paidFactionChange ? 1 : undefined);
+    return 10;
+  });
+  fn("SelectCharacter", (vm) => { session.selectCharacter(vm.toNumber(1) ?? 0); return 0; });
+  fn("EnterWorld", () => { session.enterWorld(); return 0; });
+  // Without a character the screen shows its own scene (GlueParent.lua's "CHARACTERSELECT" entries).
+  fn("GetSelectBackgroundModel", (vm) => { vm.pushString(character(vm)?.backgroundModel ?? "CharacterSelect"); return 1; });
+  // The turn of the character model; the model itself is drawn from Milestone 2 on.
+  let facing = 0;
+  fn("GetCharacterSelectFacing", (vm) => { vm.pushNumber(facing); return 1; });
+  fn("SetCharacterSelectFacing", (vm) => { facing = vm.toNumber(1) ?? 0; return 0; });
 
   // ------------------------------------------------------------------ add-ons (Milestone 1 loads none)
   fn("GetNumAddOns", (vm) => { vm.pushNumber(0); return 1; });

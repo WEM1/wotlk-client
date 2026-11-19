@@ -26,10 +26,12 @@ export interface Color { r: number; g: number; b: number; a: number }
 export const WIDGET_TYPES = [
   "Frame", "Button", "CheckButton", "EditBox", "ScrollFrame", "Slider", "SimpleHTML", "StatusBar",
   "Model", "PlayerModel", "DressUpModel", "ModelFFX", "MovieFrame", "MessageFrame", "ScrollingMessageFrame",
-  "ColorSelect", "Cooldown", "GameTooltip",
+  "ColorSelect", "Cooldown", "GameTooltip", "WorldFrame", "Minimap", "QuestPOIFrame", "TabardModel",
 ] as const;
 export type WidgetType = (typeof WIDGET_TYPES)[number];
-export type ObjectType = WidgetType | "Texture" | "FontString" | "Font";
+export const ANIMATION_TYPES = ["Animation", "Alpha", "Scale", "Translate", "Rotation"] as const;
+export type AnimationType = (typeof ANIMATION_TYPES)[number];
+export type ObjectType = WidgetType | "Texture" | "FontString" | "Font" | "AnimationGroup" | AnimationType;
 
 /** Every interface object; `ref` is its Lua table in the registry, `pointer` that table's address. */
 export abstract class UiObject {
@@ -74,6 +76,12 @@ export class FontObject extends UiObject {
   }
 }
 
+/** An object with script handlers (frames, animation groups, animations). */
+export interface ScriptObject extends UiObject {
+  /** Script handler name → Lua function reference. */
+  readonly scripts: Map<string, number>;
+}
+
 export abstract class Region extends UiObject {
   parent: Frame | undefined;
   anchors: Anchor[] = [];
@@ -81,6 +89,9 @@ export abstract class Region extends UiObject {
   height = 0;
   shown = true;
   alpha = 1;
+  /** What playing Alpha animations add to the alpha (they change it relatively, and stop changing it when they stop). */
+  animationAlpha = 0;
+  readonly animationGroups: AnimationGroup[] = [];
 
   isVisible(): boolean {
     for (let region: Region | undefined = this; region; region = region.parent) if (!region.shown) return false;
@@ -118,6 +129,58 @@ export class FontString extends Region {
   }
 }
 
+export type Looping = "NONE" | "REPEAT" | "BOUNCE";
+
+export class AnimationGroup extends UiObject implements ScriptObject {
+  readonly scripts = new Map<string, number>();
+  readonly parent: Region;
+  readonly animations: Animation[] = [];
+  looping: Looping = "NONE";
+  playing = false;
+  paused = false;
+  /** Seconds into the current pass. */
+  elapsed = 0;
+  /** BOUNCE plays every second pass backwards. */
+  reverse = false;
+  /** Finish(): stop at the end of the current pass. */
+  finishing = false;
+  done = false;
+  initialOffset = { x: 0, y: 0 };
+
+  constructor(name: string | undefined, parent: Region) {
+    super("AnimationGroup", name);
+    this.parent = parent;
+  }
+}
+
+export class Animation extends UiObject implements ScriptObject {
+  readonly scripts = new Map<string, number>();
+  readonly group: AnimationGroup;
+  duration = 0;
+  order = 1;
+  startDelay = 0;
+  endDelay = 0;
+  smoothing = "NONE";
+  maxFramerate = 0;
+  /** Alpha: the change in alpha at the end. */
+  change = 0;
+  /** Scale: the factors at the end; Translate: the offset; Rotation: the angle. Kept, not drawn. */
+  scale = { x: 1, y: 1 };
+  offset = { x: 0, y: 0 };
+  degrees = 0;
+  origin: { point: string; x: number; y: number } = { point: "CENTER", x: 0, y: 0 };
+  /** Played on its own (Animation:Play) rather than by its group. */
+  playing = false;
+  paused = false;
+  elapsed = 0;
+  done = false;
+
+  constructor(type: AnimationType, name: string | undefined, group: AnimationGroup) {
+    super(type, name);
+    this.group = group;
+  }
+}
+
 export interface Backdrop {
   bgFile?: string | undefined;
   edgeFile?: string | undefined;
@@ -129,7 +192,7 @@ export interface Backdrop {
   borderColor: Color;
 }
 
-export class Frame extends Region {
+export class Frame extends Region implements ScriptObject {
   readonly children: Frame[] = [];
   readonly regions: Region[] = [];
   /** Script handler name → Lua function reference. */
@@ -169,14 +232,17 @@ export function isA(type: ObjectType, ancestor: string): boolean {
   switch (ancestor) {
     case "UIObject": return true;
     case "ParentedObject": return true;
-    case "Region": return type !== "Font";
+    case "ScriptObject": return (WIDGET_TYPES as readonly string[]).includes(type) || type === "AnimationGroup"
+      || (ANIMATION_TYPES as readonly string[]).includes(type);
+    case "Region": return (WIDGET_TYPES as readonly string[]).includes(type) || type === "Texture" || type === "FontString";
+    case "Animation": return (ANIMATION_TYPES as readonly string[]).includes(type);
     case "LayeredRegion": return type === "Texture" || type === "FontString";
     case "FontInstance": return type === "Font" || type === "FontString" || type === "Button" || type === "CheckButton"
       || type === "EditBox" || type === "SimpleHTML" || type === "MessageFrame" || type === "ScrollingMessageFrame";
     case "Frame": return (WIDGET_TYPES as readonly string[]).includes(type);
     case "Button": return type === "CheckButton";
-    case "Model": return type === "PlayerModel" || type === "DressUpModel" || type === "ModelFFX";
-    case "PlayerModel": return type === "DressUpModel";
+    case "Model": return type === "PlayerModel" || type === "DressUpModel" || type === "ModelFFX" || type === "TabardModel";
+    case "PlayerModel": return type === "DressUpModel" || type === "TabardModel";
     default: return false;
   }
 }

@@ -7,6 +7,38 @@ import type { TextMeasure } from "../ui/Layout.ts";
 
 interface Run { text: string; color: Color | undefined }
 type Line = Run[];
+/** A wrapped row; `forced` when a word wider than the row was broken inside it. */
+type Row = Line & { forced?: boolean };
+
+/**
+ * The engine's truncation marker: three ASCII dots, not the `…` glyph (samwhosung/benilla
+ * `ui_text/layout/overflow.rs`, traced from the 1.12 Wow.exe, `.rdata 0x800188`).
+ */
+export const ELLIPSIS = "...";
+
+/** Break opportunities: after a space, and after a joiner (`-`, `:`, `/`) inside a word (line kernel 0x5c778e). */
+const SEGMENTS = /(?<= )|(?<=[-:/])(?=[^ ])/;
+
+/** The plain characters of a run list, and the same list cut after `count` of them. */
+function cut(lines: Line[], count: number): Line[] {
+  const out: Line[] = [];
+  let left = count;
+  for (const line of lines) {
+    if (left <= 0) break;
+    const row: Line = [];
+    for (const run of line) {
+      if (left <= 0) break;
+      const text = [...run.text].slice(0, left).join("");
+      left -= [...run.text].length;
+      row.push({ text, color: run.color });
+    }
+    out.push(row);
+    left -= out.length < lines.length ? 1 : 0; // the line break counts as a character
+  }
+  return out;
+}
+
+const characters = (lines: Line[]) => lines.reduce((sum, line) => sum + line.reduce((n, run) => n + [...run.text].length, 0), 0) + Math.max(0, lines.length - 1);
 
 /** Splits text into lines of colored runs. */
 export function parseText(text: string): Line[] {
@@ -25,6 +57,24 @@ export function parseText(text: string): Line[] {
     if (code === "|") { buffer += "|"; i++; continue; }
     if (code === "n") { flush(); lines.push([]); i++; continue; }
     if (code === "r") { flush(); color = undefined; i++; continue; }
+    // A link: |H<data>|h<shown text>|h. Only the shown text is drawn.
+    if (code === "H") {
+      const end = text.indexOf("|h", i + 2);
+      if (end >= 0) { i = end + 1; continue; }
+    }
+    if (code === "h") { i++; continue; }
+    if (code === "4") {
+      const end = text.indexOf(";", i + 2);
+      const colon = text.indexOf(":", i + 2);
+      if (end > 0 && colon > 0 && colon < end) {
+        const before = lines.flat().map((run) => run.text).join("") + buffer;
+        const numbers = before.match(/\d+(?:[.,]\d+)?/g);
+        const one = numbers !== null && Number(numbers.at(-1)!.replace(",", ".")) === 1;
+        buffer += one ? text.slice(i + 2, colon) : text.slice(colon + 1, end);
+        i = end;
+        continue;
+      }
+    }
     if ((code === "c" || code === "C") && /^[0-9a-fA-F]{8}$/.test(text.slice(i + 2, i + 10))) {
       flush();
       const hex = text.slice(i + 2, i + 10);
@@ -95,12 +145,14 @@ export class TextRenderer implements TextMeasure {
     return { css: `${height * unitPixels}px "${this.#fonts.family(text.font.resolve("file"))}"`, height };
   }
 
-  width(text: FontString): number {
+  /** The widest line, unwrapped or, given `wrapWidth`, after word wrapping to it. */
+  width(text: FontString, wrapWidth?: number): number {
     if (!text.text) return 0;
+    const lines = wrapWidth === undefined ? parseText(text.text) : this.#wrap(text, wrapWidth, 1);
     const { css: font } = this.#font(text, 1);
     this.#context.font = font;
     let widest = 0;
-    for (const line of parseText(text.text)) {
+    for (const line of lines) {
       widest = Math.max(widest, this.#context.measureText(line.map((run) => run.text).join("")).width);
     }
     return widest;
@@ -113,27 +165,80 @@ export class TextRenderer implements TextMeasure {
     return lines * height + (lines - 1) * spacing;
   }
 
-  /** Lines after word wrapping to `width` (interface units), measured at `unitPixels`. */
+  /**
+   * The rows `text` draws as, wrapped to `width` (interface units) at `unitPixels`, and cut behind
+   * "..." where the engine cuts it (CSimpleFontString 0x771ec0, as samwhosung/benilla traced it in
+   * `ui_text/layout/overflow.rs` and `wrap_laws.rs`):
+   *   - only a font string with `maxLines`, or with a declared width and height, is cut;
+   *   - it allows `maxLines` rows, else as many as wholly fit its height (n·size + (n−1)·gap ≤ height),
+   *     at least one;
+   *   - without `nonspacewrap`, a word wider than its row ends the text on that row;
+   *   - the text then backs off one character at a time behind "..." until it fits.
+   */
   #wrap(text: FontString, width: number | undefined, unitPixels: number): Line[] {
+    const source = parseText(text.text);
+    const rows = this.#rows(source, text, width, unitPixels);
+    const { height: size } = this.#font(text, 1);
+    const gap = text.font.resolve("spacing") ?? 0;
+    const allowed = text.maxLines > 0 ? text.maxLines
+      : width && text.height > 0 ? Math.max(1, Math.floor((text.height + gap + 1e-4) / (size + gap))) : undefined;
+    if (allowed === undefined) return rows;
+    const fits = (candidate: Row[]) => candidate.length <= allowed && (text.nonSpaceWrap || !candidate.some((row) => row.forced));
+    if (fits(rows)) return rows;
+    for (let count = characters(source) - 1; count >= 0; count--) {
+      const shortened = cut(source, count);
+      // The marker belongs to the word it ends: no break before it.
+      const last = shortened.at(-1) ?? [];
+      const tail = last.at(-1);
+      const ended = tail ? [...last.slice(0, -1), { text: tail.text + ELLIPSIS, color: tail.color }] : [{ text: ELLIPSIS, color: undefined }];
+      shortened.splice(Math.max(0, shortened.length - 1), 1, ended);
+      const candidate = this.#rows(shortened, text, width, unitPixels);
+      if (fits(candidate)) return candidate;
+    }
+    return [[{ text: ELLIPSIS, color: undefined }]];
+  }
+
+  /** Word wrapping: breaks at spaces and after joiners; a word wider than the row breaks inside it. */
+  #rows(source: Line[], text: FontString, width: number | undefined, unitPixels: number): Row[] {
     const { css: font } = this.#font(text, unitPixels);
     this.#context.font = font;
-    const source = parseText(text.text);
     if (!width || !text.wordWrap) return source;
-    const limit = width * unitPixels;
-    const out: Line[] = [];
+    const limit = width * unitPixels + 0.5;
+    const measure = (value: string) => this.#context.measureText(value).width;
+    const out: Row[] = [];
     for (const line of source) {
-      let current: Line = [];
+      let current: Row = [];
       let currentWidth = 0;
+      const push = (forced: boolean) => {
+        if (forced) current.forced = true;
+        out.push(current);
+        current = [];
+        currentWidth = 0;
+      };
       for (const run of line) {
-        for (const word of run.text.split(/(?<= )/)) {
-          const w = this.#context.measureText(word).width;
-          if (currentWidth + w > limit + 0.5 && currentWidth > 0) {
-            out.push(current);
-            current = [];
-            currentWidth = 0;
+        for (const word of run.text.split(SEGMENTS)) {
+          const w = measure(word);
+          // A word fits when its visible part does: the space after it may stand past the limit
+          // (3.3.5a, measured in a tooltip: 37 × "i " stays one line 233.9 wide, 230.7 without its last space).
+          const visible = word.endsWith(" ") ? measure(word.trimEnd()) : w;
+          if (currentWidth + visible > limit && currentWidth > 0) push(false);
+          if (visible <= limit) {
+            current.push({ text: word, color: run.color });
+            currentWidth += w;
+            continue;
           }
-          current.push({ text: word, color: run.color });
-          currentWidth += w;
+          // Wider than a whole row: broken inside the word, a row at a time.
+          let piece = "";
+          for (const character of word) {
+            if (piece && measure(piece + character) > limit) {
+              current.push({ text: piece, color: run.color });
+              push(true);
+              piece = "";
+            }
+            piece += character;
+          }
+          current.push({ text: piece, color: run.color });
+          currentWidth = measure(piece);
         }
       }
       out.push(current);

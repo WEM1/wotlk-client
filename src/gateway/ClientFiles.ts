@@ -1,25 +1,33 @@
-// Interface files of the installed client, per locale: what `/v1/<locale>/file` serves.
+// Files of the installed client, per locale: what `/v1/<locale>/file` serves. The interface, its
+// fonts, and the client's database tables (their strings are in the locale's own slot).
 
 import { ClientArchives } from "./ClientArchives.ts";
 import type { ClientLocale } from "../locale/ClientLocale.ts";
 
-/** What the interface is made of. Anything else in the archives (DBCs, maps, models) is not served here. */
-const EXTENSIONS = new Set([".lua", ".xml", ".toc", ".ttf", ".blp"]);
-const ROOTS = ["interface\\", "fonts\\"];
+/** Which file types each served root holds. Anything else in the archives (maps, models, sound) is not served. */
+const ROOTS: readonly [root: string, extensions: ReadonlySet<string>][] = [
+  ["interface\\", new Set([".lua", ".xml", ".toc", ".blp", ".xsd"])],
+  ["fonts\\", new Set([".ttf"])],
+  ["dbfilesclient\\", new Set([".dbc"])],
+];
+/** Single archive files outside those roots (read from the MPQ chain, never from the client's WTF folder). */
+const ARCHIVE_FILES = new Set(["wtf\\defaultbindings.wtf"]);
 
 /**
- * A client path the route accepts: under `Interface\` or `Fonts\`, one of the interface file types,
- * no `..`, no drive or leading separator, plain characters only. Returned with backslashes.
+ * A client path the route accepts: under `Interface\`, `Fonts\` or `DBFilesClient\` with that root's
+ * file types, no `..`, no drive or leading separator, plain characters only. Returned with backslashes.
  */
 export function validClientFilePath(value: string | null): string | undefined {
   if (value === null || value.length === 0 || value.length > 260) return undefined;
   const path = value.replaceAll("/", "\\");
   if (!/^[A-Za-z0-9_\-. !\\]+$/.test(path)) return undefined;
   const lower = path.toLowerCase();
-  if (!ROOTS.some((root) => lower.startsWith(root))) return undefined;
+  if (ARCHIVE_FILES.has(lower)) return path;
+  const extensions = ROOTS.find(([root]) => lower.startsWith(root))?.[1];
+  if (!extensions) return undefined;
   if (lower.split("\\").some((part) => part === "" || part === "." || part === "..")) return undefined;
   const dot = lower.lastIndexOf(".");
-  if (dot < 0 || !EXTENSIONS.has(lower.slice(dot))) return undefined;
+  if (dot < 0 || !extensions.has(lower.slice(dot))) return undefined;
   return path;
 }
 
@@ -49,6 +57,20 @@ export class ClientFiles {
       this.#chains.set(locale, chain);
     }
     return chain;
+  }
+
+  /**
+   * The add-ons in this locale's archives (Blizzard's load-on-demand interface parts): the folder
+   * name, which is the add-on's name, and its TOC under `Interface\AddOns\<name>\`.
+   */
+  async addOns(locale: ClientLocale): Promise<{ name: string; toc: string }[]> {
+    const chain = await this.chain(locale);
+    const list: { name: string; toc: string }[] = [];
+    for (const toc of chain.search("Interface\\AddOns\\*.toc")) {
+      const parts = toc.split("\\");
+      if (parts.length === 4) list.push({ name: parts[2]!, toc });
+    }
+    return list.sort((a, b) => a.name.localeCompare(b.name));
   }
 
   async read(locale: ClientLocale, path: string): Promise<Uint8Array | undefined> {

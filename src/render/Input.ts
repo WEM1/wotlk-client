@@ -1,7 +1,9 @@
 // Mouse and keyboard for the interface. A focused edit box is backed by a hidden HTML input, so the
 // browser's keyboard layouts, dead keys and umlauts work; its text is mirrored into the edit box.
 
+import type { InputState } from "../client/CommonApi.ts";
 import { Frame } from "../ui/objects.ts";
+import { bindingKey } from "../world/Bindings.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
 import type { InteractionState, UiRenderer } from "./UiRenderer.ts";
 
@@ -28,10 +30,14 @@ export class Input implements InteractionState {
   readonly #renderer: UiRenderer;
   readonly #canvas: HTMLCanvasElement;
   readonly #field: HTMLInputElement;
+  readonly #state: InputState;
+  readonly #listeners = new AbortController();
   #fieldOwner: Frame | undefined;
 
-  constructor(canvas: HTMLCanvasElement, runtime: UiRuntime, renderer: UiRenderer) {
+  /** `state` is kept current here: modifier keys and the pointer, for IsShiftKeyDown & co. */
+  constructor(canvas: HTMLCanvasElement, runtime: UiRuntime, renderer: UiRenderer, state: InputState) {
     this.#canvas = canvas;
+    this.#state = state;
     this.#runtime = runtime;
     this.#renderer = renderer;
     const field = document.createElement("input");
@@ -41,13 +47,20 @@ export class Input implements InteractionState {
     document.body.append(field);
     this.#field = field;
 
-    canvas.addEventListener("pointermove", (event) => this.#move(event));
-    canvas.addEventListener("pointerdown", (event) => this.#down(event));
-    window.addEventListener("pointerup", (event) => this.#up(event));
-    canvas.addEventListener("contextmenu", (event) => event.preventDefault());
-    window.addEventListener("keydown", (event) => this.#keyDown(event));
-    window.addEventListener("keyup", (event) => this.#keyUp(event));
-    field.addEventListener("input", () => this.#typed());
+    const options = { signal: this.#listeners.signal };
+    canvas.addEventListener("pointermove", (event) => this.#move(event), options);
+    canvas.addEventListener("pointerdown", (event) => this.#down(event), options);
+    window.addEventListener("pointerup", (event) => this.#up(event), options);
+    canvas.addEventListener("contextmenu", (event) => event.preventDefault(), options);
+    window.addEventListener("keydown", (event) => this.#keyDown(event), options);
+    window.addEventListener("keyup", (event) => this.#keyUp(event), options);
+    field.addEventListener("input", () => this.#typed(), options);
+  }
+
+  /** Stops listening and removes the hidden input (the interface it served is gone). */
+  dispose(): void {
+    this.#listeners.abort();
+    this.#field.remove();
   }
 
   /** Screen units of a pointer event (origin bottom left). */
@@ -58,12 +71,22 @@ export class Input implements InteractionState {
     return { x: (event.clientX - box.left) / box.width * width, y: (1 - (event.clientY - box.top) / box.height) * height };
   }
 
+  #modifiers(event: MouseEvent | KeyboardEvent): void {
+    this.#state.shift = event.shiftKey;
+    this.#state.control = event.ctrlKey;
+    this.#state.alt = event.altKey;
+  }
+
   #move(event: PointerEvent): void {
+    this.#modifiers(event);
     const { x, y } = this.#point(event);
+    this.#state.cursorX = x;
+    this.#state.cursorY = y;
     const target = this.#renderer.hitTest(x, y);
     if (target === this.hover) return;
     const previous = this.hover;
     this.hover = target;
+    this.#state.mouseFocus = target;
     if (previous) this.#runtime.callScript(previous, "OnLeave", true);
     if (target) this.#runtime.callScript(target, "OnEnter", true);
   }
@@ -76,6 +99,8 @@ export class Input implements InteractionState {
     this.pressed = target;
     this.#runtime.callScript(target, "OnMouseDown", button);
     if (target.type === "EditBox") this.#runtime.focus(target);
+    // Keys typed right after the click belong to the new edit box, before any frame is drawn.
+    this.sync();
     event.preventDefault();
   }
 
@@ -94,6 +119,15 @@ export class Input implements InteractionState {
   }
 
   #keyDown(event: KeyboardEvent): void {
+    this.#modifiers(event);
+    // A script may move the focus (OnTabPressed → SetFocus); the browser inserts this key's character
+    // after keydown, so the hidden input must already belong to the box that has the focus now.
+    this.sync();
+    this.#dispatchKeyDown(event);
+    this.sync();
+  }
+
+  #dispatchKeyDown(event: KeyboardEvent): void {
     const focused = this.#runtime.focused;
     const key = keyName(event);
     if (focused && focused.isVisible()) {
@@ -111,9 +145,17 @@ export class Input implements InteractionState {
         return;
       }
     }
+    // Otherwise the key's binding (Enter opens the chat, Escape the game menu). Its character is not
+    // typed into a box the binding opens: OPENCHATSLASH puts in its own "/".
+    const bound = bindingKey(event);
+    if (bound && !event.repeat && this.bindings?.(bound, true)) event.preventDefault();
   }
 
+  /** Runs a key's binding (world interface); answers whether one took the key. */
+  bindings: ((key: string, down: boolean) => boolean) | undefined;
+
   #keyUp(event: KeyboardEvent): void {
+    this.#modifiers(event);
     const key = keyName(event);
     for (const frame of this.#keyboardFrames()) {
       if (frame.scripts.has("OnKeyUp")) {
@@ -121,6 +163,8 @@ export class Input implements InteractionState {
         return;
       }
     }
+    const bound = bindingKey(event);
+    if (bound && !this.#runtime.focused) this.bindings?.(bound, false);
   }
 
   /** Visible keyboard-enabled frames, the most recently created (topmost) first. */

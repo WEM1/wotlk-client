@@ -5,6 +5,44 @@
 import type { UiRuntime } from "./UiRuntime.ts";
 
 const PRELUDE = String.raw`
+-- The client's string.format also takes positional arguments ("%2$s %1$s"), which localized
+-- strings use to reorder words. Formats without them go to the original unchanged.
+do
+  local native, unpack, tonumber, concat = string.format, unpack, tonumber, table.concat
+  local function format(pattern, ...)
+    if type(pattern) ~= "string" or not pattern:find("%%%d+%$") then return native(pattern, ...) end
+    local args = { ... }
+    local pieces, values, count, sequential, at = {}, {}, 0, 0, 1
+    while true do
+      local start = pattern:find("%", at, true)
+      if not start then pieces[#pieces + 1] = pattern:sub(at) break end
+      pieces[#pieces + 1] = pattern:sub(at, start - 1)
+      if pattern:sub(start + 1, start + 1) == "%" then
+        pieces[#pieces + 1] = "%%"
+        at = start + 2
+      else
+        local position, after = pattern:match("^(%d+)%$()", start + 1)
+        local spec, stop = pattern:match("^([-+ #0]*%d*%.?%d*%a)()", after or start + 1)
+        if not spec then error("invalid format string: " .. pattern, 2) end
+        sequential = sequential + 1
+        count = count + 1
+        values[count] = args[position and tonumber(position) or sequential]
+        pieces[#pieces + 1] = "%" .. spec
+        at = stop
+      end
+    end
+    return native(concat(pieces), unpack(values, 1, count))
+  end
+  string.format = format
+end
+
+-- RunScript(code) (/run, /script): the code runs as a chunk of its own in the global environment.
+function RunScript(code)
+  local chunk, message = loadstring(code, code)
+  if not chunk then error(message, 0) end
+  return chunk()
+end
+
 -- Library aliases the client registers as globals.
 abs, ceil, floor, max, min, sqrt, exp, log, log10, frexp, ldexp =
   math.abs, math.ceil, math.floor, math.max, math.min, math.sqrt, math.exp, math.log, math.log10, math.frexp, math.ldexp
@@ -25,6 +63,10 @@ function acos(x) return deg(math.acos(x)) end
 function atan(x) return deg(math.atan(x)) end
 function atan2(y, x) return deg(math.atan2(y, x)) end
 deg, rad = math.deg, math.rad
+PI = math.pi
+
+-- The time functions of the os library, which the client exposes as globals (os itself is not).
+time, date, difftime = os.time, os.date, os.difftime
 
 function wipe(t) for k in pairs(t) do t[k] = nil end return t end
 table.wipe = wipe
@@ -92,6 +134,7 @@ export function installLuaEnvironment(runtime: UiRuntime, now: () => number = ()
     runtime.report(vm.toString(1) ?? "error");
     return 0;
   });
+  runtime.clock = now;
   runtime.setGlobalFunction("GetTime", (vm) => {
     vm.pushNumber(now());
     return 1;

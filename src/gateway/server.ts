@@ -2,6 +2,13 @@
 //   GET /health                       → {"status":"ok"}
 //   GET /v1/<locale>/file?path=<path> → the interface file from that locale's MPQ chain
 //   GET /v1/config                    → the installed client's WTF\Config.wtf as {name: value}
+//   GET /v1/<locale>/cvar-defaults    → the engine's CVar defaults from its Wow.exe for that locale as {name: value}
+//   GET /v1/<locale>/addons           → the client's own add-ons (Blizzard_*) as [{name, toc}]
+//   GET /v1/engine-tables             → chat type colors and default chat groups from Wow.exe
+//   GET /v1/<locale>/spells?ids=…     → those spells' records from the locale's DBCs (SpellRecords.ts)
+//   GET /v1/<locale>/items?ids=…      → those items' class, inventory type and icon (ItemRecords.ts)
+//   GET /v1/dev/test-login            → the test account from .env, only when the gateway runs with
+//                                       --test-login on a loopback address (the page's ?autologin)
 // The session proxy (WebSocket ↔ authserver/worldserver) is attached next to this (SessionProxy.ts).
 
 import { createHash } from "node:crypto";
@@ -9,16 +16,34 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { ClientFiles, contentType, validClientFilePath } from "./ClientFiles.ts";
+import { readCVarDefaults, type CVarDefault } from "./CVarDefaults.ts";
+import { readEngineTables, type EngineTables } from "./EngineTables.ts";
+import { SpellRecords } from "./SpellRecords.ts";
+import { ItemRecords } from "./ItemRecords.ts";
 import { isClientLocale } from "../locale/ClientLocale.ts";
 
 export interface GatewayServerOptions {
   readonly files: ClientFiles;
   readonly allowedOrigins: readonly string[];
-  /** The installed client (for WTF\Config.wtf); without it /v1/config answers 404. */
+  /** The installed client (WTF\Config.wtf, Wow.exe); without it /v1/config and /v1/<locale>/cvar-defaults answer 404. */
   readonly clientDirectory?: string | undefined;
+  /** The local test account, for development only (main.ts --test-login); absent: the route answers 404. */
+  readonly testLogin?: { readonly account: string; readonly password: string } | undefined;
 }
 
 const FILE_ROUTE = /^\/v1\/([^/]+)\/file$/;
+const ADDONS_ROUTE = /^\/v1\/([^/]+)\/addons$/;
+const SPELLS_ROUTE = /^\/v1\/([^/]+)\/spells$/;
+const ITEMS_ROUTE = /^\/v1\/([^/]+)\/items$/;
+/** Spell records per gateway (their tables are held per files object). */
+const spellRecords = new WeakMap<ClientFiles, SpellRecords>();
+const itemRecords = new WeakMap<ClientFiles, ItemRecords>();
+
+/** `ids=1,2,3`: whole non-negative numbers, at most 2000. */
+function recordIds(url: URL): number[] | undefined {
+  const ids = (url.searchParams.get("ids") ?? "").split(",").filter(Boolean).map(Number);
+  return ids.length > 2000 || ids.some((id) => !Number.isInteger(id) || id < 0) ? undefined : ids;
+}
 
 function end(response: ServerResponse, status: number, headers: Record<string, string> = {}): void {
   response.writeHead(status, headers).end();
@@ -40,6 +65,35 @@ async function readConfigWtf(clientDirectory: string): Promise<Record<string, st
   return values;
 }
 
+/** Read once per client directory: the executable cannot change under a running gateway. */
+const cvarDefaults = new Map<string, Promise<CVarDefault[] | undefined>>();
+
+/** The defaults for one locale: a few the engine picks by locale (timeMgrUseMilitaryTime). */
+async function readDefaults(clientDirectory: string, locale: string): Promise<Record<string, string> | undefined> {
+  let defaults = cvarDefaults.get(clientDirectory);
+  if (!defaults) {
+    defaults = readFile(join(clientDirectory, "Wow.exe")).then((bytes) => [...readCVarDefaults(bytes).values()], () => undefined);
+    cvarDefaults.set(clientDirectory, defaults);
+  }
+  const list = await defaults;
+  return list && Object.fromEntries(list.map((cvar) => [cvar.name, cvar.localeDefaults?.[locale] ?? cvar.defaultValue]));
+}
+
+const engineTables = new Map<string, Promise<EngineTables | undefined>>();
+
+function readTables(clientDirectory: string): Promise<EngineTables | undefined> {
+  let tables = engineTables.get(clientDirectory);
+  if (!tables) {
+    tables = readFile(join(clientDirectory, "Wow.exe")).then((bytes) => readEngineTables(bytes), () => undefined);
+    engineTables.set(clientDirectory, tables);
+  }
+  return tables;
+}
+
+const JSON_ROUTES = new Set(["/v1/config", "/v1/engine-tables"]);
+const CVAR_DEFAULTS_ROUTE = /^\/v1\/([^/]+)\/cvar-defaults$/;
+const TEST_LOGIN_ROUTE = "/v1/dev/test-login";
+
 async function handle(request: IncomingMessage, response: ServerResponse, options: GatewayServerOptions): Promise<void> {
   const url = new URL(request.url ?? "/", "http://gateway.invalid");
   if (url.pathname === "/health") {
@@ -47,7 +101,12 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
     return;
   }
   const route = FILE_ROUTE.exec(url.pathname);
-  if (!route && url.pathname !== "/v1/config") return end(response, 404);
+  const addons = ADDONS_ROUTE.exec(url.pathname);
+  const spells = SPELLS_ROUTE.exec(url.pathname);
+  const items = ITEMS_ROUTE.exec(url.pathname);
+  const cvarDefaultsRoute = CVAR_DEFAULTS_ROUTE.exec(url.pathname);
+  const testLogin = url.pathname === TEST_LOGIN_ROUTE;
+  if (!route && !addons && !spells && !items && !cvarDefaultsRoute && !testLogin && !JSON_ROUTES.has(url.pathname)) return end(response, 404);
 
   // Only the page's own origins may read client files or configuration.
   const origin = request.headers.origin;
@@ -55,10 +114,58 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
   const cors = { "access-control-allow-origin": origin, vary: "Origin" };
   if (request.method !== "GET") return end(response, 405, cors);
 
-  if (url.pathname === "/v1/config") {
-    const config = options.clientDirectory ? await readConfigWtf(options.clientDirectory) : undefined;
-    if (!config) return end(response, 404, cors);
-    response.writeHead(200, { ...cors, "cache-control": "no-store", "content-type": "application/json" }).end(JSON.stringify(config));
+  if (JSON_ROUTES.has(url.pathname)) {
+    const directory = options.clientDirectory;
+    const body = !directory ? undefined
+      : url.pathname === "/v1/config" ? await readConfigWtf(directory)
+      : await readTables(directory);
+    if (!body) return end(response, 404, cors);
+    response.writeHead(200, { ...cors, "cache-control": "no-store", "content-type": "application/json" }).end(JSON.stringify(body));
+    return;
+  }
+
+  if (cvarDefaultsRoute) {
+    const locale = cvarDefaultsRoute[1];
+    if (!isClientLocale(locale)) return end(response, 400, cors);
+    const body = options.clientDirectory ? await readDefaults(options.clientDirectory, locale) : undefined;
+    if (!body) return end(response, 404, cors);
+    response.writeHead(200, { ...cors, "cache-control": "no-store", "content-type": "application/json" }).end(JSON.stringify(body));
+    return;
+  }
+
+  if (testLogin) {
+    if (!options.testLogin) return end(response, 404, cors);
+    response.writeHead(200, { ...cors, "cache-control": "no-store", "content-type": "application/json" }).end(JSON.stringify(options.testLogin));
+    return;
+  }
+
+  if (items) {
+    const locale = items[1];
+    const ids = recordIds(url);
+    if (!isClientLocale(locale) || !ids) return end(response, 400, cors);
+    let records = itemRecords.get(options.files);
+    if (!records) itemRecords.set(options.files, (records = new ItemRecords(options.files)));
+    response.writeHead(200, { ...cors, "cache-control": "no-cache", "content-type": "application/json" })
+      .end(JSON.stringify(await records.records(locale, ids)));
+    return;
+  }
+
+  if (spells) {
+    const locale = spells[1];
+    const ids = recordIds(url);
+    if (!isClientLocale(locale) || !ids) return end(response, 400, cors);
+    let records = spellRecords.get(options.files);
+    if (!records) spellRecords.set(options.files, (records = new SpellRecords(options.files)));
+    response.writeHead(200, { ...cors, "cache-control": "no-cache", "content-type": "application/json" })
+      .end(JSON.stringify(await records.records(locale, ids)));
+    return;
+  }
+
+  if (addons) {
+    const locale = addons[1];
+    if (!isClientLocale(locale)) return end(response, 400, cors);
+    response.writeHead(200, { ...cors, "cache-control": "no-cache", "content-type": "application/json" })
+      .end(JSON.stringify(await options.files.addOns(locale)));
     return;
   }
 

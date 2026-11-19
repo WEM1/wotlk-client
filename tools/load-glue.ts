@@ -3,6 +3,8 @@
 // every error by kind. Usage: node tools/load-glue.ts [deDE|enGB] [--all]
 import { readFileSync } from "node:fs";
 import { ClientArchives } from "../src/gateway/ClientArchives.ts";
+import { idleInput } from "../src/client/CommonApi.ts";
+import { cvarDefaultValues } from "../src/gateway/CVarDefaults.ts";
 import { CVars, parseConfigWtf } from "../src/glue/CVars.ts";
 import { installGlueApi } from "../src/glue/GlueApi.ts";
 import { requireClientLocale } from "../src/locale/ClientLocale.ts";
@@ -13,11 +15,17 @@ const locale = requireClientLocale(process.argv[2] ?? "deDE", "locale argument")
 const chain = await ClientArchives.open(clientDir, locale);
 const decoder = new TextDecoder();
 const ui = createInterface();
-const cvars = new CVars(parseConfigWtf(readFileSync(`${clientDir}/WTF/Config.wtf`, "utf8")), locale);
+const cvars = new CVars(parseConfigWtf(readFileSync(`${clientDir}/WTF/Config.wtf`, "utf8")), locale,
+  cvarDefaultValues(readFileSync(`${clientDir}/Wow.exe`), locale));
 installGlueApi(ui.runtime, {
   locale, cvars,
   screen: () => ({ width: 1920, height: 1080 }),
-  login: () => {}, cancelLogin: () => {}, serverName: () => undefined, isConnected: () => false, disconnect: () => {},
+  input: idleInput(),
+  videoCaps: () => ({ anisotropic: true, pixelShaders: true, vertexShaders: true, trilinear: true, tripleBuffering: false, maxAnisotropy: 16, hardwareCursor: true }),
+  session: {
+    login: () => {}, cancelLogin: () => {}, statusDialogClick: () => {}, realm: () => undefined, isConnected: () => false,
+    disconnect: () => {}, requestCharacterList: () => {}, characters: () => [], selectCharacter: () => {}, readyForAccountDataTimes: () => {}, requestRealmSplitInfo: () => {}, enterWorld: () => {},
+  },
 });
 
 const started = performance.now();
@@ -28,7 +36,7 @@ const order = await ui.loader.fetchToc("Interface\\GlueXML\\GlueXML.toc", async 
 ui.loader.run(order);
 const loaded = ui.runtime.errors.length;
 ui.runtime.fireEvent("FRAMES_LOADED");
-ui.runtime.lua.run('SetGlueScreen("login")', "=engine");
+ui.runtime.fireEvent("SET_GLUE_SCREEN", "login");
 for (let tick = 0; tick < 5; tick++) ui.runtime.update(0.1);
 const elapsed = performance.now() - started;
 

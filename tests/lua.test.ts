@@ -93,3 +93,15 @@ test("registry references keep a Lua function for later calls", () => {
     vm.close();
   }
 });
+
+test("format takes the client's positional arguments", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const ui = createInterface();
+  try {
+    ui.runtime.lua.run(`result = format("%2$s hat %1$d Punkte, %%%s", 3, "Aelina", "ok") .. "|" .. ("%5.1f"):format(2.25)`, "=test");
+    ui.runtime.lua.getGlobal("result");
+    assert.equal(ui.runtime.lua.toString(-1), "Aelina hat 3 Punkte, %ok|  2.2");
+  } finally {
+    ui.runtime.close();
+  }
+});

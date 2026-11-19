@@ -50,3 +50,19 @@ export function loadGatewayConfig(
     world: { host: get("WORLD_HOST"), port: port("WORLD_PORT") },
   };
 }
+
+const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
+
+/** The test account for `--test-login`: required in `.env`, and only for a gateway on a loopback address. */
+export function loadTestLogin(
+  config: GatewayConfig,
+  environment: NodeJS.ProcessEnv = process.env,
+  envFile: string = resolve(import.meta.dirname, "../../.env"),
+): { account: string; password: string } {
+  if (!LOOPBACK.has(config.host)) throw new Error(`--test-login needs a loopback GATEWAY_HOST, not ${config.host}`);
+  const file = existsSync(envFile) ? parseEnvFile(readFileSync(envFile, "utf8")) : new Map<string, string>();
+  const account = environment["TEST_ACCOUNT"] ?? file.get("TEST_ACCOUNT");
+  const password = environment["TEST_PASSWORD"] ?? file.get("TEST_PASSWORD");
+  if (!account || !password) throw new Error("--test-login: TEST_ACCOUNT/TEST_PASSWORD are not set (tools/create-test-account.ts)");
+  return { account, password };
+}

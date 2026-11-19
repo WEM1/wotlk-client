@@ -152,3 +152,35 @@ export function parseXml(source: string, file = "<xml>"): XmlElement {
   if (stack.length > 0) fail(`<${stack.at(-1)!.name}> from line ${stack.at(-1)!.line} is not closed`);
   return root ?? fail("no root element");
 }
+
+/** The element and attribute names the client's schema (Interface\FrameXML\UI.xsd) defines, by lower case. */
+export interface XmlSchemaNames {
+  readonly elements: ReadonlyMap<string, string>;
+  readonly attributes: ReadonlyMap<string, string>;
+}
+
+export function parseSchemaNames(xsd: string): XmlSchemaNames {
+  const collect = (kind: string) => {
+    const names = new Map<string, string>();
+    for (const match of xsd.matchAll(new RegExp(`<xs:${kind}\\s+name="([^"]+)"`, "g"))) names.set(match[1]!.toLowerCase(), match[1]!);
+    return names;
+  };
+  return { elements: collect("element"), attributes: collect("attribute") };
+}
+
+/**
+ * The tree with the schema's spelling of every element and attribute name. The client reads its
+ * XML without regard to case (FrameXML writes `<Fontstring>` in places); names the schema does not
+ * know stay as written.
+ */
+export function withSchemaNames(element: XmlElement, schema: XmlSchemaNames): XmlElement {
+  const attributes = new Map<string, string>();
+  for (const [name, value] of element.attributes) attributes.set(schema.attributes.get(name.toLowerCase()) ?? name, value);
+  return {
+    name: schema.elements.get(element.name.toLowerCase()) ?? element.name,
+    attributes,
+    children: element.children.map((child) => withSchemaNames(child, schema)),
+    text: element.text,
+    line: element.line,
+  };
+}

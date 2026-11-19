@@ -1,11 +1,17 @@
 // Loads an interface (GlueXML or FrameXML) from its TOC: every file is fetched first, then run in
 // order — Lua files as chunks, XML files as frames, regions, fonts and templates.
 
-import { FRAME_POINTS, FontObject, FontString, Frame, Texture, WIDGET_TYPES, type Anchor, type Color,
-  type DrawLayer, type FramePoint, type Region, type WidgetType } from "./objects.ts";
+import { FRAME_POINTS, FontObject, FontString, Frame, Texture, WIDGET_TYPES, type Anchor, type Animation,
+  type AnimationGroup, type AnimationType, type Color, type DrawLayer, type FramePoint, type Region, type ScriptObject,
+  type UiObject, type WidgetType } from "./objects.ts";
+import { isAnimationType, newAnimation, newAnimationGroup } from "./animations.ts";
+import { applyMessageAttributes } from "./messageFrames.ts";
 import type { CreateHooks } from "./methods.ts";
 import type { UiRuntime } from "./UiRuntime.ts";
-import { parseXml, type XmlElement } from "./Xml.ts";
+import { parseSchemaNames, parseXml, withSchemaNames, type XmlElement, type XmlSchemaNames } from "./Xml.ts";
+
+/** The client's UI schema; GlueXML refers to the same file (..\FrameXML\UI.xsd). */
+const SCHEMA_PATH = "Interface\\FrameXML\\UI.xsd";
 
 /** Reads one client file (backslash path); `undefined` when the client has no such file. */
 export type ReadFile = (path: string) => Promise<string | undefined>;
@@ -16,6 +22,8 @@ const TEXTURE_ELEMENTS: Readonly<Record<string, [key: string, layer: DrawLayer]>
   HighlightTexture: ["highlightTexture", "HIGHLIGHT"], DisabledTexture: ["disabledTexture", "ARTWORK"],
   CheckedTexture: ["checkedTexture", "OVERLAY"], DisabledCheckedTexture: ["disabledCheckedTexture", "OVERLAY"],
   ThumbTexture: ["thumbTexture", "OVERLAY"], BarTexture: ["barTexture", "ARTWORK"],
+  ColorWheelTexture: ["colorWheelTexture", "ARTWORK"], ColorWheelThumbTexture: ["colorWheelThumbTexture", "OVERLAY"],
+  ColorValueTexture: ["colorValueTexture", "ARTWORK"], ColorValueThumbTexture: ["colorValueThumbTexture", "OVERLAY"],
 };
 const FONT_ELEMENTS: Readonly<Record<string, string>> = {
   NormalFont: "normalFont", HighlightFont: "highlightFont", DisabledFont: "disabledFont",
@@ -73,6 +81,7 @@ export class UiLoader implements CreateHooks {
   readonly #files = new Map<string, string>();
   readonly #fonts = new Map<string, FontObject>();
   readonly #unknown = new Set<string>();
+  #schema: XmlSchemaNames | undefined;
 
   constructor(runtime: UiRuntime) {
     this.#runtime = runtime;
@@ -80,10 +89,15 @@ export class UiLoader implements CreateHooks {
 
   // ------------------------------------------------------------------ fetching
 
-  /** Fetches the TOC and everything it reaches (XML `Script`/`Include` files); answers the run order. */
+  /**
+   * Fetches the TOC and everything it reaches (XML `Script`/`Include` files) plus the client's UI
+   * schema, whose spelling of element and attribute names the XML is read with; answers the run order.
+   */
   async fetchToc(tocPath: string, read: ReadFile): Promise<string[]> {
-    const toc = await read(tocPath);
+    const [toc, schema] = await Promise.all([read(tocPath), read(SCHEMA_PATH)]);
     if (toc === undefined) throw new Error(`The client has no ${tocPath}`);
+    if (schema === undefined) throw new Error(`The client has no ${SCHEMA_PATH}`);
+    this.#schema = parseSchemaNames(schema);
     const directory = directoryOf(tocPath);
     const order = toc.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"))
       .map((entry) => normalizePath(directory + entry));
@@ -98,7 +112,7 @@ export class UiLoader implements CreateHooks {
         if (text === undefined) return;
         this.#files.set(path.toLowerCase(), text);
         if (path.toLowerCase().endsWith(".xml")) {
-          for (const match of text.matchAll(/<(?:Script|Include)\s[^>]*\bfile\s*=\s*"([^"]+)"/g)) {
+          for (const match of text.matchAll(/<(?:Script|Include)\s[^>]*\bfile\s*=\s*"([^"]+)"/gi)) {
             pending.push(normalizePath(directoryOf(path) + match[1]!));
           }
         }
@@ -140,6 +154,7 @@ export class UiLoader implements CreateHooks {
       let root: XmlElement;
       try {
         root = parseXml(text, path);
+        if (this.#schema) root = withSchemaNames(root, this.#schema);
       } catch (error) {
         this.#runtime.report(error instanceof Error ? error.message : String(error));
         return;
@@ -219,7 +234,10 @@ export class UiLoader implements CreateHooks {
 
   #name(raw: string | undefined, parent: Frame | undefined): string | undefined {
     if (!raw) return undefined;
-    return raw.replace(/\$parent/gi, parent?.name ?? "");
+    // $parent is the nearest named ancestor: unnamed frames in between do not count.
+    let named: Frame | undefined = parent;
+    while (named && !named.name) named = named.parent;
+    return raw.replace(/\$parent/gi, named?.name ?? "");
   }
 
   #text(value: string): string {
@@ -242,19 +260,24 @@ export class UiLoader implements CreateHooks {
       else this.#warn(file, element, `parent "${parentName}" does not exist`);
     }
     const frame = this.#runtime.newFrame(element.name as WidgetType, this.#name(element.attributes.get("name"), actualParent), actualParent);
+    this.#parentKey(frame, actualParent, element, file);
     this.#applyFrame(frame, element, file);
     this.#runtime.callScript(frame, "OnLoad");
     return frame;
   }
 
-  /** Templates first, then the element itself: later attributes and children add to or replace earlier ones. */
+  /**
+   * Templates first, then the element itself: later attributes and children add to or replace earlier
+   * ones. All attributes (id, hidden, …) are set before any child is made, so a child's OnLoad sees
+   * its parent's (PartyFrameTemplates.xml's pet frames read their parent's id).
+   */
   #applyFrame(frame: Frame, element: XmlElement, file: string): void {
-    for (const template of this.#inheritance(element.attributes.get("inherits"), file, element)) {
-      this.#frameAttributes(frame, template.element);
-      this.#frameChildren(frame, template.element, template.file);
-    }
-    this.#frameAttributes(frame, element);
-    this.#frameChildren(frame, element, file);
+    const sources = [...this.#inheritance(element.attributes.get("inherits"), file, element), { element, file }];
+    for (const source of sources) this.#frameAttributes(frame, source.element);
+    for (const source of sources) this.#frameChildren(frame, source.element, source.file);
+    // A button's text goes into its <ButtonText>, which the children made.
+    const text = sources.findLast((source) => source.element.attributes.has("text"))?.element.attributes.get("text");
+    if (text !== undefined) this.#buttonText(frame).text = this.#text(text);
   }
 
   #frameAttributes(frame: Frame, element: XmlElement): void {
@@ -267,11 +290,11 @@ export class UiLoader implements CreateHooks {
     if (a.has("enableKeyboard")) frame.keyboardEnabled = bool(a.get("enableKeyboard"));
     if (a.has("clampedToScreen")) frame.clampedToScreen = bool(a.get("clampedToScreen"));
     if (a.has("frameStrata")) frame.strata = a.get("frameStrata")!.toUpperCase() as Frame["strata"];
-    if (a.has("frameLevel")) frame.level = number(a.get("frameLevel"));
+    // frameLevel above 0 goes through SetFrameLevel; 0 keeps the template's level (benilla loader/geometry.rs, 0x7699c5).
+    if (a.has("frameLevel") && number(a.get("frameLevel")) > 0) this.#runtime.setFrameLevel(frame, number(a.get("frameLevel")));
     if (a.has("id")) frame.id = number(a.get("id"));
     if (a.has("alpha")) frame.alpha = number(a.get("alpha"), 1);
     if (a.has("scale")) frame.scale = number(a.get("scale"), 1);
-    if (a.has("text")) this.#buttonText(frame).text = this.#text(a.get("text")!);
     if (a.has("letters")) frame.state.set("maxLetters", number(a.get("letters")));
     for (const key of ["password", "numeric", "autoFocus", "multiLine"]) {
       if (a.has(key)) frame.state.set(key, bool(a.get(key)));
@@ -284,6 +307,7 @@ export class UiLoader implements CreateHooks {
     if (a.has("valueStep")) frame.state.set("step", number(a.get("valueStep")));
     if (a.has("hyperlinkFormat")) frame.state.set("hyperlinkFormat", a.get("hyperlinkFormat"));
     if (a.has("checked")) frame.state.set("checked", bool(a.get("checked")));
+    applyMessageAttributes(frame, a, number);
   }
 
   #frameChildren(frame: Frame, element: XmlElement, file: string): void {
@@ -298,9 +322,12 @@ export class UiLoader implements CreateHooks {
         case "Layers":
           for (const layer of item.children) {
             const level = (layer.attributes.get("level") ?? "ARTWORK").toUpperCase() as DrawLayer;
-            for (const region of layer.children) {
-              if (region.name === "Texture") this.#texture(region, frame, level, file);
-              else if (region.name === "FontString") this.#fontString(region, frame, level, file);
+            for (const element of layer.children) {
+              const region = element.name === "Texture" ? this.#texture(element, frame, level, file)
+                : element.name === "FontString" ? this.#fontString(element, frame, level, file) : undefined;
+              // A layer region with neither a size nor anchors (here or in its templates) fills its
+              // frame: PlayerFrame.xml's PlayerFrameTexture is cropped to exactly the frame's 232x100.
+              if (region && region.anchors.length === 0 && region.width === 0 && region.height === 0) this.#setAllPoints(region);
             }
           }
           break;
@@ -334,6 +361,8 @@ export class UiLoader implements CreateHooks {
             const previous = frame.state.get("fontString") as FontString | undefined;
             if (previous && previous !== text) frame.regions.splice(frame.regions.indexOf(previous), 1);
             text.font.parentFont ??= frame.state.get("normalFont") as FontObject | undefined;
+            // Without anchors of its own, a button's text sits in the button's center.
+            if (text.anchors.length === 0) text.anchors = [{ point: "CENTER", relativeTo: frame, relativePoint: "CENTER", x: 0, y: 0 }];
             frame.state.set("fontString", text);
           }
           break;
@@ -342,9 +371,10 @@ export class UiLoader implements CreateHooks {
         case "FontStringHeader1":
         case "FontStringHeader2":
         case "FontStringHeader3": {
-          // An EditBox's or SimpleHTML's own font.
-          const font = (frame.state.get("font") as FontObject | undefined) ?? new FontObject(undefined);
-          frame.state.set("font", font);
+          // An EditBox's or SimpleHTML's own font; a SimpleHTML has one per block type.
+          const key = item.name === "FontString" ? "font" : `htmlFont.H${item.name.slice(-1)}`;
+          const font = (frame.state.get(key) as FontObject | undefined) ?? new FontObject(undefined);
+          frame.state.set(key, font);
           this.#fontProperties(font, item, file);
           break;
         }
@@ -355,6 +385,38 @@ export class UiLoader implements CreateHooks {
           }
           break;
         case "FogColor": frame.state.set("model.SetFogColor", color(item)); break;
+        case "Animations":
+          for (const groupElement of item.children) {
+            if (groupElement.name === "AnimationGroup") this.#animationGroup(groupElement, frame, file);
+            else this.#warnOnce(groupElement.name, file, groupElement);
+          }
+          break;
+        case "Attributes":
+          for (const attribute of item.children) {
+            if (attribute.name !== "Attribute") continue;
+            const a = attribute.attributes;
+            const name = a.get("name");
+            if (!name) continue;
+            const type = (a.get("type") ?? "string").toLowerCase();
+            const raw = a.get("value");
+            const value = type === "nil" ? undefined : type === "boolean" ? bool(raw) : type === "number" ? number(raw) : raw ?? "";
+            this.#runtime.setAttribute(frame, name, value);
+          }
+          break;
+        case "BarColor": {
+          const tint = color(item);
+          if (tint) frame.state.set("barColor", tint);
+          break;
+        }
+        // The area a movable frame is dragged by, and the size limits of a resizable one.
+        case "TitleRegion": frame.state.set("titleRegion", { anchors: item, size: dimension(child(item, "Size")) }); break;
+        case "ResizeBounds": {
+          const min = dimension(child(child(item, "minResize") ?? item, "AbsDimension") ?? child(item, "minResize"));
+          const max = dimension(child(child(item, "maxResize") ?? item, "AbsDimension") ?? child(item, "maxResize"));
+          if (min) frame.state.set("minResize", min);
+          if (max) frame.state.set("maxResize", max);
+          break;
+        }
         default:
           if (item.name in TEXTURE_ELEMENTS) {
             const [key, layer] = TEXTURE_ELEMENTS[item.name]!;
@@ -384,6 +446,68 @@ export class UiLoader implements CreateHooks {
       frame.state.set("fontString", text);
     }
     return text;
+  }
+
+  /** `parentKey="name"`: the parent's Lua table gets the object under that key (3.3). */
+  #parentKey(object: UiObject, parent: UiObject | undefined, element: XmlElement, file: string): void {
+    let key = element.attributes.get("parentKey");
+    if (key === undefined) {
+      for (const template of this.#inheritance(element.attributes.get("inherits"), file, element)) {
+        key = template.element.attributes.get("parentKey") ?? key;
+      }
+    }
+    if (key === undefined || !parent) return;
+    const vm = this.#runtime.lua;
+    this.#runtime.pushObject(parent);
+    this.#runtime.pushObject(object);
+    vm.setField(-2, key);
+    vm.pop(1);
+  }
+
+  /** An <AnimationGroup> of `region` and its animations; OnLoad runs for each, as for frames. */
+  #animationGroup(element: XmlElement, region: Region, file: string): void {
+    if (bool(element.attributes.get("virtual"))) return this.#template(element, file);
+    const sources = [...this.#inheritance(element.attributes.get("inherits"), file, element), { element, file }];
+    const group = newAnimationGroup(this.#runtime, region, this.#name(element.attributes.get("name"), region as Frame));
+    this.#parentKey(group, region, element, file);
+    const created: ScriptObject[] = [group];
+    for (const source of sources) {
+      const looping = source.element.attributes.get("looping")?.toUpperCase();
+      if (looping === "NONE" || looping === "REPEAT" || looping === "BOUNCE") group.looping = looping;
+      for (const item of source.element.children) {
+        if (item.name === "Scripts") this.#scripts(group, item, source.file);
+        else if (isAnimationType(item.name)) created.push(this.#animation(item, group, source.file));
+        else this.#warnOnce(item.name, source.file, item);
+      }
+    }
+    for (const object of created) this.#runtime.callScript(object, "OnLoad");
+  }
+
+  #animation(element: XmlElement, group: AnimationGroup, file: string): Animation {
+    const animation = newAnimation(this.#runtime, group, element.name as AnimationType,
+      // $parent is the nearest named ancestor: the group, or its region when the group has no name.
+      element.attributes.get("name")?.replace(/\$parent/gi, group.name ?? group.parent.name ?? ""));
+    this.#parentKey(animation, group, element, file);
+    const a = element.attributes;
+    if (a.has("duration")) animation.duration = number(a.get("duration"));
+    if (a.has("order")) animation.order = number(a.get("order"), 1);
+    if (a.has("startDelay")) animation.startDelay = number(a.get("startDelay"));
+    if (a.has("endDelay")) animation.endDelay = number(a.get("endDelay"));
+    if (a.has("smoothing")) animation.smoothing = a.get("smoothing")!.toUpperCase();
+    if (a.has("maxFramerate")) animation.maxFramerate = number(a.get("maxFramerate"));
+    if (a.has("change")) animation.change = number(a.get("change"));
+    if (a.has("scaleX") || a.has("scaleY")) animation.scale = { x: number(a.get("scaleX"), 1), y: number(a.get("scaleY"), 1) };
+    if (a.has("offsetX") || a.has("offsetY")) animation.offset = { x: number(a.get("offsetX")), y: number(a.get("offsetY")) };
+    if (a.has("degrees")) animation.degrees = number(a.get("degrees"));
+    if (a.has("radians")) animation.degrees = number(a.get("radians")) * 180 / Math.PI;
+    for (const item of element.children) {
+      if (item.name === "Scripts") this.#scripts(animation, item, file);
+      else if (item.name === "Origin") {
+        const offset = dimension(child(item, "Offset")) ?? { x: 0, y: 0 };
+        animation.origin = { point: (item.attributes.get("point") ?? "CENTER").toUpperCase(), x: offset.x, y: offset.y };
+      } else this.#warnOnce(item.name, file, item);
+    }
+    return animation;
   }
 
   #setAllPoints(region: Region): void {
@@ -423,7 +547,7 @@ export class UiLoader implements CreateHooks {
     return object instanceof Frame || object instanceof Texture || object instanceof FontString ? object : undefined;
   }
 
-  #scripts(frame: Frame, element: XmlElement, file: string): void {
+  #scripts(frame: ScriptObject, element: XmlElement, file: string): void {
     for (const item of element.children) {
       const functionName = item.attributes.get("function");
       if (functionName) {
@@ -472,6 +596,7 @@ export class UiLoader implements CreateHooks {
       return undefined;
     }
     const texture = this.#runtime.newTexture(this.#name(element.attributes.get("name"), parent), parent);
+    this.#parentKey(texture, parent, element, file);
     texture.layer = layer;
     for (const source of [...this.#inheritance(element.attributes.get("inherits"), file, element).map((t) => t.element), element]) {
       this.#regionCommon(texture, source, parent);
@@ -507,11 +632,16 @@ export class UiLoader implements CreateHooks {
       return undefined;
     }
     const text = this.#runtime.newFontString(this.#name(element.attributes.get("name"), parent), parent);
+    this.#parentKey(text, parent, element, file);
     text.layer = layer;
     const inherits = element.attributes.get("inherits");
     const font = this.#lookupFont(inherits);
     if (font) text.font.parentFont = font;
     for (const source of [...this.#inheritance(font ? undefined : inherits, file, element).map((t) => t.element), element]) {
+      // A FontString template may itself inherit a font object (WatchFontTemplate: GameFontHighlight);
+      // that font object is the font string's font, as if it had named it.
+      const templateFont = source !== element ? this.#lookupFont(source.attributes.get("inherits")) : undefined;
+      if (templateFont) text.font.parentFont = templateFont;
       this.#regionCommon(text, source, parent);
       this.#fontProperties(text.font, source, file, true);
       const a = source.attributes;

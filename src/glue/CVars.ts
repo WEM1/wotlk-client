@@ -1,7 +1,8 @@
 // Console variables, as the client keeps them in WTF\Config.wtf (`SET name "value"` lines).
 //
-// The initial values are the installed client's own Config.wtf. Two are never taken from it: the
-// locale (always the language selected in the browser) and anything the browser sets itself.
+// The initial values are the installed client's own Config.wtf over the engine's defaults (read from
+// its Wow.exe, src/gateway/CVarDefaults.ts). The locale is never taken from either: it is always the
+// language selected in the browser.
 
 import type { ClientLocale } from "../locale/ClientLocale.ts";
 
@@ -18,12 +19,23 @@ export function parseConfigWtf(text: string): Map<string, string> {
 export class CVars {
   /** Lower-cased name → value. CVar names are case-insensitive in the client. */
   readonly #values: Map<string, string>;
+  /** Lower-cased name → the engine's default. */
+  readonly #defaults: Map<string, string>;
   /** Names a script asked for that no source defines (reported, so missing defaults stay visible). */
   readonly unknown = new Set<string>();
 
-  constructor(initial: ReadonlyMap<string, string>, locale: ClientLocale) {
-    this.#values = new Map(initial);
+  constructor(initial: ReadonlyMap<string, string>, locale: ClientLocale, defaults: ReadonlyMap<string, string> = new Map()) {
+    const lower = (map: ReadonlyMap<string, string>) => [...map].map(([name, value]) => [name.toLowerCase(), value] as const);
+    this.#defaults = new Map(lower(defaults));
+    this.#values = new Map([...this.#defaults, ...lower(initial)]);
     this.#values.set("locale", locale);
+  }
+
+  /** `GetCVarDefault`: the engine's default, not the current value. */
+  defaultOf(name: string): string | undefined {
+    const value = this.#defaults.get(name.toLowerCase());
+    if (value === undefined) this.unknown.add(name);
+    return value;
   }
 
   get(name: string): string | undefined {
