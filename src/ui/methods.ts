@@ -35,12 +35,26 @@ const point = (value: string | undefined): FramePoint | undefined => {
   return (FRAME_POINTS as readonly string[]).includes(upper ?? "") ? upper as FramePoint : undefined;
 };
 
+// Colours and alphas are bytes in the client (a CImVector). Wow.exe 0x960420 reads r, g, b, a from
+// Lua, each clamped to 0..1 (a 1 when absent), and 0x48bd20 makes each a byte, trunc(v × 255 + 0.5).
+// SetAlpha rounds v × 255 to the nearest (the FPU's mode; 0x48c3e0, 0x49f9e0). The getters answer
+// byte × 0.00392156 as a float (GetVertexColor, GetTextColor 0x48c0e0, 0x48d890: the float at
+// 0x9ead78, so white reads 0.9999978), a region's alpha byte × 0.0039215689 (0x48c4c0, 0xa45564), a
+// frame's byte / 255 (0x49f980). Kept here as byte / 255 and turned into those on reading.
+const clamp01 = (v: number) => (v >= 1 ? 1 : v > 0 ? v : 0);
+const colorByte = (v: number) => Math.trunc(clamp01(v) * 255 + 0.5);
+const nearestEven = (x: number) => { const r = Math.round(x); return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r; };
+const alphaByte = (v: number) => nearestEven(clamp01(v) * 255);
+const byteOf = (v: number) => Math.round(clamp01(v) * 255);
+const COLOR_SCALE = Math.fround(0.003921560011804104);
+const REGION_ALPHA_SCALE = Math.fround(0.003921568859368563);
 function readColor(vm: Lua, from: number, alphaDefault = 1): Color {
-  return { r: vm.toNumber(from) ?? 0, g: vm.toNumber(from + 1) ?? 0, b: vm.toNumber(from + 2) ?? 0, a: vm.toNumber(from + 3) ?? alphaDefault };
+  const at = (index: number, otherwise: number) => colorByte(vm.toNumber(index) ?? otherwise) / 255;
+  return { r: at(from, 0), g: at(from + 1, 0), b: at(from + 2, 0), a: at(from + 3, alphaDefault) };
 }
 function pushColor(vm: Lua, color: Color | undefined): number {
   const c = color ?? { r: 1, g: 1, b: 1, a: 1 };
-  vm.pushNumber(c.r); vm.pushNumber(c.g); vm.pushNumber(c.b); vm.pushNumber(c.a);
+  for (const v of [c.r, c.g, c.b, c.a]) vm.pushNumber(Math.fround(byteOf(v) * COLOR_SCALE));
   return 4;
 }
 
@@ -160,8 +174,23 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   def<Region>("Region", "Hide", (self) => { runtime.setShown(self, false); return none; });
   def<Region>("Region", "IsShown", (self, vm) => { vm.pushBoolean(self.shown); return 1; });
   def<Region>("Region", "IsVisible", (self, vm) => { vm.pushBoolean(self.isVisible()); return 1; });
-  def<Region>("Region", "SetAlpha", (self, vm) => { self.alpha = Math.min(1, Math.max(0, vm.argNumber(2))); return none; });
-  def<Region>("Region", "GetAlpha", (self, vm) => { vm.pushNumber(self.alpha); return 1; });
+  // SetAlpha / GetAlpha: a frame's own alpha byte (0x49f9e0, 0x49f980); a texture's or font string's
+  // is the alpha of its vertex colour (0x48c3e0, 0x48d030), which SetVertexColor's fourth value sets too.
+  def<Region>("Region", "SetAlpha", (self, vm) => {
+    const value = vm.toNumber(2);
+    if (value === undefined) return vm.raise(`Usage: ${self.name ?? "<unnamed>"}:SetAlpha(alpha${self instanceof Frame ? " 0 to 1" : ""})`);
+    const a = alphaByte(value) / 255;
+    if (self instanceof Texture) self.vertexColor = { ...self.vertexColor, a };
+    else if (self instanceof FontString) self.font.props.color = { ...(self.font.resolve("color") ?? { r: 1, g: 1, b: 1, a: 1 }), a };
+    else self.alpha = a;
+    return none;
+  });
+  def<Region>("Region", "GetAlpha", (self, vm) => {
+    if (self instanceof Texture) vm.pushNumber(Math.fround(byteOf(self.vertexColor.a) * REGION_ALPHA_SCALE));
+    else if (self instanceof FontString) vm.pushNumber(Math.fround(byteOf(self.font.resolve("color")?.a ?? 1) * REGION_ALPHA_SCALE));
+    else vm.pushNumber(byteOf(self.alpha) / 255);
+    return 1;
+  });
   def<Region>("Region", "SetWidth", (self, vm) => { self.width = vm.argNumber(2); return none; });
   def<Region>("Region", "SetHeight", (self, vm) => { self.height = vm.argNumber(2); return none; });
   def<Region>("Region", "SetSize", (self, vm) => { self.width = vm.argNumber(2); self.height = vm.argNumber(3); return none; });
@@ -246,9 +275,16 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     return none;
   });
   def<Texture | FontString>("LayeredRegion", "GetDrawLayer", (self, vm) => { vm.pushString(self.layer); return 1; });
+  // SetVertexColor(r, g, b[, a]) (0x48c1c0, 0x48cf30): without a the alpha stays.
   def<Texture | FontString>("LayeredRegion", "SetVertexColor", (self, vm) => {
-    if (self instanceof Texture) self.vertexColor = readColor(vm, 2);
-    else self.font.props.color = readColor(vm, 2);
+    const keep = vm.isNoneOrNil(5);
+    if (self instanceof Texture) {
+      const color = readColor(vm, 2);
+      self.vertexColor = keep ? { ...color, a: self.vertexColor.a } : color;
+    } else {
+      const color = readColor(vm, 2);
+      self.font.props.color = keep ? { ...color, a: self.font.resolve("color")?.a ?? 1 } : color;
+    }
     return none;
   });
   def<Texture | FontString>("LayeredRegion", "SetParent", (self, vm) => {
@@ -261,13 +297,22 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   });
 
   // ---------------------------------------------------------------- Texture
-  def<Texture>("Texture", "SetTexture", (self, vm) => { setTextureFromArgs(runtime, self, vm, 2); vm.pushBoolean(true); return 1; });
+  // SetTexture(path | r, g, b[, a]) (Wow.exe 0x48c6f0) answers 1. Not built: nil for a file that
+  // cannot be loaded (the files come later from the gateway).
+  def<Texture>("Texture", "SetTexture", (self, vm) => { setTextureFromArgs(runtime, self, vm, 2); vm.pushNumber(1); return 1; });
   def<Texture>("Texture", "GetTexture", (self, vm) => { vm.push(self.file ?? (self.solid ? "SolidTexture" : undefined)); return 1; });
+  // SetTexCoord (0x48e170): exactly 4 (left, right, top, bottom) or 8 (UL, LL, UR, LR) numbers, each
+  // within ±10000 (0x9ea4cc, 0x9ea4c8), else "TexCoord out of range"; any other count a usage error.
   def<Texture>("Texture", "SetTexCoord", (self, vm) => {
-    if (vm.top() >= 9) {
-      self.texCoord = [2, 3, 4, 5, 6, 7, 8, 9].map((index) => vm.argNumber(index));
-    } else {
-      const [left, right, top, bottom] = [2, 3, 4, 5].map((index) => vm.argNumber(index)) as [number, number, number, number];
+    const count = vm.top() - 1;
+    if (count !== 4 && count !== 8) {
+      return vm.raise(`Usage: ${self.name ?? "<unnamed>"}:SetTexCoord(minX, maxX, minY, maxY) or SetTexCoord(ULx, ULy, LLx, LLy, URx, URy, LRx, LRy)`);
+    }
+    const values = Array.from({ length: count }, (_, i) => vm.toNumber(i + 2) ?? 0);
+    if (values.some((v) => !(v >= -10000 && v <= 10000))) return vm.raise("TexCoord out of range");
+    if (count === 8) self.texCoord = values;
+    else {
+      const [left, right, top, bottom] = values as [number, number, number, number];
       self.texCoord = [left, top, left, bottom, right, top, right, bottom];
     }
     return none;
@@ -339,6 +384,7 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   def<FontObject>("Font", "GetAlpha", (self, vm) => { vm.pushNumber(self.resolve("color")?.a ?? 1); return 1; });
 
   // ---------------------------------------------------------------- FontString
+  // SetText(text) (0x48d780): nil clears; GetText (0x48d730) answers nil for no text.
   def<FontString>("FontString", "SetText", (self, vm) => { self.text = vm.toString(2) ?? ""; return none; });
   // SetAlphaGradient(start, length): the quest text's fade-in, character by character (QuestInfo.lua
   // grows `start` each frame). Answers true while characters are still hidden; a length of 0 shows all.
@@ -350,7 +396,7 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     vm.push(length > 0 && start < characters ? 1 : undefined);
     return 1;
   });
-  def<FontString>("FontString", "GetText", (self, vm) => { vm.pushString(self.text); return 1; });
+  def<FontString>("FontString", "GetText", (self, vm) => { vm.push(self.text === "" ? undefined : self.text); return 1; });
   def<FontString>("FontString", "SetFormattedText", (self, vm) => { self.text = luaFormat(vm, 2); return none; });
   def<FontString>("FontString", "GetStringWidth", (self, vm) => { vm.pushNumber(layout()?.stringWidth(self) ?? 0); return 1; });
   def<FontString>("FontString", "GetStringHeight", (self, vm) => { vm.pushNumber(layout()?.stringHeight(self) ?? 0); return 1; });
@@ -366,8 +412,13 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     runtime.setParent(self, parent instanceof Frame ? parent : undefined);
     return none;
   });
+  // SetScript("type", function | nil) (0x49ec80): anything else as the handler is a usage error. Not
+  // built: the error for a script type the object does not have.
   def<ScriptObject>("ScriptObject", "SetScript", (self, vm) => {
-    const handler = vm.argString(2);
+    const handler = vm.toString(2);
+    if (handler === undefined || (vm.type(3) !== LuaType.Function && !vm.isNoneOrNil(3))) {
+      return vm.raise(`Usage: ${self.name ?? "<unnamed>"}:SetScript("type", function)`);
+    }
     if (vm.type(3) === LuaType.Function) {
       vm.pushValue(3);
       runtime.setScript(self, handler, vm.ref());
@@ -398,8 +449,19 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     runtime.setScript(self, handler, vm.ref());
     return none;
   });
-  def<Frame>("Frame", "RegisterEvent", (self, vm) => { runtime.registerEvent(self, vm.argString(2)); return none; });
-  def<Frame>("Frame", "UnregisterEvent", (self, vm) => { runtime.unregisterEvent(self, vm.argString(2)); return none; });
+  // RegisterEvent / UnregisterEvent("event") (0x49efe0, 0x49f060).
+  def<Frame>("Frame", "RegisterEvent", (self, vm) => {
+    const event = vm.type(2) === LuaType.String || vm.type(2) === LuaType.Number ? vm.toString(2) : undefined;
+    if (event === undefined) return vm.raise(`Usage: ${self.name ?? "<unnamed>"}:RegisterEvent("event")`);
+    runtime.registerEvent(self, event);
+    return none;
+  });
+  def<Frame>("Frame", "UnregisterEvent", (self, vm) => {
+    const event = vm.type(2) === LuaType.String || vm.type(2) === LuaType.Number ? vm.toString(2) : undefined;
+    if (event === undefined) return vm.raise(`Usage: ${self.name ?? "<unnamed>"}:UnregisterEvent("event")`);
+    runtime.unregisterEvent(self, event);
+    return none;
+  });
   def<Frame>("Frame", "UnregisterAllEvents", (self) => { for (const event of [...self.events]) runtime.unregisterEvent(self, event); return none; });
   def<Frame>("Frame", "RegisterAllEvents", () => none);
   def<Frame>("Frame", "IsEventRegistered", (self, vm) => { vm.pushBoolean(self.events.has(vm.argString(2))); return 1; });
@@ -523,7 +585,8 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     return text;
   };
   def<Frame>("Button", "SetText", (self, vm) => { buttonText(self).text = vm.toString(2) ?? ""; return none; });
-  def<Frame>("Button", "GetText", (self, vm) => { vm.push((self.state.get("fontString") as FontString | undefined)?.text); return 1; });
+  // Button:GetText (0x977a10): its font string's text, nil without one or when empty.
+  def<Frame>("Button", "GetText", (self, vm) => { vm.push((self.state.get("fontString") as FontString | undefined)?.text || undefined); return 1; });
   def<Frame>("Button", "SetFormattedText", (self, vm) => { buttonText(self).text = luaFormat(vm, 2); return none; });
   def<Frame>("Button", "GetFontString", (self) => { runtime.pushObject(self.state.get("fontString") as FontString | undefined); return 1; });
   def<Frame>("Button", "SetFontString", (self) => {

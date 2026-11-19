@@ -35,6 +35,8 @@ export interface InputState {
   cursorY: number;
   /** The mouse-enabled frame under the pointer. */
   mouseFocus: Frame | undefined;
+  /** The mouse button of the last press ("LeftButton", …), for modified clicks naming a button. */
+  button?: string;
 }
 
 export function idleInput(): InputState {

@@ -280,11 +280,14 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     vm.push(unit ? `0x${unit.guid.toString(16).toUpperCase().padStart(16, "0")}` : undefined);
     return 1;
   });
+  // UnitName("unit") (Wow.exe 0x60e740): the name and the realm (nil for the player and for units of
+  // this realm here); a unit not known by name yet reads UNKNOWNOBJECT; none, nil and nil.
   fn("UnitName", (vm) => {
+    if (vm.type(1) !== LuaType.String && vm.type(1) !== LuaType.Number) return vm.raise('Usage: UnitName("unit")');
     const unit = unitAt(vm, 1);
-    if (!unit) return 0;
-    vm.pushString(unit.name);
-    vm.pushNil(); // the realm: same realm
+    if (!unit) { vm.pushNil(); vm.pushNil(); return 2; }
+    vm.pushString(unit.name || runtime.globalString("UNKNOWNOBJECT") || "");
+    vm.pushNil();
     return 2;
   });
   // -1 where the level reads "??": bosses, hostile units 10 or more levels above the player.
@@ -811,8 +814,6 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   // ------------------------------------------------------------------ modified clicks
   // Key bindings come from src/world/Bindings.ts. The modified-click defaults (SELFCAST, …) have no
   // client source found yet: none is set.
-  fn("GetModifiedClick", nil);
-  fn("IsModifiedClick", nil);
 
   // ------------------------------------------------------------------ more of the game, not running for this character
   fn("GetCursorMoney", zero);

@@ -127,6 +127,7 @@ export class Input implements InteractionState {
     this.#move(event);
     const target = this.hover;
     const button = MOUSE_BUTTONS[event.button] ?? "LeftButton";
+    this.#state.button = button;
     if (!target || target.name === "WorldFrame") {
       if (!this.world) return;
       if (this.#looking.size === 0) this.#lookTravel = 0;

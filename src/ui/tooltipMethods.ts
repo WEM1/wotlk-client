@@ -8,7 +8,7 @@
 // its scripts: OnTooltipSetItem, OnTooltipSetSpell or OnTooltipSetUnit (FrameXML recolours a
 // mouseover unit's name there, GameTooltip.xml). Replaced or cleared content fires OnTooltipCleared.
 
-import type { Lua } from "../lua/Lua.ts";
+import { LuaType, type Lua } from "../lua/Lua.ts";
 import { FontString, Frame, type FramePoint } from "./objects.ts";
 import type { CreateHooks, LayoutProvider } from "./methods.ts";
 import type { UiRuntime } from "./UiRuntime.ts";
@@ -94,6 +94,10 @@ const PROVIDERS = new WeakMap<UiRuntime, Map<string, TooltipProvider>>();
 /** Which unit a token names now (IsUnit compares with it); the world registers it. */
 const UNIT_GUIDS = new WeakMap<UiRuntime, (token: string) => bigint | undefined>();
 
+/** SetOwner's anchor names (0x61eb40), in the client's order. */
+const OWNER_ANCHOR_NAMES = ["ANCHOR_LEFT", "ANCHOR_RIGHT", "ANCHOR_BOTTOMLEFT", "ANCHOR_BOTTOM", "ANCHOR_BOTTOMRIGHT", "ANCHOR_TOPLEFT",
+  "ANCHOR_TOP", "ANCHOR_TOPRIGHT", "ANCHOR_CURSOR", "ANCHOR_NONE", "ANCHOR_PRESERVE", "ANCHOR_CURSOR_RIGHT"];
+
 export function setTooltipUnits(runtime: UiRuntime, guidOf: (token: string) => bigint | undefined): void {
   UNIT_GUIDS.set(runtime, guidOf);
 }
@@ -160,9 +164,12 @@ export function installTooltipMethods(runtime: UiRuntime, hooks: CreateHooks, la
     return [left, right];
   };
 
+  // AddLine, AddDoubleLine and SetText (Wow.exe 0x620340, 0x6203f0, 0x6204e0) colour a text gold
+  // when no colour is given (0xffd200 at 0xad2d2c, NORMAL_FONT_COLOR).
   const setLine = (tip: Frame, index: number, side: 0 | 1, text: string, vm: Lua, colorAt: number, wrap = false) => {
     const r = vm.toNumber(colorAt);
-    putLine(tip, index, side, text, r === undefined ? undefined : { r, g: vm.toNumber(colorAt + 1) ?? 1, b: vm.toNumber(colorAt + 2) ?? 1 }, wrap);
+    const color = r === undefined ? { r: 1, g: 0xd2 / 255, b: 0 } : { r, g: vm.toNumber(colorAt + 1) ?? 1, b: vm.toNumber(colorAt + 2) ?? 1 };
+    putLine(tip, index, side, text, color, wrap);
   };
   /** A line's text in a color, or in the font object's own color; the left text may wrap. */
   const putLine = (tip: Frame, index: number, side: 0 | 1, text: string, color: { r: number; g: number; b: number } | undefined, wrap = false) => {
@@ -254,12 +261,20 @@ export function installTooltipMethods(runtime: UiRuntime, hooks: CreateHooks, la
     }
   };
 
+  // SetOwner(frame[, anchor[, x, y]]) (0x61eb40): hides the tooltip first; the owner a frame other
+  // than the tooltip; an unknown anchor reads as ANCHOR_LEFT.
   def("SetOwner", (tip, vm) => {
     const state = stateOf(tip);
     const owner = runtime.resolveObject(2);
+    const name = tip.name ?? "<unnamed>";
+    if (vm.type(2) !== LuaType.Table) return vm.raise(`Usage: ${name}:SetOwner(frame)`);
+    if (!(owner instanceof Frame)) return vm.raise(`${name}:SetOwner(): Wrong object type, expected frame`);
+    if (owner === tip) return vm.raise(`${name}:SetOwner(): Can't set owner to self`);
+    runtime.setShown(tip, false);
     clear(tip);
-    state.owner = owner instanceof Frame ? owner : undefined;
-    state.anchor = (vm.toString(3) ?? "ANCHOR_LEFT").toUpperCase();
+    state.owner = owner;
+    const anchor = (vm.toString(3) ?? "ANCHOR_LEFT").toUpperCase();
+    state.anchor = OWNER_ANCHOR_NAMES.includes(anchor) ? anchor : "ANCHOR_LEFT";
     state.x = vm.toNumber(4) ?? 0;
     state.y = vm.toNumber(5) ?? 0;
     state.minimumWidth = 0;

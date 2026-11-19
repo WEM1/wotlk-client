@@ -145,6 +145,33 @@ The owner saw creatures sink into the ground and did not see combat working.
   position on arrival, which is the server's position lagging the path (AzerothCore updates it
   every few hundred ms). Test: object-movement.
 - **Keys still without their engine function:** FollowUnit, TakeScreenshot.
+- **Reverse engineering only (owner's decision, 19 Nov 2026):** engine behaviour now comes from
+  Wow.exe alone, no test sessions in the native client.
+  - **The ledger:** docs/RE-LEDGER.md lists all 2976 Lua functions and widget methods the client
+    registers (104 name/function tables read from the binary) against this client: traced 28,
+    built 1299, stub 213, missing 1414, unchecked 22 (Path and ControlPoint animations, which
+    cannot be created here yet).
+  - **"Built" is not "1:1":** most were written from FrameXML's use of them and the reference
+    projects. "Traced" means the decompiled function was followed and its address cited. The
+    way to 1:1 is to turn built into traced, function by function, from the decompilation.
+  - **Audit, first rounds** (the ledger's queue, by call sites in the interface; traced 28 → 51):
+    - **Colours and alphas are bytes** (0x960420, 0x48bd20): clamped, `trunc(v × 255 + 0.5)`.
+      GetVertexColor and GetTextColor read byte × 0.00392156 (float), so white is 0.9999978.
+      SetVertexColor without an alpha keeps it. A texture's or font string's SetAlpha is its vertex
+      colour's alpha; a frame's alpha byte reads back / 255.
+    - **GetText answers nil for no text** (FontString 0x48d730, Button 0x977a10); ours answered "".
+    - **The client's usage errors:** SetTexture answers 1 (not true); SetTexCoord takes exactly 4
+      or 8 values within ±10000; SetScript only a function or nil; RegisterEvent / UnregisterEvent.
+    - **IsModifiedClick / GetModifiedClick / SetModifiedClick** (0x55f940): Bindings.xml's modified
+      clicks against the held modifiers (others may be held too; a lone button against the last
+      press). It was a placeholder.
+    - **Tooltips:** AddLine, AddDoubleLine and SetText colour gold without a colour (0xad2d2c).
+      SetOwner hides the tooltip first, checks its owner, and reads an unknown anchor as
+      ANCHOR_LEFT.
+    - **UnitName:** two nils for no unit, UNKNOWNOBJECT for a name not known yet, its usage error.
+    - **Open:** AddDoubleLine's wrap (the binary passes argument 10, an earlier measurement saw no
+      wrap; decide in 0x61fec0), SetScript's error for a script type an object lacks, SetTexture's
+      nil for a missing file, other players' realm in UnitName.
 - **Your Edge tab:** it had been open across several gateway restarts in the night ("Failed to
   fetch", 10,000 errors). Item records are asked for again each frame, but a model or building
   that failed once stays missing until the page is reloaded. Reload the page after a gateway

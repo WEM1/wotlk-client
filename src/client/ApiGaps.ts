@@ -13,7 +13,7 @@ import { runLua } from "./Inspect.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
 
 export interface Gap { name: string; uses: number; files: string[] }
-export interface GapReport { globals: Gap[]; methods: Gap[]; files: number }
+export interface GapReport { globals: Gap[]; methods: Gap[]; files: number; uses: { globals: Record<string, number>; methods: Record<string, number> } }
 
 const GLOBAL_CALL = /(?<![\w.:'"])([A-Z][A-Za-z0-9_]*)\s*\(/g;
 const METHOD_CALL = /:([A-Z][A-Za-z0-9_]*)\s*\(/g;
@@ -85,6 +85,10 @@ export function apiGaps(runtime: UiRuntime, sources: ReadonlyMap<string, string>
   const sorted = (gaps: Gap[]) => gaps.sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name));
   return {
     files,
+    uses: {
+      globals: Object.fromEntries([...globals.values()].filter((gap) => !definedGlobals.has(gap.name)).map((gap) => [gap.name, gap.uses])),
+      methods: Object.fromEntries([...methods.values()].filter((gap) => !definedMethods.has(gap.name)).map((gap) => [gap.name, gap.uses])),
+    },
     globals: sorted(candidates.filter((name) => !have.has(name)).map((name) => globals.get(name)!)),
     methods: sorted([...methods.values()].filter((gap) => !known.has(gap.name) && !definedMethods.has(gap.name))),
   };

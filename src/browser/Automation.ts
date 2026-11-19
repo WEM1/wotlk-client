@@ -301,6 +301,7 @@ export class Automation {
             list.splice(0, list.length, ...kept);
           }
         }
+        if (args["all"]) return { screen: need().screen, files: report.files, uses: report.uses };
         return { screen: need().screen, files: report.files, missingGlobals: report.globals.length, missingMethods: report.methods.length,
           globals: report.globals.slice(0, limit), methods: report.methods.slice(0, limit) };
       }

@@ -161,3 +161,59 @@ test("SetFrameLevel as Wow.exe 0x49e9d0 / 0x4910a0: children follow, at most 128
     ui.runtime.close();
   }
 });
+
+test("colours and alphas are the client's bytes; GetText answers nil for no text (Wow.exe 0x48bd20, 0x48c1c0, 0x48d730)", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const ui = createInterface();
+  try {
+    ui.runtime.lua.run(`
+      local f = CreateFrame("Frame")
+      local t = f:CreateTexture()
+      t:SetVertexColor(2, 0.5, -1, 0.5)
+      local r, g, b, a = t:GetVertexColor()
+      t:SetVertexColor(0.2, 0.2, 0.2)
+      local _, _, _, kept = t:GetVertexColor()
+      t:SetAlpha(0.333)
+      local fs = f:CreateFontString()
+      fs:SetText("x") fs:SetText("")
+      local empty = fs:GetText()
+      fs:SetText(nil)
+      f:SetAlpha(0.333)
+      RESULT = string.format("%.7f %.7f %.7f %.7f %.7f %.8f %s %s %.8f", r, g, b, a, kept, t:GetAlpha(), tostring(empty), tostring(fs:GetText()), f:GetAlpha())`, "=test");
+    ui.runtime.lua.getGlobal("RESULT");
+    // r clamped to 1 → 255 × 0.00392156 (float); g 0.5 → byte 128; b clamped to 0; a 0.5 → 128 and kept.
+    const k = Math.fround(0.003921560011804104);
+    const f = (byte: number) => Math.fround(byte * k).toFixed(7);
+    const alpha = Math.fround(85 * Math.fround(0.003921568859368563)).toFixed(8);
+    assert.equal(ui.runtime.lua.toString(-1), `${f(255)} ${f(128)} ${f(0)} ${f(128)} ${f(128)} ${alpha} nil nil ${(85 / 255).toFixed(8)}`);
+  } finally {
+    ui.runtime.close();
+  }
+});
+
+test("IsModifiedClick: Bindings.xml's modified clicks against the held modifiers (Wow.exe 0x55f940)", async () => {
+  const { Bindings } = await import("../src/world/Bindings.ts");
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const ui = createInterface();
+  try {
+    const xml = `<Bindings><ModifiedClick action="SELFCAST" default="ALT"/><ModifiedClick action="CHATLINK" default="SHIFT-BUTTON1"/>
+      <ModifiedClick action="FOCUSCAST" default="NONE"/><ModifiedClick action="ONLYBUTTON" default="BUTTON2"/></Bindings>`;
+    const bindings = new Bindings(ui.runtime, xml, "");
+    const state = { shift: false, control: false, alt: false, button: "LeftButton" };
+    bindings.setModifiers(() => state);
+    assert.equal(bindings.isModifiedClick(undefined), false);
+    assert.equal(bindings.isModifiedClick("SELFCAST"), false);
+    state.alt = true;
+    assert.equal(bindings.isModifiedClick("SELFCAST"), true);
+    assert.equal(bindings.isModifiedClick(undefined), true, "any modifier");
+    state.shift = true;
+    assert.equal(bindings.isModifiedClick("SELFCAST"), true, "other modifiers may be down too");
+    state.button = "RightButton";
+    assert.equal(bindings.isModifiedClick("CHATLINK"), true, "with modifiers the button is not tested");
+    assert.equal(bindings.isModifiedClick("FOCUSCAST"), false, "NONE never");
+    assert.equal(bindings.isModifiedClick("ONLYBUTTON"), true, "a button alone: the last one pressed");
+    assert.equal(bindings.isModifiedClick("UNKNOWN"), false);
+  } finally {
+    ui.runtime.close();
+  }
+});

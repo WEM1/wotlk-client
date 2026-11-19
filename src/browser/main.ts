@@ -281,6 +281,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       const [bindingsXml, defaultKeys] = await Promise.all([readText("Interface\\FrameXML\\Bindings.xml"), readText("WTF\\DefaultBindings.wtf")]);
       if (bindingsXml === undefined || defaultKeys === undefined) throw new Error("The client has no Bindings.xml or DefaultBindings.wtf");
       bindings = new Bindings(ui.runtime, bindingsXml, defaultKeys);
+      bindings.setModifiers(() => inputState);
       bindings.install();
     });
     loading.progress = 0.6;

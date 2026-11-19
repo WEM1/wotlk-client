@@ -59,14 +59,23 @@ In the page's console the same is `wotlk.agent.run("lua", { code: "…" })`. Dev
 
 ## Engine behaviour: where to look
 
-What the client's XML/Lua does not define (sizes, constants, call semantics) is the engine's. The
-owner prefers reading it from the binary over measuring in the native client:
+What the client's XML/Lua does not define (sizes, constants, call semantics) is the engine's. It is
+taken from the binary by reverse engineering only; no test sessions in the native client (the owner's
+decision, 19 Nov 2026: they take too long):
 - `tools/re/decompile.sh 524fc0 callers:77f0b0` prints Ghidra's decompiled C (about 20 s a call;
   the analysed project is `C:\Users\Robin\tools\ghidra-projects\wow335`, Ghidra 11.0.1 beside it).
 - `python -I tools/re/luafn.py UnitLevel` finds the C function behind a Lua global or method;
   `strref.py ELITE` the code using a string; `strings.py 5978e0` the strings a function uses.
 - `python -I tools/re/dis.py 524fc0 [--all]` disassembles (with the float constants it reads),
   `xref.py calls 77f0b0` lists callers (capstone and pefile from pip).
+- `node tools/api-ledger.ts` rewrites `docs/RE-LEDGER.md`: every Lua function and widget method of
+  the client (`tools/re/wow-api.json`) as traced, built, stub, missing. Run it once on the login
+  screen and once in the world after changing the API. "Traced" needs the Lua function's own
+  address in a comment of src/.
+
+Working method: take the next functions from the ledger (missing or stub, the ones the interface
+and the raid goal need first), decompile them, build them from the decompiled code with the
+addresses cited, test, check live in the browser, rerun the ledger.
 
 Cite the addresses in the comment. These sources often name the function or the value first:
 
@@ -78,9 +87,9 @@ Cite the addresses in the comment. These sources often name the function or the 
   API coverage, but some values are guesses (tooltip wrap 260, and 180–320) that the native client
   contradicts.
 
-A 1.12 value can differ in 3.3.5a, and a reimplementation can be wrong: confirm what you take against
-the native client at `F:\Wow\wow_second` (the owner logs in; `/run print(...)` answers exact sizes)
-and cite both the source and the measurement in the comment.
+A 1.12 value can differ in 3.3.5a, and a reimplementation can be wrong: confirm what you take in the
+3.3.5a binary and cite both the source and the address in the comment. `docs/RE-LEDGER.md` lists
+every Lua function and method the client registers and how far ours follows it.
 
 ## Environment (verified 18 Nov 2026)
 

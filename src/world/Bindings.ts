@@ -14,8 +14,14 @@ interface Command {
   readonly ref: number;
 }
 
+/** The modifier keys and the last mouse button, for modified clicks. */
+export interface ModifierState { shift: boolean; control: boolean; alt: boolean; button?: string }
+
 export class Bindings {
   readonly #runtime: UiRuntime;
+  /** Modified clicks (Bindings.xml <ModifiedClick action default>): action → "SHIFT", "CTRL-BUTTON1", "NONE"…. */
+  readonly #modifiedClicks = new Map<string, string>();
+  #modifiers: () => ModifierState = () => ({ shift: false, control: false, alt: false });
   readonly #commands: Command[] = [];
   readonly #byName = new Map<string, Command>();
   /** KEY (upper case, modifiers as ALT-CTRL-SHIFT-) → command name. */
@@ -26,6 +32,11 @@ export class Bindings {
     this.#runtime = runtime;
     const root = parseXml(bindingsXml, "Interface\\FrameXML\\Bindings.xml");
     for (const element of root.children) {
+      if (element.name === "ModifiedClick") {
+        const action = element.attributes.get("action");
+        if (action) this.#modifiedClicks.set(action.toUpperCase(), (element.attributes.get("default") ?? "NONE").toUpperCase());
+        continue;
+      }
       if (element.name !== "Binding") continue;
       const name = element.attributes.get("name");
       if (!name) continue;
@@ -82,8 +93,46 @@ export class Bindings {
     }
   }
 
+  /** Where the modifier keys and the mouse button are read from. */
+  setModifiers(read: () => ModifierState): void {
+    this.#modifiers = read;
+  }
+
+  /**
+   * IsModifiedClick([action]) (Wow.exe 0x55fcc0, 0x55f940): without an action, whether any modifier
+   * is down; with one, whether each modifier its combination names ("SHIFT", "ALT-CTRL",
+   * "SHIFT-BUTTON1") is down (others may be too; a sided LSHIFT needs that side, SHIFT either). With
+   * modifiers the button part is not tested; a combination of a button alone tests the last mouse
+   * button pressed. "NONE" or an unknown action never. Not built: telling left from right keys.
+   */
+  isModifiedClick(action: string | undefined): boolean {
+    const state = this.#modifiers();
+    if (action === undefined) return state.shift || state.control || state.alt;
+    const combination = this.#modifiedClicks.get(action.toUpperCase());
+    if (!combination || combination === "NONE") return false;
+    const parts = combination.split("-");
+    const named = (key: string) => parts.some((part) => part === key || part === `L${key}` || part === `R${key}`);
+    const wants = { shift: named("SHIFT"), control: named("CTRL"), alt: named("ALT") };
+    if (wants.shift || wants.control || wants.alt) {
+      return (!wants.shift || state.shift) && (!wants.control || state.control) && (!wants.alt || state.alt);
+    }
+    const button = parts.find((part) => /^BUTTON\d$/.test(part));
+    const pressed = { LeftButton: "BUTTON1", RightButton: "BUTTON2", MiddleButton: "BUTTON3", Button4: "BUTTON4", Button5: "BUTTON5" }[state.button ?? ""];
+    return button !== undefined && button === pressed;
+  }
+
   install(): void {
     const fn = (name: string, body: (vm: Lua) => number) => this.#runtime.setGlobalFunction(name, body);
+    fn("IsModifiedClick", (vm) => { vm.push(this.isModifiedClick(vm.toString(1) ?? undefined) ? 1 : undefined); return 1; });
+    fn("GetModifiedClick", (vm) => { vm.push(this.#modifiedClicks.get((vm.toString(1) ?? "").toUpperCase())); return 1; });
+    fn("SetModifiedClick", (vm) => {
+      const action = vm.toString(1);
+      const combination = vm.toString(2);
+      if (action && combination) this.#modifiedClicks.set(action.toUpperCase(), combination.toUpperCase());
+      return 0;
+    });
+    fn("GetNumModifiedClickActions", (vm) => { vm.pushNumber(this.#modifiedClicks.size); return 1; });
+    fn("GetModifiedClickAction", (vm) => { vm.push([...this.#modifiedClicks.keys()][(vm.toNumber(1) ?? 0) - 1]); return 1; });
     fn("GetBindingKey", (vm) => {
       const keys = this.keysOf(vm.argString(1));
       for (const key of keys) vm.pushString(key);
