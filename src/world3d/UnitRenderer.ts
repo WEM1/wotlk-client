@@ -17,7 +17,7 @@
 import { OBJECT_FIELDS as O, UNIT_FIELDS as F } from "../generated/protocol.ts";
 import type { ModelTables } from "../data/ModelTables.ts";
 import type { CharacterLook, CharacterModels, ItemModelKind, Worn } from "../data/CharacterModels.ts";
-import { currentPosition } from "../world/ObjectMovement.ts";
+import { currentPosition, groundedZ, pathFacing, pathSpeed } from "../world/ObjectMovement.ts";
 import { TYPE_ID, type WorldObject } from "../world/WorldState.ts";
 import { parseM2, skinPath, type M2Batch } from "./M2.ts";
 import { boneMatrices, findSequence, parseAttachments, parsePortraitCamera, parseSkeleton, type Attachment, type M2Camera, type Skeleton } from "./M2Animation.ts";
@@ -169,6 +169,17 @@ export class UnitRenderer {
   unitAlpha: (guid: bigint) => number = () => 1;
   /** A spell kit's animation a unit plays (AnimationData id), since when, and whether it repeats. */
   kitAnimation: (guid: bigint) => { id: number; since: number; loop: boolean } | undefined = () => undefined;
+  /** The floor under a body at a height (WorldView.groundAt), and the water's surface there. */
+  floor: (x: number, y: number, z: number) => number | undefined = () => undefined;
+  waterLevel: (x: number, y: number) => number | undefined = () => undefined;
+  /** Whether a unit auto attacks (Melee.engaged): it holds its weapons drawn. */
+  engaged: (guid: bigint) => boolean = () => false;
+
+  /** The sheath state a unit is drawn with: the server's, drawn (1) from stowed while it is engaged. */
+  #sheathOf(object: WorldObject): number {
+    const state = (object.fields.get(F.UNIT_FIELD_BYTES_2) ?? 0) & 0xff;
+    return state === 0 && this.engaged(object.guid) ? 1 : state;
+  }
   /** The quest marker model over a unit's head (its quest giver status), if any. */
   marker: (guid: bigint) => string | undefined = () => undefined;
   readonly #models = new Map<string, GpuModel | "pending" | "failed">();
@@ -309,7 +320,7 @@ export class UnitRenderer {
     if (!characters) return [];
     const held: Held[] = [];
     const player = object.type === TYPE_ID.player;
-    const unitSheath = (object.fields.get(F.UNIT_FIELD_BYTES_2) ?? 0) & 0xff;
+    const unitSheath = this.#sheathOf(object);
     const entryAt = (slot: number) => object.fields.get(player ? VISIBLE_ITEM + (slot - 1) * 2 : F.UNIT_VIRTUAL_ITEM_SLOT_ID + HELD_SLOTS.indexOf(slot)) ?? 0;
     HELD_SLOTS.forEach((slot, index) => {
       const entry = entryAt(slot);
@@ -423,14 +434,15 @@ export class UnitRenderer {
       if (!model || typeof model === "string" || !at) continue;
       const radius = model.radius * state.scale;
       if (Math.hypot(at.x - eye[0]!, at.y - eye[1]!) - radius > lighting.fog[1] || !sphereVisible(planes, at.x, at.y, at.z + radius / 2, radius)) continue;
+      // A creature stands on the ground the client draws (ObjectMovement.groundedZ).
+      if (object.type === TYPE_ID.unit && !object.ungrounded && !object.path?.flying) at.z = groundedZ(at.z, this.floor(at.x, at.y, at.z), this.waterLevel(at.x, at.y));
       // Stand, or walk/run while moving along a path.
       const path = object.path;
       const moving = path !== undefined && now < path.start + path.duration;
       let wanted: number = ANIMATION.stand;
       const flags = object.moveFlags ?? 0;
       if (moving) {
-        const speed = Math.hypot(path.to.x - path.from.x, path.to.y - path.from.y) / (path.duration / 1000);
-        wanted = speed > 4 ? ANIMATION.run : ANIMATION.walk;
+        wanted = pathSpeed(path) > 4 ? ANIMATION.run : ANIMATION.walk;
       } else if (flags & MOVE.falling) wanted = ANIMATION.jump;
       else if (flags & MOVE.backward) wanted = ANIMATION.walkBackwards;
       else if (flags & (MOVE.forward | MOVE.strafe)) wanted = flags & MOVE.walking ? ANIMATION.walk : ANIMATION.run;
@@ -469,7 +481,7 @@ export class UnitRenderer {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.#boneTexture);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, Math.max(1, model.skeleton.bones.length * 4), 1, 0, gl.RGBA, gl.FLOAT, bones.length ? bones : new Float32Array(4));
-      const facing = object.position?.facing ?? 0;
+      const facing = (moving ? pathFacing(path, now) : undefined) ?? object.position?.facing ?? 0;
       const [c, s, k] = [Math.cos(facing), Math.sin(facing), state.scale];
       const unitMatrix = Float32Array.of(c * k, s * k, 0, 0, -s * k, c * k, 0, 0, 0, 0, k, 0, at.x, at.y, at.z, 1);
       gl.uniformMatrix4fv(u["uModel"]!, false, unitMatrix);
@@ -732,7 +744,7 @@ export class UnitRenderer {
   #signature(object: WorldObject): string {
     const parts = [object.fields.get(F.UNIT_FIELD_DISPLAYID) ?? 0, this.#tables() ? 1 : 0, this.#characters() ? 1 : 0];
     // What the held items depend on: the sheath state and the held entries (and whether their looks are loaded).
-    parts.push((object.fields.get(F.UNIT_FIELD_BYTES_2) ?? 0) & 0xff);
+    parts.push(this.#sheathOf(object));
     for (let i = 0; i < 3; i++) {
       const entry = object.type === TYPE_ID.player ? object.fields.get(VISIBLE_ITEM + (HELD_SLOTS[i]! - 1) * 2) ?? 0 : object.fields.get(F.UNIT_VIRTUAL_ITEM_SLOT_ID + i) ?? 0;
       parts.push(entry, entry ? this.itemLook(entry)?.display ?? -1 : 0);

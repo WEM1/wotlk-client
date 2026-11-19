@@ -1,0 +1,101 @@
+// Creatures' paths (src/world/ObjectMovement.ts): SMSG_MONSTER_MOVE as AzerothCore writes it, with
+// the points between start and destination, and where a unit is along them over the move's time.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { PacketReader } from "../src/net/PacketReader.ts";
+import { PacketWriter } from "../src/net/PacketWriter.ts";
+import { currentPosition, groundedZ, makePath, pathFacing, pathSpeed, readMonsterMove, unpackPoint } from "../src/world/ObjectMovement.ts";
+import type { WorldObject } from "../src/world/WorldState.ts";
+
+type Point = { x: number; y: number; z: number };
+
+/** ByteBuffer::appendPackXYZ: x, y 11 bits, z 10 bits, in quarter yards. */
+function pack(x: number, y: number, z: number): number {
+  return ((Math.trunc(x / 0.25) & 0x7ff) | ((Math.trunc(y / 0.25) & 0x7ff) << 11) | ((Math.trunc(z / 0.25) & 0x3ff) << 22)) >>> 0;
+}
+
+/** A normal move (type 0) the way MovementPacketBuilder writes it: WriteLinearPath or WriteCatmullRomPath. */
+function monsterMove(start: Point, path: Point[], flags: number, duration: number): PacketReader {
+  const writer = new PacketWriter().packedGuid(0x1234n).u8(0).f32(start.x).f32(start.y).f32(start.z).u32(7).u8(0).u32(flags).u32(duration);
+  writer.u32(path.length);
+  if (flags & (0x2000 | 0x40000)) {
+    for (const p of path) writer.f32(p.x).f32(p.y).f32(p.z);
+  } else {
+    const end = path[path.length - 1]!;
+    writer.f32(end.x).f32(end.y).f32(end.z);
+    const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2, z: (start.z + end.z) / 2 };
+    for (const p of path.slice(0, -1)) writer.u32(pack(middle.x - p.x, middle.y - p.y, middle.z - p.z));
+  }
+  return new PacketReader(writer.toUint8Array());
+}
+
+const unit = (path: WorldObject["path"]): WorldObject => ({ guid: 1n, type: 3, fields: new Map(), position: { x: 0, y: 0, z: 0, facing: 0 }, path });
+
+test("a packed point: signed offsets in quarter yards from the middle", () => {
+  const middle = { x: 100, y: 200, z: 50 };
+  assert.deepEqual(unpackPoint(pack(2.5, -3.25, 1.75), middle), { x: 97.5, y: 203.25, z: 48.25 });
+  assert.deepEqual(unpackPoint(pack(-255.75, 255.75, -127.75), middle), { x: 355.75, y: -55.75, z: 177.75 });
+});
+
+test("a linear path keeps the points between start and destination (over a hill)", () => {
+  const start = { x: 0, y: 0, z: 10 };
+  const path = [{ x: 5, y: 0, z: 14 }, { x: 10, y: 0, z: 16 }, { x: 15, y: 0, z: 13 }, { x: 20, y: 0, z: 10 }];
+  const move = readMonsterMove(monsterMove(start, path, 0x1000, 4000))!;
+  assert.equal(move.smooth, false);
+  assert.deepEqual(move.end, { x: 20, y: 0, z: 10 });
+  assert.deepEqual(move.points, path);
+  // Halfway along the path the unit is on the hill's top, not at the line's z of 10.
+  const object = unit(makePath(start, move.points, move.smooth, 0, move.duration));
+  const half = currentPosition(object, 2000)!;
+  assert.ok(Math.abs(half.x - 10) < 0.6, `x ${half.x}`);
+  assert.ok(half.z > 15, `z ${half.z}`);
+  assert.deepEqual(currentPosition(object, 4000), { x: 20, y: 0, z: 10 });
+  assert.deepEqual(currentPosition(object, 9000), { x: 20, y: 0, z: 10 });
+  assert.deepEqual(currentPosition(object, 0), start);
+});
+
+test("a smooth path reads every point and passes through each", () => {
+  const start = { x: 0, y: 0, z: 0 };
+  const path = [{ x: 10, y: 0, z: 0 }, { x: 10, y: 10, z: 5 }, { x: 0, y: 10, z: 5 }];
+  const move = readMonsterMove(monsterMove(start, path, 0x2000, 3000))!;
+  assert.equal(move.smooth, true);
+  assert.deepEqual(move.points, path);
+  const object = unit(makePath(start, move.points, true, 0, 3000));
+  const lengths = object.path!.lengths;
+  const total = lengths[lengths.length - 1]!;
+  for (let i = 0; i < path.length; i++) {
+    const at = currentPosition(object, (lengths[i + 1]! / total) * 3000)!;
+    assert.ok(Math.hypot(at.x - path[i]!.x, at.y - path[i]!.y, at.z - path[i]!.z) < 1e-3, JSON.stringify(at));
+  }
+});
+
+test("facing follows the segment the unit is on, then the move's own facing", () => {
+  const path = makePath({ x: 0, y: 0, z: 0 }, [{ x: 10, y: 0, z: 0 }, { x: 10, y: 10, z: 0 }], false, 0, 2000, 3);
+  assert.equal(pathFacing(path, 500), 0);
+  assert.ok(Math.abs(pathFacing(path, 1500)! - Math.PI / 2) < 1e-9);
+  assert.equal(pathFacing(path, 2500), 3);
+  const plain = makePath({ x: 0, y: 0, z: 0 }, [{ x: 0, y: 5, z: 0 }], false, 0, 1000);
+  assert.ok(Math.abs(pathFacing(plain, 5000)! - Math.PI / 2) < 1e-9);
+});
+
+test("the walking speed is the ground distance over the duration", () => {
+  const path = makePath({ x: 0, y: 0, z: 0 }, [{ x: 3, y: 4, z: 9 }, { x: 3, y: 9, z: 0 }], false, 0, 2000);
+  assert.equal(pathSpeed(path), 5);
+});
+
+test("a stop and an empty path", () => {
+  const stop = new PacketWriter().packedGuid(5n).u8(0).f32(1).f32(2).f32(3).u32(1).u8(1).toUint8Array();
+  const move = readMonsterMove(new PacketReader(stop))!;
+  assert.equal(move.end, undefined);
+  assert.deepEqual(move.points, []);
+});
+
+test("a creature is drawn on the floor below it, unless in water or out of reach", () => {
+  assert.equal(groundedZ(80.4, 80, undefined), 80); // the navigation mesh above the drawn ground
+  assert.equal(groundedZ(79.5, 80, undefined), 80); // and below it
+  assert.equal(groundedZ(75, 70, 78), 75); // swimming under the surface
+  assert.equal(groundedZ(80, 80.2, 79), 80.2); // wading out of the water
+  assert.equal(groundedZ(80, 70, undefined), 80); // nothing within 4 yards below
+  assert.equal(groundedZ(80, 90, undefined), 80); // a roof, not a step
+  assert.equal(groundedZ(80, undefined, undefined), 80); // the tile not loaded
+});

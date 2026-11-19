@@ -18,7 +18,11 @@ const MOVEMENT_FLAG = {
 const MOVEMENT_FLAG2 = { alwaysAllowPitching: 0x0020, interpolatedMovement: 0x0400 } as const;
 const SPLINE_FLAG = { finalPoint: 0x00008000, finalTarget: 0x00010000, finalAngle: 0x00020000 } as const;
 
-export interface ObjectPosition { x: number; y: number; z: number; facing: number }
+export interface ObjectPosition {
+  x: number; y: number; z: number; facing: number;
+  /** A living object's movement flags (MOVEMENTFLAG_*), when the block carries them. */
+  flags?: number;
+}
 
 export interface UpdateBlock {
   readonly type: number;
@@ -53,7 +57,7 @@ function readMovement(reader: PacketReader): ObjectPosition | undefined {
     const movementFlags = reader.u32();
     const movementFlags2 = reader.u16();
     reader.u32(); // time
-    position = { x: reader.f32(), y: reader.f32(), z: reader.f32(), facing: reader.f32() };
+    position = { x: reader.f32(), y: reader.f32(), z: reader.f32(), facing: reader.f32(), flags: movementFlags };
     if (movementFlags & MOVEMENT_FLAG.onTransport) {
       readPackedGuid(reader);
       skip(reader, 4 * 4 + 4 + 1); // offset x y z o, time, seat

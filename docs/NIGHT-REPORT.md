@@ -18,6 +18,48 @@ cast bar, and channels. Frames take 5–9 ms. 156 tests (154 pass, 2 live ones s
 deDE/enGB text check passes. The open questions for you are at the end ("Still yours to decide", "To measure in the
 native client").
 
+## Morning (19 Nov): creatures in the ground, combat
+
+The owner saw creatures sink into the ground and did not see combat working.
+
+- **Creatures in the ground:** a creature's path (SMSG_MONSTER_MOVE) was followed as one straight
+  line from start to destination. The points between, which follow the ground (4–6 per path in
+  Northshire), were thrown away, so a wolf walking over a hill went through it. The points are now
+  read: packed offsets in quarter yards from the middle of the path, WoWee decodePackedDelta, or
+  Catmull-Rom points for smooth paths. The unit follows them at an even speed and faces the way it
+  goes. Measured live over 30 s of walking creatures: the old line sank up to 3.2 yd below the
+  ground, the real path at most 0.5 yd. The rest is the server's navigation mesh against the drawn
+  terrain. So, as the client does (benilla-wotlk ground_clamp_creatures), a creature is now drawn
+  on the floor below it, within 4 yd down and a step up. The server's height is kept for flying
+  paths, units the server keeps up (levitating, swimming, flying, hovering flags from the create
+  block) and units under a water surface. Tests: tests/object-movement.test.ts.
+- **Combat** works against the server: swings both ways, damage, the kill, XP and loot, the combat
+  log and the threat glow, all checked live. Two things made it look broken:
+  - An attack from too far away showed nothing. SMSG_ATTACKSWING_NOTINRANGE / _BADFACING now show
+    the client's ERR_BADATTACKPOS / ERR_BADATTACKFACING on the next frame. The message repeats every
+    4 s while the attack runs, until a swing lands; _DEADTARGET, _CANT_ATTACK and
+    SMSG_CANCEL_COMBAT end the attack silently (benilla-wotlk swing_refusal.rs). Seen live:
+    "Ihr seid zu weit entfernt!".
+  - The weapon stayed on the back while swinging. A unit that auto attacks
+    (SMSG_ATTACKSTART..STOP) is now drawn with its weapons in hand, and the player sends
+    CMSG_SET_SHEATHED 1 as the client does (benilla-wotlk reconcile_sheath). Seen live: the sword
+    in hand during the fight.
+
+  Tests: tests/melee.test.ts.
+- **Not done:**
+  - A creature that comes into view while walking stands until its next move. The create block's
+    spline is read past, not followed.
+  - AnimationData.dbc weapon flags (stowing for some animations) and mounted riders are not part of
+    the sheath rule yet.
+- **Observed, not ours:** a wolf attacked just as it began a wandering walk finished the walk on the
+  server (12 yd away). It then stayed in combat for 30 s without moving or swinging. Its position
+  matched the server's, and the fight went on when the character walked over. This looks like
+  AzerothCore's creature AI; checking it needs server-side GM commands.
+- **Your Edge tab:** it had been open across several gateway restarts in the night ("Failed to
+  fetch", 10,000 errors). Item records are asked for again each frame, but a model or building
+  that failed once stays missing until the page is reloaded. Reload the page after a gateway
+  restart. Two pages with the test login also take turns kicking each other off the account.
+
 ## Milestone 1: closed
 
 The acceptance table is in [SPEC-M1.md §9](SPEC-M1.md). In short:

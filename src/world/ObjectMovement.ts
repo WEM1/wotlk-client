@@ -5,15 +5,29 @@
 // GUID, u8 0, the start point (3 f32), the spline id, a type (0 normal, 1 stop, 2 facing a spot +
 // 3 f32, 3 facing a target + u64, 4 facing an angle + f32); unless stopped: the spline flags, the
 // animation (u8 id, u32 start) under 0x200000, the duration (ms), the parabola (f32, u32) under
-// 0x800; then the path: smooth (0x2000 flying or 0x40000 Catmull-Rom) a count and that many points,
-// else a count, the destination and packed offsets of the points between.
-// The path is followed here as a line from where the unit was to the destination over the duration;
-// the curve and the points between are not used yet.
+// 0x800; then the path, a count and:
+// - smooth (Flying 0x2000 or Catmullrom 0x40000, WriteCatmullRomPath): that many points (3 f32),
+//   the start not among them, the last the destination;
+// - else (WriteLinearPath): the destination (3 f32), then count - 1 points between, each packed in a
+//   u32 as its offset from the middle of start and destination: x 11 bits, y 11 bits, z 10 bits,
+//   signed, in quarter yards, point = middle - offset (WoWee spline_packet.cpp decodePackedDelta).
+// The points are the server's path over the ground (mmaps); a line from start to destination cuts
+// through every hill between them. The unit goes along them at an even speed over the duration
+// (the server spaces a spline's time by its segments' lengths), through a Catmull-Rom curve when
+// smooth, from segment to segment when not, and faces the way it goes.
+//
+// The height a creature is drawn at is the ground's, not the path's: the client zeroes a ground
+// spline's change in height and takes z from the world below the unit, an idle unit's too
+// (benilla-wotlk net/motion/spline.rs ground_clamp_creatures, traced from the 1.12 client). The
+// path's points lie on the server's navigation mesh, which is up to half a yard off the terrain the
+// client draws (measured in Northshire). Kept as the server says: flying paths and units the
+// server keeps up (levitating, swimming, flying, hovering), a unit in water, and one with no floor
+// within reach below it (4 yd, benilla-wotlk GROUND_CLAMP_DOWN) or above it (a step).
 
 import { OPCODES } from "../generated/protocol.ts";
 import type { PacketReader } from "../net/PacketReader.ts";
 import { readPackedGuid } from "../net/UpdateObject.ts";
-import type { WorldObject } from "./WorldState.ts";
+import type { ObjectPath, WorldObject } from "./WorldState.ts";
 
 /** The MSG_MOVE_* opcodes the server relays from other players. */
 export const MOVEMENT_RELAYS = [
@@ -25,13 +39,47 @@ export const MOVEMENT_RELAYS = [
 
 const FLAG = { animation: 0x200000, parabolic: 0x800, flying: 0x2000, catmullRom: 0x40000 } as const;
 
+/** MOVEMENTFLAG_DISABLE_GRAVITY, _SWIMMING, _FLYING, _HOVER (AzerothCore UnitDefines.h, 3.3.5). */
+export const UNGROUNDED_FLAGS = 0x400 | 0x200000 | 0x2000000 | 0x40000000;
+/** How far below its place a unit's floor is looked for (benilla-wotlk GROUND_CLAMP_DOWN), and above it (a step). */
+const GROUND_DOWN = 4, GROUND_UP = 2.5;
+
+/**
+ * The height a unit is drawn at: on the floor below `z` (from the world, `floor`), unless it is
+ * under the water's surface (`water`) or no floor is within reach.
+ */
+export function groundedZ(z: number, floor: number | undefined, water: number | undefined): number {
+  if (water !== undefined && z < water) return z;
+  if (floor === undefined || floor < z - GROUND_DOWN || floor > z + GROUND_UP) return z;
+  return floor;
+}
+
+type Point = { x: number; y: number; z: number };
+
 export interface MonsterMove {
   guid: bigint;
-  start: { x: number; y: number; z: number };
+  start: Point;
   /** Where the path ends; undefined for a stop. */
-  end: { x: number; y: number; z: number } | undefined;
+  end: Point | undefined;
+  /** The path after the start, the destination last (empty for a stop). */
+  points: Point[];
+  /** Followed through a Catmull-Rom curve (flying or Catmullrom), else segment by segment. */
+  smooth: boolean;
+  /** A flying path: its height is the path's, not the ground's. */
+  flying: boolean;
   duration: number;
+  /** The facing the move ends in, when it names one (type 4). */
   facing: number | undefined;
+}
+
+/** A point packed as its offset from `middle` (WriteLinearPath, ByteBuffer::appendPackXYZ). */
+export function unpackPoint(packed: number, middle: Point): Point {
+  const signed = (value: number, bits: number) => (value & (1 << (bits - 1)) ? value - (1 << bits) : value);
+  return {
+    x: middle.x - signed(packed & 0x7ff, 11) * 0.25,
+    y: middle.y - signed((packed >>> 11) & 0x7ff, 11) * 0.25,
+    z: middle.z - signed((packed >>> 22) & 0x3ff, 10) * 0.25,
+  };
 }
 
 export function readMonsterMove(reader: PacketReader): MonsterMove | undefined {
@@ -41,7 +89,7 @@ export function readMonsterMove(reader: PacketReader): MonsterMove | undefined {
   reader.u32(); // spline id
   const type = reader.u8();
   let facing: number | undefined;
-  if (type === 1) return { guid, start, end: undefined, duration: 0, facing };
+  if (type === 1) return { guid, start, end: undefined, points: [], smooth: false, flying: false, duration: 0, facing };
   if (type === 2) { reader.f32(); reader.f32(); reader.f32(); }
   else if (type === 3) reader.u64();
   else if (type === 4) facing = reader.f32();
@@ -50,17 +98,72 @@ export function readMonsterMove(reader: PacketReader): MonsterMove | undefined {
   const duration = reader.u32();
   if (flags & FLAG.parabolic) { reader.f32(); reader.u32(); }
   const count = reader.u32();
-  if (count === 0) return { guid, start, end: undefined, duration, facing };
-  let end: { x: number; y: number; z: number };
-  if (flags & (FLAG.flying | FLAG.catmullRom)) {
-    for (let i = 0; i < count - 1; i++) { reader.f32(); reader.f32(); reader.f32(); }
-    end = { x: reader.f32(), y: reader.f32(), z: reader.f32() };
+  const smooth = (flags & (FLAG.flying | FLAG.catmullRom)) !== 0;
+  const flying = (flags & FLAG.flying) !== 0;
+  if (count === 0) return { guid, start, end: undefined, points: [], smooth, flying, duration, facing };
+  const points: Point[] = [];
+  if (smooth) {
+    for (let i = 0; i < count; i++) points.push({ x: reader.f32(), y: reader.f32(), z: reader.f32() });
   } else {
-    end = { x: reader.f32(), y: reader.f32(), z: reader.f32() };
+    const end = { x: reader.f32(), y: reader.f32(), z: reader.f32() };
+    const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2, z: (start.z + end.z) / 2 };
+    for (let i = 1; i < count; i++) points.push(unpackPoint(reader.u32(), middle));
+    points.push(end);
   }
-  // Facing along the way, unless the move names one.
-  if (facing === undefined && (end.x !== start.x || end.y !== start.y)) facing = Math.atan2(end.y - start.y, end.x - start.x);
-  return { guid, start, end, duration, facing };
+  return { guid, start, end: points[points.length - 1], points, smooth, flying, duration, facing };
+}
+
+/** A path from `from` through `points` (the destination last), its segments' lengths summed. */
+export function makePath(from: Point, points: Point[], smooth: boolean, start: number, duration: number, facing?: number, flying = false): ObjectPath {
+  const all = [from, ...points];
+  const lengths = [0];
+  for (let i = 1; i < all.length; i++) {
+    const [a, b] = [all[i - 1]!, all[i]!];
+    lengths.push(lengths[i - 1]! + Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z));
+  }
+  return { points: all, lengths, smooth, flying, start, duration, facing };
+}
+
+/** Where along `path` the unit is at `now`: the segment, the fraction through it, and the point. */
+function along(path: ObjectPath, now: number): { segment: number; t: number; at: Point } {
+  const { points, lengths } = path;
+  const last = points.length - 1;
+  if (last === 0) return { segment: 0, t: 1, at: { ...points[0]! } };
+  const total = lengths[last]!;
+  const travelled = total * Math.min(1, Math.max(0, (now - path.start) / path.duration));
+  let segment = 0;
+  while (segment < last - 1 && lengths[segment + 1]! < travelled) segment++;
+  const span = lengths[segment + 1]! - lengths[segment]!;
+  const t = span > 0 ? Math.min(1, (travelled - lengths[segment]!) / span) : 1;
+  const [p1, p2] = [points[segment]!, points[segment + 1]!];
+  if (!path.smooth) return { segment, t, at: { x: p1.x + (p2.x - p1.x) * t, y: p1.y + (p2.y - p1.y) * t, z: p1.z + (p2.z - p1.z) * t } };
+  // Catmull-Rom (tension 0.5) through p1 and p2, the end points repeated beyond the ends.
+  const p0 = points[Math.max(0, segment - 1)]!, p3 = points[Math.min(last, segment + 2)]!;
+  const [t2, t3] = [t * t, t * t * t];
+  const curve = (a: number, b: number, c: number, d: number) =>
+    0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (3 * b - a - 3 * c + d) * t3);
+  return { segment, t, at: { x: curve(p0.x, p1.x, p2.x, p3.x), y: curve(p0.y, p1.y, p2.y, p3.y), z: curve(p0.z, p1.z, p2.z, p3.z) } };
+}
+
+/** Which way an object on a path faces at `now`: the way it goes, or the facing the move names once it ends. */
+export function pathFacing(path: ObjectPath, now: number): number | undefined {
+  if (now >= path.start + path.duration && path.facing !== undefined) return path.facing;
+  const { points } = path;
+  if (points.length < 2) return path.facing;
+  // The last segment with a way over the ground (a segment straight up has none).
+  let { segment } = along(path, Math.min(now, path.start + path.duration));
+  for (; segment >= 0; segment--) {
+    const [a, b] = [points[segment]!, points[segment + 1]!];
+    if (a.x !== b.x || a.y !== b.y) return Math.atan2(b.y - a.y, b.x - a.x);
+  }
+  return path.facing;
+}
+
+/** How fast an object goes along its path, in yards per second over the ground. */
+export function pathSpeed(path: ObjectPath): number {
+  let ground = 0;
+  for (let i = 1; i < path.points.length; i++) ground += Math.hypot(path.points[i]!.x - path.points[i - 1]!.x, path.points[i]!.y - path.points[i - 1]!.y);
+  return path.duration > 0 ? ground / (path.duration / 1000) : 0;
 }
 
 /** Where an object is now: along its path, or where it was last placed. */
@@ -82,10 +185,5 @@ export function currentPosition(object: WorldObject, now: number): { x: number; 
     };
   }
   if (!path) return object.position && { x: object.position.x, y: object.position.y, z: object.position.z };
-  const t = Math.min(1, Math.max(0, (now - path.start) / path.duration));
-  return {
-    x: path.from.x + (path.to.x - path.from.x) * t,
-    y: path.from.y + (path.to.y - path.from.y) * t,
-    z: path.from.z + (path.to.z - path.from.z) * t,
-  };
+  return along(path, now).at;
 }

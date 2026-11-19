@@ -313,6 +313,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       ghost: () => client.death.state === "ghost",
       unitAlpha: (guid) => spellVisuals.alpha(guid),
       kitAnimation: (guid) => spellVisuals.animation(guid),
+      engaged: (guid) => client.melee.engaged(guid),
       gl: world.renderer.gl, read: readBytes, mapDirectory: (id) => worldTables.mapDirectory(id),
       log: (message, error) => report("world3d", message, error),
       objects: () => {

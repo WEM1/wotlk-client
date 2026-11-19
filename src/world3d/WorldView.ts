@@ -49,6 +49,8 @@ export interface WorldViewHost {
   unitAlpha?(guid: bigint): number;
   /** The animation a casting unit plays (a spell kit's), if any. */
   kitAnimation?(guid: bigint): { id: number; since: number; loop: boolean } | undefined;
+  /** Whether a unit auto attacks (its weapons drawn). */
+  engaged?(guid: bigint): boolean;
 }
 
 export class WorldView {
@@ -93,11 +95,14 @@ export class WorldView {
     this.#units.itemLook = (entry) => host.itemLook?.(entry);
     this.#units.marker = (guid) => host.marker?.(guid);
     this.#units.kitAnimation = (guid) => host.kitAnimation?.(guid);
+    this.#units.engaged = (guid) => host.engaged?.(guid) ?? false;
     this.#particles = new ParticleRenderer(host.gl, this.textures);
     this.#effects = new SpellEffects(this.#units, this.#particles);
     this.#death = new DeathEffect(host.gl);
     this.#portraits = new Portraits(host.gl, this.#units);
     this.#units.unitAlpha = (guid) => host.unitAlpha?.(guid) ?? 1;
+    this.#units.floor = (x, y, z) => this.groundAt(x, y, z);
+    this.#units.waterLevel = (x, y) => this.#water.levelAt(x, y);
     this.#sky = new SkyRenderer(host.gl);
     this.#water = new WaterRenderer(host.gl, this.textures, host.read, (message, error) => host.log(message, error));
     void LightTables.load(host.read).then((tables) => { this.#lights = tables; }, (error: unknown) => host.log("light tables", error));

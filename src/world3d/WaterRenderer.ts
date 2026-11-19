@@ -49,7 +49,22 @@ void main() {
   color = vec4(mix(c, uFogColor, fog), a);
 }`;
 
-interface GpuSurface { vao: WebGLVertexArrayObject; buffers: WebGLBuffer[]; count: number; type: number; center: [number, number, number]; radius: number }
+interface GpuSurface {
+  vao: WebGLVertexArrayObject; buffers: WebGLBuffer[]; count: number; type: number; center: [number, number, number]; radius: number;
+  /** The surface's triangles, and their x/y bounds (min x, min y, max x, max y), for levelAt. */
+  surface: LiquidSurface; bounds: [number, number, number, number];
+}
+
+/** The height of a triangle at (x, y), when the point lies over it. */
+function triangleHeight(x: number, y: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number): number | undefined {
+  const d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+  if (d === 0) return undefined;
+  const u = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / d;
+  const v = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / d;
+  const w = 1 - u - v;
+  const e = -1e-6;
+  return u >= e && v >= e && w >= e ? u * az + v * bz + w * cz : undefined;
+}
 
 export class WaterRenderer {
   readonly #gl: WebGL2RenderingContext;
@@ -112,9 +127,29 @@ export class WaterRenderer {
         lx = Math.min(lx, p[i]!); ly = Math.min(ly, p[i + 1]!); lz = Math.min(lz, p[i + 2]!);
         hx = Math.max(hx, p[i]!); hy = Math.max(hy, p[i + 1]!); hz = Math.max(hz, p[i + 2]!);
       }
-      list.push({ vao, buffers, count: surface.indices.length, type: surface.type, center: [(lx + hx) / 2, (ly + hy) / 2, (lz + hz) / 2], radius: Math.hypot(hx - lx, hy - ly, hz - lz) / 2 });
+      list.push({
+        vao, buffers, count: surface.indices.length, type: surface.type, center: [(lx + hx) / 2, (ly + hy) / 2, (lz + hz) / 2],
+        radius: Math.hypot(hx - lx, hy - ly, hz - lz) / 2, surface, bounds: [lx, ly, hx, hy],
+      });
     }
     this.#tiles.set(tile, list);
+  }
+
+  /** The liquid's surface height at a point of a loaded tile (the highest there), else undefined. */
+  levelAt(x: number, y: number): number | undefined {
+    let level: number | undefined;
+    for (const list of this.#tiles.values()) {
+      for (const { surface, bounds } of list) {
+        if (x < bounds[0] || y < bounds[1] || x > bounds[2] || y > bounds[3]) continue;
+        const { positions: p, indices } = surface;
+        for (let i = 0; i < indices.length; i += 3) {
+          const [a, b, c] = [indices[i]! * 3, indices[i + 1]! * 3, indices[i + 2]! * 3];
+          const z = triangleHeight(x, y, p[a]!, p[a + 1]!, p[a + 2]!, p[b]!, p[b + 1]!, p[b + 2]!, p[c]!, p[c + 1]!, p[c + 2]!);
+          if (z !== undefined && (level === undefined || z > level)) level = z;
+        }
+      }
+    }
+    return level;
   }
 
   /** Surfaces loaded, those drawn last frame, and whether LiquidType.dbc is read. */

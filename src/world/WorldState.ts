@@ -41,13 +41,21 @@ export interface PlayerState extends UnitState {
 /** TYPEID_* (AzerothCore ObjectGuid.h). */
 export const TYPE_ID = { item: 1, container: 2, unit: 3, player: 4, gameObject: 5, dynamicObject: 6, corpse: 7 } as const;
 
-/** Where an object is moving: from a point to a point over a time (monster moves, other players' moves). */
+/** Where a creature is moving (SMSG_MONSTER_MOVE): through points over a time (ObjectMovement.ts). */
 export interface ObjectPath {
-  from: { x: number; y: number; z: number };
-  to: { x: number; y: number; z: number };
+  /** From where the unit was, the destination last. */
+  points: { x: number; y: number; z: number }[];
+  /** The distance from the first point to each point along the segments. */
+  lengths: number[];
+  /** Through a Catmull-Rom curve, else segment by segment. */
+  smooth: boolean;
+  /** A flying path: drawn at the path's height. */
+  flying: boolean;
   /** performance.now() at the start, and the duration in ms. */
   start: number;
   duration: number;
+  /** The facing it ends in, when the move names one. */
+  facing: number | undefined;
 }
 
 /** A unit, player or game object near the player, as the server described it. */
@@ -57,6 +65,11 @@ export interface WorldObject {
   readonly fields: Map<number, number>;
   position: { x: number; y: number; z: number; facing: number } | undefined;
   path: ObjectPath | undefined;
+  /**
+   * The server keeps this unit's height itself (levitating, swimming, flying or hovering, by its
+   * movement flags): it is not set on the ground below it.
+   */
+  ungrounded?: boolean;
   /** A player's movement flags from its last movement packet, and when it came (performance.now()). */
   moveFlags?: number;
   movedAt?: number;

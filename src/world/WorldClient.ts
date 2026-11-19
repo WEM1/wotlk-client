@@ -15,7 +15,7 @@ import { itemQualityColor } from "../data/WorldTables.ts";
 import { OPCODES, UNIT_FIELDS as F } from "../generated/protocol.ts";
 import { inflateUpdateObject, parseUpdateObject, readPackedGuid, UPDATE_TYPE, type UpdateBlock } from "../net/UpdateObject.ts";
 import { opcodeName } from "../net/OpcodeNames.ts";
-import { currentPosition, MOVEMENT_RELAYS, readMonsterMove } from "./ObjectMovement.ts";
+import { currentPosition, makePath, MOVEMENT_RELAYS, pathFacing, readMonsterMove, UNGROUNDED_FLAGS } from "./ObjectMovement.ts";
 import { Logout } from "./Logout.ts";
 import { CreatureNames, unitView } from "./Units.ts";
 import { Melee, type CombatParticipant } from "./Melee.ts";
@@ -222,6 +222,8 @@ export class WorldClient {
       participant: (guid) => this.#participant(guid),
       token: (guid) => (guid === this.world.player.guid ? "player" : guid === this.world.target ? "target" : undefined),
       emit: (event, ...args) => this.emit(event, ...args.map((arg) => (typeof arg === "boolean" ? (arg ? 1 : undefined) : arg))),
+      text: (name) => this.text?.(name),
+      sheath: () => (this.world.player.fields.get(F.UNIT_FIELD_BYTES_2) ?? 0) & 0xff,
       log: (event, source, dest, params) => this.combatLog.add({
         timestamp: Date.now() / 1000, event, params,
         source: { guid: combatGuid(source.guid), name: source.name, flags: source.flags },
@@ -405,11 +407,12 @@ export class WorldClient {
       this.world.objects.delete(guid);
       this.auras.forget(guid);
       this.threat.forget(guid);
+      this.melee.forget(guid);
       if (guid === this.world.target) this.select(undefined);
       this.forgotten?.(guid);
     });
     // Others' movement: a player's own MSG_MOVE_* relayed (packed GUID, MovementInfo), and a creature's
-    // path (SMSG_MONSTER_MOVE), followed as a line from where it is to the path's end over its time.
+    // path (SMSG_MONSTER_MOVE), followed through its points from where it is over its time.
     for (const opcode of MOVEMENT_RELAYS) {
       on(opcode, (reader) => {
         const object = this.world.objects.get(readPackedGuid(reader));
@@ -427,9 +430,12 @@ export class WorldClient {
       if (!move || !object) return;
       const now = performance.now();
       const from = currentPosition(object, now) ?? move.start;
-      object.position = { ...from, facing: move.facing ?? object.position?.facing ?? 0 };
-      object.path = move.end && move.duration > 0 ? { from, to: move.end, start: now, duration: move.duration } : undefined;
+      const facing = (object.path && now < object.path.start + object.path.duration ? pathFacing(object.path, now) : undefined) ?? object.position?.facing ?? 0;
+      object.position = { ...from, facing: move.facing ?? facing };
+      object.path = move.end && move.duration > 0 ? makePath(from, move.points, move.smooth, now, move.duration, move.facing, move.flying) : undefined;
       if (move.end && move.duration <= 0) object.position = { ...move.end, facing: object.position.facing };
+      // Once there it keeps the facing it arrived with (or the one the move names).
+      if (object.path) object.position.facing = pathFacing(object.path, now + move.duration) ?? object.position.facing;
     });
     // The server measures the client's clock with these; an unanswered request is a desync.
     on(OPCODES.SMSG_TIME_SYNC_REQ, (reader) => {
@@ -453,6 +459,7 @@ export class WorldClient {
         this.world.objects.delete(guid);
         this.auras.forget(guid);
         this.threat.forget(guid);
+        this.melee.forget(guid);
         if (guid === this.world.target) this.select(undefined);
         this.forgotten?.(guid);
       }
@@ -649,8 +656,10 @@ export class WorldClient {
       }
     }
     if (block.position) {
-      object.position = { ...block.position };
+      const { flags, ...position } = block.position;
+      object.position = position;
       object.path = undefined;
+      if (flags !== undefined) object.ungrounded = (flags & UNGROUNDED_FLAGS) !== 0;
     }
   }
 
@@ -700,6 +709,7 @@ export class WorldClient {
   /** Tells the interface, or holds the event until it runs. */
   /** Once a frame: the threat events owed, for each token naming their unit (the client's 0x6143f0). */
   frame(): void {
+    this.melee.frame(performance.now());
     for (const [guid, event] of this.threat.drain()) {
       for (const token of ["player", "target", "mouseover"] as const) {
         if (this.world.guidOf(token) === guid) this.emit(event, token);

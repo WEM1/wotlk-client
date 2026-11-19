@@ -14,6 +14,16 @@
 //   absorbed, critical, glancing, crushing) or SWING_MISSED (miss type, amount missed), the argument
 //   order Blizzard_CombatLog's CombatLog_OnEvent reads; and UNIT_COMBAT (unit, action, descriptor,
 //   amount, school) for the player and the target, which their frames' combat feedback shows.
+// - The server's refusals of the player's swing, as the client handles them (benilla-wotlk
+//   swing_refusal.rs, traced from the 3.3.5a client): SMSG_ATTACKSWING_NOTINRANGE and _BADFACING
+//   latch a message, ERR_BADATTACKPOS ("too far away") and ERR_BADATTACKFACING ("facing the wrong
+//   way"), shown on the next frame and again every 4 s while the attack runs, until one of the
+//   player's swings lands. The server sends a refusal only when the state changes, so the repeat is
+//   the client's. _DEADTARGET, _CANT_ATTACK and SMSG_CANCEL_COMBAT end the attack without a word.
+// - Every unit's auto attack, SMSG_ATTACKSTART to SMSG_ATTACKSTOP, the client's "engaged" state: an
+//   engaged unit holds its weapons drawn (benilla-wotlk creature_anim select.rs reconcile_sheath:
+//   engaged forces sheath state 1 from 0 at its next animation), and for the player the client
+//   tells the server, CMSG_SET_SHEATHED 1, so every other client sees the weapons drawn too.
 
 import { OPCODES } from "../generated/protocol.ts";
 import { PacketReader } from "../net/PacketReader.ts";
@@ -38,6 +48,10 @@ export interface MeleeHost {
   /** The interface token of a unit ("player", "target"), if it has one. */
   token(guid: bigint): string | undefined;
   emit(event: string, ...args: (string | number | boolean | undefined)[]): void;
+  /** A GlobalStrings text in the interface's locale. */
+  text(name: string): string | undefined;
+  /** The player's sheath state (UNIT_FIELD_BYTES_2's first byte): 0 stowed, 1 melee, 2 ranged. */
+  sheath(): number;
   log(event: string, source: CombatParticipant, dest: CombatParticipant, params: (string | number | boolean | undefined)[]): void;
 }
 
@@ -45,6 +59,10 @@ export class Melee {
   readonly #host: MeleeHost;
   /** The unit the player's auto attack is on, if it runs. */
   attacking: bigint | undefined;
+  /** Every unit auto attacking, by attacker: its victim. */
+  readonly #engaged = new Map<bigint, bigint>();
+  /** A latched swing refusal: its GlobalStrings key, and when it shows next (performance.now() ms). */
+  #refusal: { key: string; due: number } | undefined;
 
   constructor(host: MeleeHost) {
     this.#host = host;
@@ -53,19 +71,54 @@ export class Melee {
       const reader = new PacketReader(packet.payload);
       const attacker = reader.u64();
       const victim = reader.u64();
+      this.#engaged.set(attacker, victim);
       if (attacker !== host.player) return;
       const started = this.attacking === undefined;
       this.attacking = victim;
+      if (host.sheath() === 0) session.send(OPCODES.CMSG_SET_SHEATHED, new PacketWriter().u32(1).toUint8Array());
       if (started) host.emit("PLAYER_ENTER_COMBAT");
     });
     session.on(OPCODES.SMSG_ATTACKSTOP, (packet) => {
       const reader = new PacketReader(packet.payload);
       const attacker = readPackedGuid(reader);
+      this.#engaged.delete(attacker);
       if (attacker !== host.player || this.attacking === undefined) return;
       this.attacking = undefined;
       host.emit("PLAYER_LEAVE_COMBAT");
     });
     session.on(OPCODES.SMSG_ATTACKERSTATEUPDATE, (packet) => this.#swing(new PacketReader(packet.payload)));
+    // A second refusal shows at once again (it moves the deadline to now).
+    const latch = (key: string) => { this.#refusal = { key, due: -Infinity }; };
+    session.on(OPCODES.SMSG_ATTACKSWING_NOTINRANGE, () => latch("ERR_BADATTACKPOS"));
+    session.on(OPCODES.SMSG_ATTACKSWING_BADFACING, () => latch("ERR_BADATTACKFACING"));
+    for (const opcode of [OPCODES.SMSG_ATTACKSWING_DEADTARGET, OPCODES.SMSG_ATTACKSWING_CANT_ATTACK, OPCODES.SMSG_CANCEL_COMBAT]) {
+      session.on(opcode, () => {
+        if (this.attacking === undefined) return;
+        this.stop();
+        this.attacking = undefined;
+        this.#engaged.delete(host.player);
+        host.emit("PLAYER_LEAVE_COMBAT");
+      });
+    }
+  }
+
+  /** Whether a unit is auto attacking (it holds its weapons drawn). */
+  engaged(guid: bigint): boolean {
+    return this.#engaged.has(guid);
+  }
+
+  /** A unit gone from view. */
+  forget(guid: bigint): void {
+    this.#engaged.delete(guid);
+  }
+
+  /** Once a frame: a latched refusal's message, while the attack runs, every 4 s. */
+  frame(now: number): void {
+    const refusal = this.#refusal;
+    if (!refusal || this.attacking === undefined || now < refusal.due) return;
+    refusal.due = now + 4000;
+    const message = this.#host.text(refusal.key);
+    if (message) this.#host.emit("UI_ERROR_MESSAGE", message);
   }
 
   /** AttackTarget(): the auto attack on the current target. */
@@ -98,6 +151,8 @@ export class Melee {
     const state = reader.u8();
     reader.u32(); reader.u32();
     const blocked = hit & HIT.block ? reader.u32() : 0;
+    // One of the player's swings reached its victim: the refusal is over.
+    if (attacker === host.player) this.#refusal = undefined;
 
     const source = host.participant(attacker);
     const dest = host.participant(victim);
