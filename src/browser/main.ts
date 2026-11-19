@@ -235,6 +235,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     loading.progress = 0.25;
     client.languageName = (id) => worldTables.languageName(id);
     client.reaction = (ours, theirs) => reaction(worldTables, ours, theirs);
+    client.cvar = (name) => cvars.get(name);
     client.channels.configure(worldTables.chatChannels(), worldTables.emotes());
     // Spells are named from the locale's Spell.dbc through the gateway; the book's tabs from the client.
     const spellsReady = client.spells.configure(
@@ -255,7 +256,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     let addOns: AddOns | undefined;
     let bindings: Bindings | undefined;
     // The movement and camera functions reach these once the 3D world runs (below).
-    const controls: { mover?: Mover; view?: WorldView; nearest?: (mode: number, reverse: boolean) => void } = {};
+    const controls: { mover?: Mover; view?: WorldView; nearest?: (mode: number, reverse: boolean) => void; interact?: (guid: bigint) => void } = {};
     const self: WorldObject = { guid: client.world.player.guid, type: TYPE_ID.player, fields: client.world.player.fields, position: undefined, path: undefined };
     const world = await mount("world", "Interface\\FrameXML\\FrameXML.toc", (runtime) => { installWorldApi(runtime, {
       locale, cvars, input: inputState, screen, videoCaps: () => videoCaps(canvas),
@@ -263,6 +264,8 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       engine, chat: client.chat, spells: client.spells, channels: client.channels, items: client.items, itemCache: client.itemCache, inventory: client.inventory, cursor: client.cursor, casting: client.casting, logout: client.logout,
       select: (guid) => client.select(guid), creature: (entry) => client.creatures.get(entry, 0n),
       nearest: (mode, reverse) => controls.nearest?.(mode, reverse),
+      setFocus: (guid) => client.setFocus(guid), cvar: (name) => cvars.get(name),
+      interact: (guid) => controls.interact?.(guid),
       combatLog: client.combatLog, melee: client.melee, auras: client.auras, threat: client.threat, loot: client.loot, quests: client.quests, merchant: client.merchant, trainer: client.trainer, death: client.death, position: () => client.position,
       send: (opcode, payload) => client.session.send(opcode, payload),
     });
@@ -408,6 +411,8 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     controls.view = view;
     // Tab and the other TargetNearest* functions (src/world/TabTarget.ts): the candidates are the units
     // drawn last frame (the client's "model in the scene, not culled"), with the mode's filter.
+    // InteractUnit: what a right click on the unit in the world does.
+    controls.interact = (guid) => client.interact(guid, (unitFacts(guid)?.toPlayer ?? 5) <= 4);
     const tab = new TabTargeting();
     const passesNearest = (guid: bigint, mode: number): boolean => {
       const facts = unitFacts(guid);

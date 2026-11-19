@@ -89,6 +89,12 @@ export interface WorldHost extends CommonHost {
   select?(guid: bigint | undefined): void;
   /** A TargetNearest* press (TabTarget.ts): mode 0 any, 1 enemy, 2 enemy player, 3 friend, 4 friend player, 5 party, 6 raid. */
   nearest?(mode: number, reverse: boolean): void;
+  /** The focus (FocusUnit, ClearFocus). */
+  setFocus?(guid: bigint | undefined): void;
+  /** A right click's interaction with a unit (InteractUnit): loot, talk, or select and attack. */
+  interact?(guid: bigint): void;
+  /** The assistAttack CVar. */
+  cvar?(name: string): string | undefined;
   /** A creature's name, title, type, family and rank (rank 0 normal, 1 elite, 2 rare elite, 3 boss, 4 rare). */
   creature?(entry: number): { rank: number; type: number; title: string; typeFlags: number } | undefined;
   /** Sends a world packet (title choice and other requests without a module of their own). */
@@ -601,6 +607,51 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     host.select?.(undefined);
     return flag(vm, had);
   });
+  // TargetLastTarget (Wow.exe 0x525d70): the target before the current one; without one the target
+  // is cleared and remembered (so the next press brings it back). TargetLastEnemy / TargetLastFriend
+  // (0x525df0, 0x525e50): the last attackable / assistable unit selected, while the client knows it.
+  const known = (guid: bigint | undefined) => guid !== undefined && (guid === world.player.guid || world.objects.has(guid));
+  fn("TargetLastTarget", () => {
+    if (world.lastTarget !== undefined) { if (known(world.lastTarget)) host.select?.(world.lastTarget); }
+    else if (world.target !== undefined) host.select?.(undefined);
+    return 0;
+  });
+  fn("TargetLastEnemy", () => { if (known(world.lastEnemy)) host.select?.(world.lastEnemy); return 0; });
+  fn("TargetLastFriend", () => { if (known(world.lastFriend)) host.select?.(world.lastFriend); return 0; });
+  // The red error line for a token that names no unit (0x525eb0): ERR_UNIT_NOT_FOUND for a token other
+  // than "target", else ERR_GENERIC_NO_TARGET.
+  const noUnit = (token: string | undefined) => {
+    const key = token && token.toLowerCase() !== "target" ? "ERR_UNIT_NOT_FOUND" : "ERR_GENERIC_NO_TARGET";
+    const message = runtime.globalString(key);
+    if (message) runtime.fireEvent("UI_ERROR_MESSAGE", message);
+  };
+  // AssistUnit([token]) (0x525eb0): selects the unit's target (the target's when none is named); with
+  // the assistAttack CVar it also starts the auto attack.
+  fn("AssistUnit", (vm) => {
+    const token = vm.toString(1) ?? undefined;
+    const guid = world.guidOf(token || "target");
+    if (guid === undefined || (guid !== world.player.guid && !world.objects.has(guid))) { noUnit(token); return 0; }
+    const theirs = world.targetOf(guid);
+    if (theirs !== undefined && known(theirs)) {
+      host.select?.(theirs);
+      if (host.cvar?.("assistAttack") === "1") host.melee?.attack(theirs);
+    }
+    return 0;
+  });
+  // FocusUnit([token]) (0x522480): the unit a token names, the target without one; ClearFocus (0x5225e0).
+  fn("FocusUnit", (vm) => { const guid = world.guidOf(vm.toString(1) || "target"); if (guid !== undefined) host.setFocus?.(guid); return 0; });
+  fn("ClearFocus", () => { host.setFocus?.(undefined); return 0; });
+  // InteractUnit(token) (0x527f00): what a right click on the unit does; answers whether it did something.
+  fn("InteractUnit", (vm) => {
+    const token = vm.toString(1);
+    if (token === undefined) return vm.raise("Usage: InteractUnit(unitToken[, exactMatch])");
+    const guid = world.guidOf(token);
+    if (guid === undefined || !world.objects.has(guid)) { vm.pushNil(); return 1; }
+    host.interact?.(guid);
+    vm.pushNumber(1);
+    return 1;
+  });
+
   // TargetNearest*(reverse): one cycle in seven modes (Wow.exe 0x525a90 … 0x525c00, src/world/TabTarget.ts).
   const NEAREST = ["TargetNearest", "TargetNearestEnemy", "TargetNearestEnemyPlayer", "TargetNearestFriend", "TargetNearestFriendPlayer", "TargetNearestPartyMember", "TargetNearestRaidMember"];
   NEAREST.forEach((name, mode) => fn(name, (vm) => { host.nearest?.(mode, vm.toBoolean(1)); return 0; }));

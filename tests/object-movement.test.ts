@@ -99,3 +99,29 @@ test("a creature is drawn on the floor below it, unless in water or out of reach
   assert.equal(groundedZ(80, 90, undefined), 80); // a roof, not a step
   assert.equal(groundedZ(80, undefined, undefined), 80); // the tile not loaded
 });
+
+test("a unit coming into view mid-walk: the spline of its block, followed from where it is", async () => {
+  const { parseUpdateObject } = await import("../src/net/UpdateObject.ts");
+  const { splinePath } = await import("../src/world/ObjectMovement.ts");
+  // A movement block (UPDATE_TYPE 1) for a creature with MOVEMENTFLAG_SPLINE_ENABLED, as
+  // MovementPacketBuilder::WriteCreate writes the spline: a linear walk of 3 points, 2 s of 4 s passed.
+  const w = new PacketWriter().u32(1).u8(1).packedGuid(0x77n).u16(0x20) // living
+    .u32(0x08000000).u16(0).u32(0).f32(5).f32(0).f32(0).f32(0) // flags, flags2, time, position, facing
+    .u32(0); // fall time
+  for (let i = 0; i < 9; i++) w.f32(1); // speeds
+  w.u32(0).i32(2000).i32(4000).u32(9).f32(1).f32(1).f32(0).i32(0); // flags, passed, duration, id, mods, vertical, effect
+  const points = [[0, 0, 0], [0, 0, 0], [10, 0, 0], [10, 10, 0], [10, 10, 0]];
+  w.u32(points.length);
+  for (const [x, y, z] of points) w.f32(x!).f32(y!).f32(z!);
+  w.u8(0).f32(10).f32(10).f32(0);
+  const [block] = parseUpdateObject(w.toUint8Array());
+  const spline = block!.position!.spline!;
+  assert.equal(spline.timePassed, 2000);
+  assert.equal(spline.points.length, 5);
+  const path = splinePath(spline, 10_000)!;
+  assert.equal(path.points.length, 3, "the repeated end points dropped");
+  // Halfway through the time, halfway along (the corner at 10 yards of 20).
+  assert.deepEqual(currentPosition(unit(path), 10_000), { x: 10, y: 0, z: 0 });
+  assert.deepEqual(currentPosition(unit(path), 12_000), { x: 10, y: 10, z: 0 });
+  assert.equal(splinePath({ ...spline, timePassed: 4000 }, 10_000), undefined, "a walk already over");
+});

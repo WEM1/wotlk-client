@@ -50,4 +50,57 @@ export function installMovementApi(runtime: UiRuntime, controls: MovementControl
   };
   runtime.setGlobalFunction("CameraZoomIn", (vm) => { zoom(vm, -1); return 0; });
   runtime.setGlobalFunction("CameraZoomOut", (vm) => { zoom(vm, 1); return 0; });
+
+  // Camera views (Wow.exe 0x6039b0 SetView, 0x604ce0 NextView, 0x604d10 PrevView, 0x604c80 ResetView,
+  // 0x5ff260 SaveView, 0x603330 applies a view): five slots of distance, pitch and yaw, the yaw
+  // relative to the character's facing. The defaults are the client's strings at 0xad1ba8 (pitch
+  // and yaw in degrees). The view in use starts from the cameraView CVar. Not built: the blend over
+  // time (cameraViewBlendStyle 1; here a view applies at once) and keeping saved views in the
+  // cameraSaved* CVars across sessions.
+  const DEFAULT_VIEWS = [[0, 0, 0], [5.55, 10, 0], [5.55, 20, 0], [13.88, 30, 0], [13.88, 10, 0]] as const;
+  const views: { distance: number; pitch: number; yaw: number }[] = DEFAULT_VIEWS.map(([distance, pitch, yaw]) => ({ distance, pitch, yaw }));
+  let current = Number(controls.cvar("cameraView") ?? 2) || 2;
+  const radians = Math.PI / 180;
+  const apply = (index: number) => {
+    const camera = controls.camera();
+    const view = views[index - 1];
+    if (!camera || !view) return;
+    current = index;
+    camera.distance = view.distance;
+    camera.pitch = view.pitch * radians;
+    camera.yaw = (controls.mover()?.position.facing ?? camera.yaw) + view.yaw * radians;
+  };
+  const viewIndex = (vm: { toNumber(index: number): number | undefined; raise(message: string): never }, name: string): number | undefined => {
+    const value = vm.toNumber(1);
+    if (value === undefined) vm.raise(`Usage: ${name}(viewModeIndex)`);
+    const index = Math.trunc(value!);
+    return index >= 1 && index <= 5 ? index : undefined;
+  };
+  runtime.setGlobalFunction("SetView", (vm) => { const i = viewIndex(vm, "SetView"); if (i) apply(i); return 0; });
+  runtime.setGlobalFunction("NextView", () => { if (current < 5) apply(current + 1); return 0; });
+  runtime.setGlobalFunction("PrevView", () => { if (current > 1) apply(current - 1); return 0; });
+  runtime.setGlobalFunction("ResetView", (vm) => {
+    const i = viewIndex(vm, "ResetView");
+    if (!i) return 0;
+    const [distance, pitch, yaw] = DEFAULT_VIEWS[i - 1]!;
+    views[i - 1] = { distance, pitch, yaw };
+    if (i === current) apply(i);
+    return 0;
+  });
+  runtime.setGlobalFunction("SaveView", (vm) => {
+    const i = viewIndex(vm, "SaveView");
+    const camera = controls.camera();
+    if (!i || !camera) return 0;
+    const facing = controls.mover()?.position.facing ?? 0;
+    views[i - 1] = { distance: camera.distance, pitch: camera.pitch / radians, yaw: (camera.yaw - facing) / radians };
+    return 0;
+  });
+  // FlipCameraYaw(degrees) (0x5ff2c0): the camera's yaw turned by the degrees (× 0.0174533).
+  runtime.setGlobalFunction("FlipCameraYaw", (vm) => {
+    const degrees = vm.toNumber(1);
+    if (degrees === undefined) return vm.raise("Usage: FlipCameraYaw(degrees)");
+    const camera = controls.camera();
+    if (camera) camera.yaw += degrees * radians;
+    return 0;
+  });
 }

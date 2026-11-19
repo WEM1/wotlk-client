@@ -15,7 +15,7 @@ import { itemQualityColor } from "../data/WorldTables.ts";
 import { OPCODES, UNIT_FIELDS as F } from "../generated/protocol.ts";
 import { inflateUpdateObject, parseUpdateObject, readPackedGuid, UPDATE_TYPE, type UpdateBlock } from "../net/UpdateObject.ts";
 import { opcodeName } from "../net/OpcodeNames.ts";
-import { currentPosition, makePath, MOVEMENT_RELAYS, pathFacing, readMonsterMove, UNGROUNDED_FLAGS } from "./ObjectMovement.ts";
+import { currentPosition, makePath, MOVEMENT_RELAYS, pathFacing, readMonsterMove, splinePath, UNGROUNDED_FLAGS } from "./ObjectMovement.ts";
 import { Logout } from "./Logout.ts";
 import { CreatureNames, unitView } from "./Units.ts";
 import { Melee, type CombatParticipant } from "./Melee.ts";
@@ -128,6 +128,8 @@ export class WorldClient {
   readonly spellLog: SpellLog;
   /** How unit a stands to unit b by their faction templates (2 hostile, 4 neutral, 5 friendly); set once the tables are there. */
   reaction: ((ours: number, theirs: number) => number | undefined) | undefined;
+  /** A CVar's value (stopAutoAttackOnTargetChange). */
+  cvar: ((name: string) => string | undefined) | undefined;
   /** A map change began (SMSG_TRANSFER_PENDING), and the character arrived (or it was called off). */
   transferring: ((map: number) => void) | undefined;
   arrived: (() => void) | undefined;
@@ -248,7 +250,7 @@ export class WorldClient {
       session, now: () => performance.now(),
       changed: (guid) => {
         if (guid === this.world.player.guid) this.emit("UNIT_AURA", "player");
-        if (guid === this.world.target) this.emit("UNIT_AURA", "target");
+        for (const token of this.#tokensOf(guid)) this.emit("UNIT_AURA", token);
       },
       want: (ids) => { void this.spells.want(ids).catch((error: unknown) => this.log("aura spell records", error)); },
       logged: (event, aura, unit, stacks) => {
@@ -615,11 +617,52 @@ export class WorldClient {
   }
 
   select(guid: bigint | undefined): void {
+    // As Wow.exe 0x524bf0: the target before becomes the last target; a unit the player can attack
+    // becomes the last enemy, one it can assist the last friend. Changing targets during the auto
+    // attack carries the attack to the new one unless stopAutoAttackOnTargetChange is set.
     if (guid === this.world.target) return;
+    const before = this.world.target;
+    if (before !== undefined) this.world.lastTarget = before;
+    if (guid !== undefined) {
+      const stance = this.#stance(guid);
+      if (stance === "enemy") this.world.lastEnemy = guid;
+      else if (stance === "friend") this.world.lastFriend = guid;
+    }
+    const attacking = this.melee.attacking !== undefined;
     this.world.target = guid;
     this.session.send(OPCODES.CMSG_SET_SELECTION, new PacketWriter().u64(guid ?? 0n).toUint8Array());
     if (guid !== undefined) this.world.resolveUnit?.(guid); // asks for the name now
     this.emit("PLAYER_TARGET_CHANGED");
+    if (guid !== undefined && attacking) {
+      if (this.cvar?.("stopAutoAttackOnTargetChange") === "1") this.melee.stop();
+      else if (this.#stance(guid) === "enemy") this.melee.attack(guid);
+    }
+  }
+
+  /** The focus (FocusUnit, ClearFocus; Wow.exe 0x51ff20): client side only, PLAYER_FOCUS_CHANGED on a change. */
+  setFocus(guid: bigint | undefined): void {
+    if (guid === this.world.focus) return;
+    this.world.focus = guid;
+    if (guid !== undefined) this.world.resolveUnit?.(guid);
+    this.emit("PLAYER_FOCUS_CHANGED");
+  }
+
+  /** The tokens other than "player" that name a unit now: target, focus. */
+  #tokensOf(guid: bigint): string[] {
+    const tokens: string[] = [];
+    if (guid === this.world.target) tokens.push("target");
+    if (guid === this.world.focus) tokens.push("focus");
+    return tokens;
+  }
+
+  /** Whether the player can attack a unit (CanAttack, 0x729740) or assist it (0x7293d0), by the factions' reaction. */
+  #stance(guid: bigint): "enemy" | "friend" | undefined {
+    const object = this.world.objects.get(guid);
+    if (!object || (object.type !== TYPE_ID.unit && object.type !== TYPE_ID.player)) return undefined;
+    const r = this.reaction?.(object.fields.get(F.UNIT_FIELD_FACTIONTEMPLATE) ?? 0, this.world.player.fields.get(F.UNIT_FIELD_FACTIONTEMPLATE) ?? 0);
+    if (r === undefined) return undefined;
+    if (r >= 5) return "friend";
+    return object.type === TYPE_ID.player && r === 4 ? undefined : "enemy";
   }
 
   /** A unit, player or game object: its fields and where it is. */
@@ -640,26 +683,27 @@ export class WorldClient {
         if (object.fields.get(field) !== value) changed.add(field);
         object.fields.set(field, value);
       }
-      // The target's changes reach its frame, as the engine's unit events do.
-      if (block.guid === this.world.target && !created) {
-        if (changed.has(F.UNIT_FIELD_HEALTH)) this.emit("UNIT_HEALTH", "target");
-        if (changed.has(F.UNIT_FIELD_MAXHEALTH)) this.emit("UNIT_MAXHEALTH", "target");
-        if (changed.has(F.UNIT_FIELD_LEVEL)) this.emit("UNIT_LEVEL", "target");
-        if (changed.has(F.UNIT_FIELD_FACTIONTEMPLATE)) this.emit("UNIT_FACTION", "target");
+      // The target's and the focus's changes reach their frames, as the engine's unit events do (one
+      // event for each token naming the unit).
+      for (const token of created ? [] : this.#tokensOf(block.guid)) {
+        if (changed.has(F.UNIT_FIELD_HEALTH)) this.emit("UNIT_HEALTH", token);
+        if (changed.has(F.UNIT_FIELD_MAXHEALTH)) this.emit("UNIT_MAXHEALTH", token);
+        if (changed.has(F.UNIT_FIELD_LEVEL)) this.emit("UNIT_LEVEL", token);
+        if (changed.has(F.UNIT_FIELD_FACTIONTEMPLATE)) this.emit("UNIT_FACTION", token);
         for (let i = 0; i < 7; i++) {
           const event = POWER_EVENTS[i];
           if (event && (changed.has(F.UNIT_FIELD_POWER1 + i) || changed.has(F.UNIT_FIELD_MAXPOWER1 + i))) {
-            this.emit(event, "target");
-            this.emit(`UNIT_MAX${event.slice(5)}`, "target");
+            this.emit(event, token);
+            this.emit(`UNIT_MAX${event.slice(5)}`, token);
           }
         }
-        if (changed.has(F.UNIT_FIELD_DISPLAYID)) this.emit("UNIT_MODEL_CHANGED", "target");
+        if (changed.has(F.UNIT_FIELD_DISPLAYID)) this.emit("UNIT_MODEL_CHANGED", token);
       }
     }
     if (block.position) {
-      const { flags, ...position } = block.position;
+      const { flags, spline, ...position } = block.position;
       object.position = position;
-      object.path = undefined;
+      object.path = spline ? splinePath(spline, performance.now()) : undefined;
       if (flags !== undefined) object.ungrounded = (flags & UNGROUNDED_FLAGS) !== 0;
     }
   }

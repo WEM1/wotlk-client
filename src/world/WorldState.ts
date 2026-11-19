@@ -75,6 +75,9 @@ export interface WorldObject {
   movedAt?: number;
 }
 
+/** UNIT_FIELD_TARGET (OBJECT_END + 0x0C), the GUID a unit has selected. */
+const UNIT_FIELD_TARGET = 0x12;
+
 export class WorldState {
   /** Units, other players and game objects in range, by GUID. */
   readonly objects = new Map<bigint, WorldObject>();
@@ -84,6 +87,12 @@ export class WorldState {
   mouseover: bigint | undefined;
   /** The NPC the player talks to ("npc", "questnpc"), while a gossip or quest panel is open. */
   npc: bigint | undefined;
+  /** The focus ("focus", FocusUnit; Wow.exe 0xbd07d0), kept in the client only. */
+  focus: bigint | undefined;
+  /** The target before the current one (TargetLastTarget, 0xbd07b8), the last attackable and the last assistable unit selected (0xbd07c0, 0xbd07c8). */
+  lastTarget: bigint | undefined;
+  lastEnemy: bigint | undefined;
+  lastFriend: bigint | undefined;
   /** Another unit as the interface sees it (WorldClient fills this in). */
   resolveUnit: ((guid: bigint) => UnitState | undefined) | undefined;
   readonly player: PlayerState;
@@ -113,14 +122,35 @@ export class WorldState {
     return { hours: Math.floor(minutes / 60), minutes: minutes % 60 };
   }
 
-  /** The GUID a unit token names: player, target, mouseover. */
+  /**
+   * The GUID a unit token names (Wow.exe 0x60abf0): player, target, mouseover, focus, npc, questnpc,
+   * none, each followed by any number of "target" (the unit's UNIT_FIELD_TARGET: "targettarget",
+   * "focustarget"). Not built: vehicle, pet, party, raid and arena tokens, names.
+   */
   guidOf(token: string): bigint | undefined {
     const lower = token.toLowerCase();
-    if (lower === "player") return this.player.guid;
-    if (lower === "target") return this.target;
-    if (lower === "mouseover") return this.mouseover;
-    if (lower === "npc" || lower === "questnpc") return this.npc;
-    return undefined;
+    const base = /^(player|target|mouseover|focus|questnpc|npc|none)/.exec(lower)?.[1];
+    if (!base) return undefined;
+    let guid: bigint | undefined;
+    if (base === "player") guid = this.player.guid;
+    else if (base === "target") guid = this.target;
+    else if (base === "mouseover") guid = this.mouseover;
+    else if (base === "focus") guid = this.focus;
+    else if (base === "npc" || base === "questnpc") guid = this.npc;
+    let rest = lower.slice(base.length);
+    while (rest.startsWith("target") && guid !== undefined) {
+      guid = this.targetOf(guid);
+      rest = rest.slice("target".length);
+    }
+    return rest === "" ? guid : undefined;
+  }
+
+  /** The unit a unit has selected (UNIT_FIELD_TARGET, two words), if any. */
+  targetOf(guid: bigint): bigint | undefined {
+    const fields = guid === this.player.guid ? this.player.fields : this.objects.get(guid)?.fields;
+    if (!fields) return undefined;
+    const target = (BigInt(fields.get(UNIT_FIELD_TARGET + 1) ?? 0) << 32n) | BigInt((fields.get(UNIT_FIELD_TARGET) ?? 0) >>> 0);
+    return target === 0n ? undefined : target;
   }
 
   /** The token the interface knows a unit by ("player", "target", "mouseover"), if any. */
@@ -128,6 +158,7 @@ export class WorldState {
     if (guid === this.player.guid) return "player";
     if (guid === this.target) return "target";
     if (guid === this.mouseover) return "mouseover";
+    if (guid === this.focus) return "focus";
     return undefined;
   }
 

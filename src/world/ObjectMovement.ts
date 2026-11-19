@@ -29,6 +29,7 @@
 import { OPCODES } from "../generated/protocol.ts";
 import type { PacketReader } from "../net/PacketReader.ts";
 import { readPackedGuid } from "../net/UpdateObject.ts";
+import type { ObjectSpline } from "../net/UpdateObject.ts";
 import type { ObjectPath, WorldObject } from "./WorldState.ts";
 
 /** The MSG_MOVE_* opcodes the server relays from other players. */
@@ -129,6 +130,24 @@ export function makePath(from: Point, points: Point[], smooth: boolean, start: n
     lengths.push(lengths[i - 1]! + Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z));
   }
   return { points: all, lengths, smooth, flying, start, duration, facing };
+}
+
+/**
+ * The path of a unit that came into view while moving (the spline of its create or movement block,
+ * net/UpdateObject.ts): its points without the repeats the spline keeps at its ends, the final
+ * destination last, started `timePassed` ms before `now`. Undefined once it is over.
+ */
+export function splinePath(spline: ObjectSpline, now: number): ObjectPath | undefined {
+  if (spline.duration <= 0 || spline.timePassed >= spline.duration) return undefined;
+  const points: Point[] = [];
+  for (const p of [...spline.points, spline.destination]) {
+    const last = points[points.length - 1];
+    if (!last || last.x !== p.x || last.y !== p.y || last.z !== p.z) points.push(p);
+  }
+  const [first, ...rest] = points;
+  if (!first || rest.length === 0) return undefined;
+  const smooth = (spline.flags & (FLAG.flying | FLAG.catmullRom)) !== 0 || spline.mode === 1;
+  return makePath(first, rest, smooth, now - Math.max(0, spline.timePassed), spline.duration, spline.facing, (spline.flags & FLAG.flying) !== 0);
 }
 
 /** Where along `path` the unit is at `now`: the segment, the fraction through it, and the point. */

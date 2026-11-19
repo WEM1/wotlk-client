@@ -116,8 +116,35 @@ The owner saw creatures sink into the ground and did not see combat working.
   - **Checked live:** no Lua errors in GlueXML or FrameXML; ChatFrame1 under UIParent; the attack
     packets CMSG_ATTACKSWING, CMSG_SET_SHEATHED, then SMSG_ATTACKSTART; UnitClassification; the
     text check. 175 of 177 tests pass, 2 skipped.
-- **Keys still without their engine function:** TargetLastTarget, AssistUnit, FocusUnit,
-  InteractUnit, FollowUnit, the camera views (SetView, NextView, …), TakeScreenshot.
+- **Target and camera keys**, read from Wow.exe:
+  - **Targets:**
+    - TargetLastTarget (0x525d70): the target before; without one it clears and remembers.
+    - TargetLastEnemy / TargetLastFriend (G): 0x525df0 / 0x525e50.
+    - AssistUnit (F, 0x525eb0): the unit's target; the assistAttack CVar also attacks; the client's
+      error lines.
+    - FocusUnit / ClearFocus (0x522480, 0x51ff20): client side, PLAYER_FOCUS_CHANGED, the
+      FocusFrame.
+    - InteractUnit (0x527f00).
+  - **Selection bookkeeping** (0x524bf0): every target change keeps the last target, the last
+    enemy and the last friend. During the auto attack a new hostile target is attacked unless
+    stopAutoAttackOnTargetChange is set.
+  - **Unit tokens** (0x60abf0): focus, none, and "target" chains (targettarget, focustarget). The
+    unit events go to "focus" as well as "target".
+  - **Camera views** (End/Home, SetView, SaveView, ResetView, FlipCameraYaw; 0x6039b0 …): the
+    client's five default views (0xad1ba8).
+  - **Checked live:** focus and FocusFrame, TargetLastTarget, G after clearing, F during a fight
+    (selects the player), End twice to view 4 (13.88 yd, 30°), Prev, Flip, Save and Reset. Tests:
+    unit-tokens, camera-views.
+  - **Not built:** the view blend over time, saved views across sessions, FollowUnit (the client's
+    follow movement), party, raid, pet and vehicle tokens.
+- **Creatures that come into view mid-walk** now walk on: the spline of their create or movement
+  block (MovementPacketBuilder::WriteCreate: flags, final facing, time passed, duration, nodes,
+  mode, destination) is read and followed, started that long ago. Before, they stood until their
+  next SMSG_MONSTER_MOVE (a Northshire peasant up to 14 s). Live: 42 of 84 creatures came into
+  view mid-walk on one walk through Northshire. Their path put them 0.6–1.8 yd from the block's
+  position on arrival, which is the server's position lagging the path (AzerothCore updates it
+  every few hundred ms). Test: object-movement.
+- **Keys still without their engine function:** FollowUnit, TakeScreenshot.
 - **Your Edge tab:** it had been open across several gateway restarts in the night ("Failed to
   fetch", 10,000 errors). Item records are asked for again each frame, but a model or building
   that failed once stays missing until the page is reloaded. Reload the page after a gateway

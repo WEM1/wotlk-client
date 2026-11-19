@@ -22,6 +22,25 @@ export interface ObjectPosition {
   x: number; y: number; z: number; facing: number;
   /** A living object's movement flags (MOVEMENTFLAG_*), when the block carries them. */
   flags?: number;
+  /** The path it is on, when it moves (MOVEMENTFLAG_SPLINE_ENABLED). */
+  spline?: ObjectSpline;
+}
+
+/**
+ * A path in a create or movement block (AzerothCore MovementPacketBuilder::WriteCreate): the spline
+ * flags, the final facing, target or point, the time passed and the duration (ms), the id, two
+ * duration modifiers, the vertical acceleration, the effect start, the nodes (all the spline's
+ * points), the mode (0 linear, 1 Catmull-Rom) and the final destination.
+ */
+export interface ObjectSpline {
+  flags: number;
+  /** The facing it ends in (spline flag 0x20000), if the path names one. */
+  facing: number | undefined;
+  timePassed: number;
+  duration: number;
+  points: { x: number; y: number; z: number }[];
+  mode: number;
+  destination: { x: number; y: number; z: number };
 }
 
 export interface UpdateBlock {
@@ -70,12 +89,19 @@ function readMovement(reader: PacketReader): ObjectPosition | undefined {
     skip(reader, 9 * 4); // speeds: walk, run, run back, swim, swim back, flight, flight back, turn, pitch
     if (movementFlags & MOVEMENT_FLAG.splineEnabled) {
       const splineFlags = reader.u32();
-      if (splineFlags & SPLINE_FLAG.finalAngle) reader.f32();
+      let facing: number | undefined;
+      if (splineFlags & SPLINE_FLAG.finalAngle) facing = reader.f32();
       else if (splineFlags & SPLINE_FLAG.finalTarget) reader.u64();
       else if (splineFlags & SPLINE_FLAG.finalPoint) skip(reader, 3 * 4);
-      skip(reader, 4 * 3 + 4 * 2 + 4 + 4); // time passed, duration, id; duration mods; vertical acceleration; effect start
+      const timePassed = reader.i32();
+      const duration = reader.i32();
+      skip(reader, 4 + 4 * 2 + 4 + 4); // id; duration mods; vertical acceleration; effect start
       const nodes = reader.u32();
-      skip(reader, nodes * 3 * 4 + 1 + 3 * 4); // path, mode, final destination
+      const points: { x: number; y: number; z: number }[] = [];
+      for (let i = 0; i < nodes; i++) points.push({ x: reader.f32(), y: reader.f32(), z: reader.f32() });
+      const mode = reader.u8();
+      const destination = { x: reader.f32(), y: reader.f32(), z: reader.f32() };
+      position.spline = { flags: splineFlags, facing, timePassed, duration, points, mode, destination };
     }
   } else if (flags & UPDATE_FLAG.position) {
     readPackedGuid(reader); // transport
