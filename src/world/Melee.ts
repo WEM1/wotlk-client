@@ -21,9 +21,10 @@
 //   player's swings lands. The server sends a refusal only when the state changes, so the repeat is
 //   the client's. _DEADTARGET, _CANT_ATTACK and SMSG_CANCEL_COMBAT end the attack without a word.
 // - Every unit's auto attack, SMSG_ATTACKSTART to SMSG_ATTACKSTOP, the client's "engaged" state: an
-//   engaged unit holds its weapons drawn (benilla-wotlk creature_anim select.rs reconcile_sheath:
-//   engaged forces sheath state 1 from 0 at its next animation), and for the player the client
-//   tells the server, CMSG_SET_SHEATHED 1, so every other client sees the weapons drawn too.
+//   engaged unit holds its weapons drawn (Wow.exe 0x738180, the animation's sheath reconcile: an
+//   attack target forces state 1; benilla-wotlk reconcile_sheath). The player's own attack draws at
+//   once: 0x6e2610 sends CMSG_ATTACKSWING and then sets the sheath to 1 (0x736d30), which for the
+//   active player sends CMSG_SET_SHEATHED 1 when the state was another.
 
 import { OPCODES } from "../generated/protocol.ts";
 import { PacketReader } from "../net/PacketReader.ts";
@@ -75,7 +76,6 @@ export class Melee {
       if (attacker !== host.player) return;
       const started = this.attacking === undefined;
       this.attacking = victim;
-      if (host.sheath() === 0) session.send(OPCODES.CMSG_SET_SHEATHED, new PacketWriter().u32(1).toUint8Array());
       if (started) host.emit("PLAYER_ENTER_COMBAT");
     });
     session.on(OPCODES.SMSG_ATTACKSTOP, (packet) => {
@@ -125,6 +125,7 @@ export class Melee {
   attack(guid = this.#host.target()): void {
     if (guid === undefined || guid === this.#host.player) return;
     this.#host.session.send(OPCODES.CMSG_ATTACKSWING, new PacketWriter().u64(guid).toUint8Array());
+    if (this.#host.sheath() !== 1) this.#host.session.send(OPCODES.CMSG_SET_SHEATHED, new PacketWriter().u32(1).toUint8Array());
   }
 
   stop(): void {

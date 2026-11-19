@@ -52,8 +52,8 @@ export interface PlateUnit {
   attackable: boolean;
   creatureType: number;
   dead: boolean;
-  /** Creature rank (3 boss). */
-  rank: number;
+  /** A boss (type flag 4, Units.isBossCreature): the skull (Wow.exe 0x98ef51). */
+  boss: boolean;
   /** The cast it is making (the target's only): spell, start and end (performance.now() ms), icon, whether a trade skill. */
   cast?: { spellId: number; start: number; end: number; icon: string | undefined; tradeSkill: boolean; channel: boolean } | undefined;
   /** Where its head is in the interface (x, y from the bottom left, UI units), or undefined off screen. */
@@ -302,7 +302,7 @@ export class Nameplates {
       const level = unit.level;
       const diff = (level ?? mine) - mine;
       const con = diff >= 5 ? [1, 25 / 255, 25 / 255] : diff >= 3 ? [1, 127 / 255, 63 / 255] : diff >= -2 ? [1, 1, 0] : (level ?? 0) > grey ? [63 / 255, 178 / 255, 63 / 255] : [127 / 255, 127 / 255, 127 / 255];
-      const skull = level !== undefined && (unit.rank === 3 || (unit.reaction <= 2 && level >= mine + 10 && level > grey));
+      const skull = level !== undefined && (unit.boss || (unit.reaction <= 2 && level >= mine + 10 && level > grey));
       const alpha = target === undefined || target === unit.guid ? 1 : DIM_ALPHA;
       // The cast bar: only the target's plate is fed a cast, every plate steps its own.
       plate.cast.feed(target === unit.guid ? unit.cast : undefined, now);

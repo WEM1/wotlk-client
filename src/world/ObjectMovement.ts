@@ -18,11 +18,13 @@
 //
 // The height a creature is drawn at is the ground's, not the path's: the client zeroes a ground
 // spline's change in height and takes z from the world below the unit, an idle unit's too
-// (benilla-wotlk net/motion/spline.rs ground_clamp_creatures, traced from the 1.12 client). The
-// path's points lie on the server's navigation mesh, which is up to half a yard off the terrain the
-// client draws (measured in Northshire). Kept as the server says: flying paths and units the
-// server keeps up (levitating, swimming, flying, hovering), a unit in water, and one with no floor
-// within reach below it (4 yd, benilla-wotlk GROUND_CLAMP_DOWN) or above it (a step).
+// (benilla-wotlk net/motion/spline.rs ground_clamp_creatures; in 3.3.5a the test which units keep
+// their height is Wow.exe 0x6eaba0, see UNGROUNDED_FLAGS, and a Catmull-Rom path stays clamped,
+// 0x6f15c3 tests flags 0x42000 for the curve only). The path's points lie on the server's
+// navigation mesh, which is up to half a yard off the terrain the client draws (measured in
+// Northshire). Kept as the server says: flying paths and units the server keeps up (levitating,
+// falling, swimming, flying, hovering), a unit in water, and one with no floor within reach below
+// it (4 yd, benilla-wotlk GROUND_CLAMP_DOWN; not traced in 3.3.5a) or above it (a step).
 
 import { OPCODES } from "../generated/protocol.ts";
 import type { PacketReader } from "../net/PacketReader.ts";
@@ -39,8 +41,13 @@ export const MOVEMENT_RELAYS = [
 
 const FLAG = { animation: 0x200000, parabolic: 0x800, flying: 0x2000, catmullRom: 0x40000 } as const;
 
-/** MOVEMENTFLAG_DISABLE_GRAVITY, _SWIMMING, _FLYING, _HOVER (AzerothCore UnitDefines.h, 3.3.5). */
-export const UNGROUNDED_FLAGS = 0x400 | 0x200000 | 0x2000000 | 0x40000000;
+/**
+ * The movement flags with which the client keeps a unit's height (Wow.exe 0x6eaba0):
+ * MOVEMENTFLAG_DISABLE_GRAVITY 0x400, _FALLING 0x1000, _SWIMMING 0x200000, _FLYING 0x2000000; and a
+ * flying path (spline flag 0x2000). HOVER (0x40000000) is not among them there: the client sets a
+ * hovering unit a hover height above the ground elsewhere, which is not built, so it is kept here.
+ */
+export const UNGROUNDED_FLAGS = 0x400 | 0x1000 | 0x200000 | 0x2000000 | 0x40000000;
 /** How far below its place a unit's floor is looked for (benilla-wotlk GROUND_CLAMP_DOWN), and above it (a step). */
 const GROUND_DOWN = 4, GROUND_UP = 2.5;
 

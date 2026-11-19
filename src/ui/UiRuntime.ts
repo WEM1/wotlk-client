@@ -211,14 +211,14 @@ export class UiRuntime {
 
   /**
    * SetFrameLevel: the frame's level, and its same-strata children moved by the same amount, as the
-   * client does (samwhosung/benilla `crates/benilla-ui/src/widget/propagation.rs` set_frame_level,
-   * traced from the 1.12 Wow.exe at 0x76a4f0). Children in another strata keep theirs.
+   * 3.3.5a client does (Wow.exe 0x4910a0; samwhosung/benilla traced the same in 1.12 at 0x76a4f0):
+   * the level at least 0, raised by at most 128 at a time. Children in another strata keep theirs.
    */
   setFrameLevel(frame: Frame, level: number): void {
     const next = Math.max(0, Math.floor(level));
-    const delta = next - frame.level;
+    const delta = Math.min(0x80, next - frame.level);
     if (delta === 0) return;
-    frame.level = next;
+    frame.level += delta;
     for (const child of frame.children) {
       if (child.strata === frame.strata) this.setFrameLevel(child, child.level + delta);
     }

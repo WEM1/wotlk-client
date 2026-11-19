@@ -140,3 +140,24 @@ test("frame attributes: names in any case, and the modified lookup the secure te
     ui.runtime.close();
   }
 });
+
+test("SetFrameLevel as Wow.exe 0x49e9d0 / 0x4910a0: children follow, at most 128 up at a time, negative is an error", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const ui = createInterface();
+  try {
+    ui.runtime.lua.run(`
+      local parent = CreateFrame("Frame", "LevelTestParent")
+      local child = CreateFrame("Frame", nil, parent)
+      local base, childBase = parent:GetFrameLevel(), child:GetFrameLevel()
+      parent:SetFrameLevel(base + 5)
+      local a, b = parent:GetFrameLevel() - base, child:GetFrameLevel() - childBase
+      parent:SetFrameLevel(1000)
+      local c = parent:GetFrameLevel() - base
+      local ok, err = pcall(parent.SetFrameLevel, parent, -1)
+      RESULT = table.concat({ a, b, c, tostring(ok), err:match("Passed negative frame level: %-1") or err }, ",")`, "=test");
+    ui.runtime.lua.getGlobal("RESULT");
+    assert.equal(ui.runtime.lua.toString(-1), "5,5,133,false,Passed negative frame level: -1");
+  } finally {
+    ui.runtime.close();
+  }
+});

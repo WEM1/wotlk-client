@@ -2,7 +2,9 @@
 // engine's world tooltip. On a new unit the engine anchors GameTooltip where its
 // OnTooltipSetDefaultAnchor script says (GameTooltip_SetDefaultAnchor: the screen's bottom right) and
 // fills it with SetUnit("mouseover"); when the pointer leaves the unit the tooltip fades out.
-// UPDATE_MOUSEOVER_UNIT fires for a new unit only, not for leaving one (not measured yet).
+// UPDATE_MOUSEOVER_UNIT (event 0x142) fires for a new unit or player only, not for leaving one:
+// Wow.exe 0x51f790 clears the mouseover GUID (0xbd07a0) without an event and signals only after
+// setting a new one. It also plays GAMEHIGHLIGHTHOSTILEUNIT / GAMEHIGHLIGHTFRIENDLYUNIT (no sound here).
 
 import type { UiRuntime } from "../ui/UiRuntime.ts";
 import { Frame } from "../ui/objects.ts";

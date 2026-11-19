@@ -33,7 +33,7 @@ import { installSkillApi } from "./SkillApi.ts";
 import { installSpellApi } from "./SpellApi.ts";
 import { installStatsApi } from "./StatsApi.ts";
 import type { Logout } from "./Logout.ts";
-import { reaction, selectionColor } from "./Units.ts";
+import { isBossCreature, reaction, selectionColor, unitRank } from "./Units.ts";
 import type { Auras } from "./Auras.ts";
 import type { Threat } from "./Threat.ts";
 import type { Loot } from "./Loot.ts";
@@ -254,11 +254,11 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("UnitIsPlayer", (vm) => flag(vm, isPlayer(unitAt(vm, 1))));
   fn("UnitPlayerControlled", (vm) => flag(vm, isPlayer(unitAt(vm, 1))));
   const pvpFlagged = (unit: UnitState | undefined) => unit !== undefined && (((unit.fields.get(F.UNIT_FIELD_BYTES_2) ?? 0) >>> 8) & 0x1) !== 0;
-  const unknownLevel = (unit: UnitState) => {
-    const player = isPlayer(unit);
-    const rank = !player && unit.entry ? host.creature?.(unit.entry)?.rank ?? 0 : 0;
-    return levelUnknown({ player, rank, reaction: reactionOf(unit, world.player), level: unit.level }, world.player.level);
-  };
+  // The unit's creature record (none for players), its rank and boss flag as the client reads them.
+  const creatureOf = (unit: UnitState) => (!isPlayer(unit) && unit.entry ? host.creature?.(unit.entry) : undefined);
+  const rankOf = (unit: UnitState) => unitRank(creatureOf(unit), unit.fields.get(F.UNIT_FIELD_PETNUMBER) ?? 0);
+  const unknownLevel = (unit: UnitState) =>
+    levelUnknown({ boss: isBossCreature(creatureOf(unit)), reaction: reactionOf(unit, world.player), level: unit.level }, world.player.level) || unit.level <= 0;
   /** How two units stand (2 hostile, 4 neutral, 5 friendly), from their faction templates. */
   const reactionOf = (a: UnitState | undefined, b: UnitState | undefined): number | undefined => {
     if (!a || !b) return undefined;
@@ -505,11 +505,11 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     return 4;
   });
   // The creature's rank from its query: 0 normal, 1 elite, 2 rare elite, 3 world boss, 4 rare.
+  // UnitClassification (Wow.exe 0x60d970): the rank (0 for pets, 0x718a00) in the table 0xad21bc;
+  // "normal" without a unit.
   fn("UnitClassification", (vm) => {
     const unit = unitAt(vm, 1);
-    if (!unit) { vm.pushNil(); return 1; }
-    const rank = !isPlayer(unit) && unit.entry ? host.creature?.(unit.entry)?.rank ?? 0 : 0;
-    vm.push(["normal", "elite", "rareelite", "worldboss", "rare"][rank] ?? "normal");
+    vm.push(["normal", "elite", "rareelite", "worldboss", "rare", "trivial"][unit ? rankOf(unit) : 0] ?? "normal");
     return 1;
   });
   // ToggleSheath (Z): weapons drawn or stowed, CMSG_SET_SHEATHED (state u32: 0 stowed, 1 melee drawn,
@@ -547,7 +547,7 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
       className: player ? characters.className(unit.classId, unit.gender) : undefined,
       creatureType: creature?.type ? tables.creatureTypeName(creature.type) : undefined,
       reaction: reactionOf(unit, world.player),
-      rank: creature?.rank ?? 0,
+      rank: rankOf(unit), boss: isBossCreature(creature),
       faction: side !== undefined ? runtime.globalString(side === 0 ? "FACTION_HORDE" : "FACTION_ALLIANCE")
         : faction && faction.reputationIndex >= 0 ? faction.name : undefined,
       pvp: pvpFlagged(unit),

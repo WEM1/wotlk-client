@@ -53,7 +53,7 @@ def main():
         if not calls_only or i.mnemonic == "call":
             mark = ">" if i.address in targets else " "
             print(f"{mark}{i.address:08x}  {i.mnemonic:8} {i.op_str}{note}")
-        if i.mnemonic == "ret" and i.address >= furthest:
+        if i.mnemonic == "ret" and i.address >= furthest and "--all" not in sys.argv:
             break
 
 

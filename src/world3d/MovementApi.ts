@@ -32,11 +32,12 @@ export function installMovementApi(runtime: UiRuntime, controls: MovementControl
   // IsFalling: in the air (MOVEMENTFLAG_FALLING 0x1000); swimming and flying are not built.
   runtime.setGlobalFunction("IsFalling", (vm) => { vm.push(((controls.mover()?.flags ?? 0) & 0x1000) !== 0 ? 1 : undefined); return 1; });
   for (const name of ["IsSwimming", "IsFlying", "IsSubmerged"]) runtime.setGlobalFunction(name, (vm) => { vm.pushNil(); return 1; });
-  // GetPlayerFacing: the character's facing in radians, 0 north, counter-clockwise, in [0, 2π)
-  // (the native client answered 1.6951 and 3.8722 for the facings the server relayed; measured 19 Nov 2026).
+  // GetPlayerFacing (Wow.exe 0x60a490): the active player's facing ([+0x11c], radians, 0 north,
+  // counter-clockwise, in [0, 2π); the native client answered 1.6951 and 3.8722 for the facings the
+  // server relayed), the vehicle's when in one (not built), 0 without a player.
   runtime.setGlobalFunction("GetPlayerFacing", (vm) => {
     const facing = controls.mover()?.position.facing;
-    if (facing === undefined) { vm.pushNil(); return 1; }
+    if (facing === undefined) { vm.pushNumber(0); return 1; }
     vm.pushNumber(((facing % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI));
     return 1;
   });

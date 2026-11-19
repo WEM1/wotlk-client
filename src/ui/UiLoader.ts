@@ -220,19 +220,19 @@ export class UiLoader implements CreateHooks {
   }
 
   /** Templates named in `inherits`, outermost first: each one's own `inherits` before it. */
-  #inheritance(inherits: string | undefined, file: string, element: XmlElement, seen = new Set<string>()): { element: XmlElement; file: string }[] {
+  #inheritance(inherits: string | undefined, file: string, element: XmlElement, seen = new Set<string>(), quiet = false): { element: XmlElement; file: string }[] {
     const chain: { element: XmlElement; file: string }[] = [];
     for (const raw of (inherits ?? "").split(",")) {
       const name = raw.trim();
       if (!name) continue;
       const template = this.#runtime.templates.get(name.toLowerCase());
       if (!template) {
-        if (!this.#fonts.has(name.toLowerCase())) this.#warn(file, element, `unknown template "${name}"`);
+        if (!quiet && !this.#fonts.has(name.toLowerCase())) this.#warn(file, element, `unknown template "${name}"`);
         continue;
       }
       if (seen.has(name.toLowerCase())) continue;
       seen.add(name.toLowerCase());
-      chain.push(...this.#inheritance(template.element.attributes.get("inherits"), template.file, template.element, seen), template);
+      chain.push(...this.#inheritance(template.element.attributes.get("inherits"), template.file, template.element, seen, quiet), template);
     }
     return chain;
   }
@@ -257,7 +257,12 @@ export class UiLoader implements CreateHooks {
       this.#template(element, file);
       return undefined;
     }
-    const parentName = element.attributes.get("parent");
+    // The parent attribute is inherited like the others: FloatingChatFrameTemplate names UIParent,
+    // OptionsFrameTemplate GlueParent, and frames made from them have that parent (their OnLoad reads
+    // its level: FCFClickAnywhereButton_OnLoad sets the parent's level − 1, which the client refuses
+    // below 0, Wow.exe 0x49e9d0). The element's own attribute, else the last template's.
+    const parentName = element.attributes.get("parent")
+      ?? this.#inheritance(element.attributes.get("inherits"), file, element, new Set(), true).findLast((source) => source.element.attributes.has("parent"))?.element.attributes.get("parent");
     let actualParent = parent;
     if (parentName) {
       const named = this.#lookup(this.#name(parentName, parent) ?? parentName);

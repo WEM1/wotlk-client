@@ -28,7 +28,7 @@ import type { SpellRecord } from "../gateway/SpellRecords.ts";
 import type { ItemRecord } from "../gateway/ItemRecords.ts";
 import type { WorldClient } from "../world/WorldClient.ts";
 import { TYPE_ID, type WorldObject } from "../world/WorldState.ts";
-import { reaction, selectionColor } from "../world/Units.ts";
+import { isBossCreature, reaction, selectionColor } from "../world/Units.ts";
 import { TabTargeting, UNIT_FLAGS_NEVER_ATTACKABLE } from "../world/TabTarget.ts";
 import { unitLabels } from "../world3d/UnitNames.ts";
 import { AddOns, type AddOnEntry } from "../world/AddOns.ts";
@@ -502,7 +502,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
           guid: object.guid, name: facts.unit.name ?? "", level: facts.unit.level, health, maxHealth: object.fields.get(UNIT_FIELDS.UNIT_FIELD_MAXHEALTH) ?? 0,
           reaction: reactionToMe, isPlayer: facts.player, cooperates: facts.player && reactionToMe >= 5,
           attackable: reactionToMe <= 4 && !(facts.player && reactionToMe === 4), creatureType: facts.creature?.type ?? 0,
-          dead: health === 0, rank: facts.creature?.rank ?? 0, screen: onScreen ? at : undefined,
+          dead: health === 0, boss: isBossCreature(facts.creature), screen: onScreen ? at : undefined,
           cast: (() => {
             const channel = client.casting.channelOf(object.guid);
             const cast = channel ?? client.casting.castOf(object.guid);

@@ -24,6 +24,20 @@ import { TYPE_ID, type UnitState, type WorldObject } from "./WorldState.ts";
 
 export interface CreatureInfo { name: string; title: string; typeFlags: number; type: number; family: number; rank: number }
 
+/**
+ * A boss to the client (Wow.exe 0x715d70: the creature record's type flags & 4,
+ * CREATURE_TYPE_FLAG_BOSS_MOB): "??" for its level, BOSS in the tooltip, the skull on its plate.
+ * Not the rank: rank 3 ("worldboss") alone shows none of these.
+ */
+export function isBossCreature(creature: { typeFlags: number } | undefined): boolean {
+  return ((creature?.typeFlags ?? 0) & 0x4) !== 0;
+}
+
+/** The rank the client reads (0x718a00): the creature record's, but 0 for a pet (UNIT_FIELD_PETNUMBER set) or without a record. */
+export function unitRank(creature: { rank: number } | undefined, petNumber: number): number {
+  return creature && petNumber === 0 ? creature.rank : 0;
+}
+
 export class CreatureNames {
   readonly #session: SessionPort;
   readonly #names = new Map<number, CreatureInfo | "pending">();

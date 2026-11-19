@@ -7,9 +7,10 @@
 // takes one of the client's TOOLTIP_UNIT_LEVEL* strings: the class slot is CORPSE for the dead, the
 // creature type for hostile and neutral creatures, race and class for players (TOOLTIP_UNIT_LEVEL_
 // RACE_CLASS*, which the client has for exactly this; the reference joins them into the class slot);
-// the type slot is PLAYER for players, ELITE for ranks 1 and 2, BOSS for rank 3. Not measured in the
-// native client yet: the faction rule (shown when the faction has a reputation entry) and the
-// players' faction line (FACTION_ALLIANCE / FACTION_HORDE).
+// the type slot (Wow.exe 0x621932) is PLAYER for players, else BOSS for a boss (type flag 4,
+// 0x715d70), else the rank's entry in 0xad2e6c: ELITE for ranks 1 and 2, none for 0, 3 and 4.
+// Not measured in the native client yet: the faction rule (shown when the faction has a reputation
+// entry) and the players' faction line (FACTION_ALLIANCE / FACTION_HORDE).
 // Not built yet: guild names, the civilian and leader lines, looters, threat.
 
 import type { TooltipLine } from "../ui/tooltipMethods.ts";
@@ -34,8 +35,10 @@ export interface UnitTooltipFacts {
   creatureType?: string | undefined;
   /** Towards the player: 1–2 hostile, 4 neutral, 5+ friendly. */
   reaction: number | undefined;
-  /** The creature's rank: 0 normal, 1 elite, 2 rare elite, 3 boss, 4 rare. */
+  /** The creature's rank as the client reads it (Units.unitRank): 0 normal, 1 elite, 2 rare elite, 3 world boss, 4 rare. */
   rank: number;
+  /** A boss (Units.isBossCreature). */
+  boss: boolean;
   faction?: string | undefined;
   pvp: boolean;
   /** The global string of the skinning line (UNIT_SKINNABLE_LEATHER & co.), for a skinnable corpse. */
@@ -48,11 +51,13 @@ export function formatString(format: string, ...args: string[]): string {
   return format.replace(/%(?:(\d)\$)?s/g, (_whole, position: string | undefined) => args[position ? Number(position) - 1 : next++] ?? "");
 }
 
-/** The level text "??" rule (benilla-wotlk `level_reads_unknown`): bosses, and hostile units 10 or more levels above the player. */
-export function levelUnknown(facts: { player: boolean; rank: number; reaction: number | undefined; level: number }, playerLevel: number): boolean {
-  if (facts.player) return false;
-  if (facts.rank === 3) return true;
-  return facts.reaction !== undefined && facts.reaction <= 2 && facts.level >= playerLevel + 10;
+/**
+ * The level "??" (UnitLevel −1, Wow.exe 0x60f9e0; the tooltip's 0x621741): a hostile unit (reaction
+ * 1–2) 10 or more levels above the player, a boss (type flag 4, players never), or no level.
+ */
+export function levelUnknown(facts: { boss: boolean; reaction: number | undefined; level: number }, playerLevel: number): boolean {
+  if (facts.reaction !== undefined && facts.reaction <= 2 && facts.level >= playerLevel + 10) return true;
+  return facts.boss;
 }
 
 export function unitTooltipLines(facts: UnitTooltipFacts, text: (name: string) => string | undefined): TooltipLine[] {
@@ -62,7 +67,7 @@ export function unitTooltipLines(facts: UnitTooltipFacts, text: (name: string) =
   if (facts.subtitle) lines.push({ left: facts.subtitle, color: WHITE });
 
   const level = facts.levelUnknown ? "??" : String(facts.level);
-  const type = facts.player ? text("PLAYER") : facts.rank === 1 || facts.rank === 2 ? text("ELITE") : facts.rank === 3 ? text("BOSS") : undefined;
+  const type = facts.player ? text("PLAYER") : facts.boss ? text("BOSS") : facts.rank === 1 || facts.rank === 2 ? text("ELITE") : undefined;
   let levelLine: string | undefined;
   if (facts.dead || !facts.player) {
     const reaction = facts.reaction;

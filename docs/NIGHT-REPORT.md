@@ -86,6 +86,36 @@ The owner saw creatures sink into the ground and did not see combat working.
     With the camera turned away (character unchanged) it picks nothing; with the camera back, the
     thug again. Tests: tests/tab-target.test.ts.
   - **Not done:** a vehicle as the mover, party and raid modes (no group yet).
+- **Audit against Wow.exe** of the engine values built so far (Ghidra decompilation plus capstone):
+  - **Confirmed as built:**
+    - Threat: the colour table 0xad2d70, the status + 1, the 1/1.1 and 1/1.3 scaling (0x7374c0).
+    - Nameplates: 41 yards, 3D (0x72b331), creature types 8 and 12, the model check.
+    - The swing refusal: 0x6d5ef4, the 4 s repeat. The error table's key column starts at
+      0xac8af0, so 0xe7 is ERR_BADATTACKPOS and 0xe6 ERR_BADATTACKFACING.
+    - The animation's sheath reconcile (0x738180).
+    - UPDATE_MOUSEOVER_UNIT (0x142): fired only for a new unit, never on leaving (0x51f790).
+    - The name height in the world: 0.2 yd, 0.375 × height above 4 yd (0x7e5640, 0x7e5420).
+    - Frame Raise (0x4951a0); frames start at level 0, strata 3 (0x4922f0); SetParent gives
+      exactly parent level + 1 (0x4911b0); GetPlayerFacing (0x60a490).
+  - **Fixed:**
+    - "Boss" is the creature's type flag 4 (0x715d70), not rank 3. It decides the tooltip's BOSS,
+      the level "??" / UnitLevel −1 and the plate skull. The rank reads 0 for pets (0x718a00);
+      UnitClassification answers "normal" without a unit and "trivial" for rank 5 (0x60d970). A
+      hostile player 10 levels up also reads "??".
+    - The player's attack draws the weapon at once: CMSG_SET_SHEATHED right after
+      CMSG_ATTACKSWING (0x6e2610), also from ranged; before, it waited for SMSG_ATTACKSTART.
+    - Creatures keep the server's height also while falling (MOVEMENTFLAG_FALLING, 0x6eaba0).
+    - SetFrameLevel raises by at most 128 at a time (0x4910a0) and refuses a negative level with
+      the client's error (0x49e9d0). That exposed a real loader bug: the XML `parent` attribute was
+      not inherited from templates, so ChatFrame1 (FloatingChatFrameTemplate → UIParent) and the
+      options frames (OptionsFrameTemplate → GlueParent) had no parent at all. Fixed in UiLoader.
+    - GetPlayerFacing answers 0 without a player.
+  - **Open:** whether names over heads keep a minimum size on the screen (the 3D text in
+    0x482110), the hover height, the sky bands, the water colour, the portrait light and the
+    doodad visibility (all stand-ins, marked in their files).
+  - **Checked live:** no Lua errors in GlueXML or FrameXML; ChatFrame1 under UIParent; the attack
+    packets CMSG_ATTACKSWING, CMSG_SET_SHEATHED, then SMSG_ATTACKSTART; UnitClassification; the
+    text check. 175 of 177 tests pass, 2 skipped.
 - **Keys still without their engine function:** TargetLastTarget, AssistUnit, FocusUnit,
   InteractUnit, FollowUnit, the camera views (SetView, NextView, …), TakeScreenshot.
 - **Your Edge tab:** it had been open across several gateway restarts in the night ("Failed to

@@ -409,7 +409,16 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     return none;
   });
   def<Frame>("Frame", "GetFrameStrata", (self, vm) => { vm.pushString(self.strata); return 1; });
-  def<Frame>("Frame", "SetFrameLevel", (self, vm) => { runtime.setFrameLevel(self, vm.argNumber(2)); return none; });
+  // SetFrameLevel(level) (Wow.exe 0x49e9d0): the level truncated; a negative one is an error.
+  def<Frame>("Frame", "SetFrameLevel", (self, vm) => {
+    const name = self.name ?? "<unnamed>";
+    const value = vm.toNumber(2);
+    if (value === undefined) return vm.raise(`Usage: ${name}:SetFrameLevel(level)`);
+    const level = Math.trunc(value);
+    if (level < 0) return vm.raise(`${name}:SetFrameLevel(): Passed negative frame level: ${level}`);
+    runtime.setFrameLevel(self, level);
+    return none;
+  });
   def<Frame>("Frame", "GetFrameLevel", (self, vm) => { vm.pushNumber(self.level); return 1; });
   def<Frame>("Frame", "SetID", (self, vm) => { self.id = vm.argNumber(2); return none; });
   def<Frame>("Frame", "GetID", (self, vm) => { vm.pushNumber(self.id); return 1; });

@@ -33,23 +33,29 @@ function setup(sheath = 1) {
   return { melee, receive, events, sent, payloads, errors };
 }
 
-test("an auto attacking unit holds its weapons drawn; the player tells the server", () => {
+test("an auto attacking unit holds its weapons drawn; the player's attack draws at once", () => {
   const { melee, receive, sent, payloads } = setup(0);
   receive(OPCODES.SMSG_ATTACKSTART, new PacketWriter().u64(MOB).u64(ME));
   assert.equal(melee.engaged(MOB), true);
   assert.equal(melee.engaged(ME), false);
+  // 0x6e2610: CMSG_ATTACKSWING, then the sheath to 1 (CMSG_SET_SHEATHED), before the server answers.
+  melee.attack(MOB);
+  assert.deepEqual(sent, [OPCODES.CMSG_ATTACKSWING, OPCODES.CMSG_SET_SHEATHED]);
+  assert.deepEqual([...payloads[1]!], [1, 0, 0, 0], "sheath state 1, melee drawn");
   receive(OPCODES.SMSG_ATTACKSTART, new PacketWriter().u64(ME).u64(MOB));
   assert.equal(melee.engaged(ME), true);
-  assert.deepEqual(sent, [OPCODES.CMSG_SET_SHEATHED]);
-  assert.deepEqual([...payloads[0]!], [1, 0, 0, 0], "sheath state 1, melee drawn");
+  assert.equal(sent.length, 2, "nothing more on the server's answer");
   receive(OPCODES.SMSG_ATTACKSTOP, new PacketWriter().packedGuid(MOB).packedGuid(ME).u32(0));
   assert.equal(melee.engaged(MOB), false);
   melee.forget(ME);
   assert.equal(melee.engaged(ME), false);
-  // Already drawn: nothing to tell.
+  // Already drawn: nothing to tell; from ranged (2) it draws the melee weapon.
   const drawn = setup(1);
-  drawn.receive(OPCODES.SMSG_ATTACKSTART, new PacketWriter().u64(ME).u64(MOB));
-  assert.deepEqual(drawn.sent, []);
+  drawn.melee.attack(MOB);
+  assert.deepEqual(drawn.sent, [OPCODES.CMSG_ATTACKSWING]);
+  const ranged = setup(2);
+  ranged.melee.attack(MOB);
+  assert.deepEqual(ranged.sent, [OPCODES.CMSG_ATTACKSWING, OPCODES.CMSG_SET_SHEATHED]);
 });
 
 /** SMSG_ATTACKERSTATEUPDATE: a plain hit of `damage` by `attacker` on `victim`. */
@@ -106,7 +112,7 @@ test("a dead or unattackable target ends the attack silently", () => {
 test("the Attack action turns the auto attack on at the target, and off while it runs there", () => {
   const { melee, receive, sent } = setup();
   melee.toggle();
-  assert.deepEqual(sent, [OPCODES.CMSG_ATTACKSWING]);
+  assert.deepEqual(sent, [OPCODES.CMSG_ATTACKSWING], "already drawn (sheath 1 in this setup)");
   receive(OPCODES.SMSG_ATTACKSTART, new PacketWriter().u64(ME).u64(MOB));
   melee.toggle();
   assert.deepEqual(sent, [OPCODES.CMSG_ATTACKSWING, OPCODES.CMSG_ATTACKSTOP]);

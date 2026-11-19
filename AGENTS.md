@@ -61,10 +61,14 @@ In the page's console the same is `wotlk.agent.run("lua", { code: "…" })`. Dev
 
 What the client's XML/Lua does not define (sizes, constants, call semantics) is the engine's. The
 owner prefers reading it from the binary over measuring in the native client:
-`python -I tools/re/dis.py 524fc0` disassembles a function of `F:\Wow\wow_second\Wow.exe` (with the
-float constants it reads), `python -I tools/re/xref.py calls 77f0b0` lists its callers (capstone and
-pefile from pip; Ghidra 11.0.1 is unpacked under `C:\Users\Robin\tools`). Cite the addresses in the
-comment. These sources often name the function or the value first:
+- `tools/re/decompile.sh 524fc0 callers:77f0b0` prints Ghidra's decompiled C (about 20 s a call;
+  the analysed project is `C:\Users\Robin\tools\ghidra-projects\wow335`, Ghidra 11.0.1 beside it).
+- `python -I tools/re/luafn.py UnitLevel` finds the C function behind a Lua global or method;
+  `strref.py ELITE` the code using a string; `strings.py 5978e0` the strings a function uses.
+- `python -I tools/re/dis.py 524fc0 [--all]` disassembles (with the float constants it reads),
+  `xref.py calls 77f0b0` lists callers (capstone and pefile from pip).
+
+Cite the addresses in the comment. These sources often name the function or the value first:
 
 - [samwhosung/benilla](https://github.com/samwhosung/benilla) (Rust, 1.12.1): values traced from the
   1.12 `WoW.exe`, with addresses and float bits in the comments. Its tooltip constants (wrap 230.4,
