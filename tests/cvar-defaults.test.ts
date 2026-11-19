@@ -28,7 +28,7 @@ test("defaults pushed from a register: loaded from a global, and chosen by local
   assert.equal(cvars.get("camerasmoothstyle")?.defaultValue, "4");
   assert.equal(cvars.get("camerasmoothtrackingstyle")?.defaultValue, "4");
   assert.equal(cvars.get("cameraview")?.defaultValue, "2");
-  // The clock: 12-hour for enUS, koKR and esMX (the client's locale table at 0x00AD3028), 24-hour otherwise.
+  // The clock: 12-hour for the US, Korean and Latin American locales (the client's locale table at 0x00AD3028), 24-hour otherwise.
   const clock = cvars.get("timemgrusemilitarytime");
   assert.equal(clock?.localeDefaults?.["enUS"], "0");
   assert.equal(clock?.localeDefaults?.["koKR"], "0");

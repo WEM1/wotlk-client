@@ -9,6 +9,7 @@
 //   GET /v1/<locale>/items?ids=…      → those items' class, inventory type and icon (ItemRecords.ts)
 //   GET /v1/dev/test-login            → the test account from .env, only when the gateway runs with
 //                                       --test-login on a loopback address (the page's ?autologin)
+//   /v1/dev/agent/…                   → automation commands for the page, only with --agent (AgentBridge.ts)
 // The session proxy (WebSocket ↔ authserver/worldserver) is attached next to this (SessionProxy.ts).
 
 import { createHash } from "node:crypto";
@@ -21,6 +22,7 @@ import { readEngineTables, type EngineTables } from "./EngineTables.ts";
 import { SpellRecords } from "./SpellRecords.ts";
 import { ItemRecords } from "./ItemRecords.ts";
 import { isClientLocale } from "../locale/ClientLocale.ts";
+import type { AgentBridge } from "./AgentBridge.ts";
 
 export interface GatewayServerOptions {
   readonly files: ClientFiles;
@@ -29,6 +31,8 @@ export interface GatewayServerOptions {
   readonly clientDirectory?: string | undefined;
   /** The local test account, for development only (main.ts --test-login); absent: the route answers 404. */
   readonly testLogin?: { readonly account: string; readonly password: string } | undefined;
+  /** Automation commands for the page, for development only (main.ts --agent); absent: 404. */
+  readonly agent?: AgentBridge | undefined;
 }
 
 const FILE_ROUTE = /^\/v1\/([^/]+)\/file$/;
@@ -100,6 +104,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
     response.writeHead(200, { "content-type": "application/json" }).end('{"status":"ok"}');
     return;
   }
+  if (options.agent?.handle(request, response, url, options.allowedOrigins)) return;
   const route = FILE_ROUTE.exec(url.pathname);
   const addons = ADDONS_ROUTE.exec(url.pathname);
   const spells = SPELLS_ROUTE.exec(url.pathname);

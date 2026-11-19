@@ -22,7 +22,27 @@ export function keyName(event: KeyboardEvent): string {
   return event.key.length === 1 ? event.key.toUpperCase() : event.key.toUpperCase();
 }
 
+/**
+ * The 3D world under the interface: what a press, drag or wheel on no frame does (the engine's, not
+ * a binding): left drag turns the camera, right drag turns the camera and the character, the wheel
+ * zooms (Onixaz/benilla-wotlk `player/camera.rs`, `camera_zoom.rs`: one yard per notch).
+ */
+export interface WorldPointer {
+  look(dx: number, dy: number, buttons: ReadonlySet<string>): void;
+  /** A press and release without dragging, at a point in interface units (the screen's width given). */
+  click(button: string, x: number, y: number, screenWidth: number): void;
+  press(button: string, down: boolean, buttons: ReadonlySet<string>): void;
+  wheel(notches: number): void;
+  /** The pointer rests on the world (no frame) at a point in interface units, or left it (undefined). */
+  hover?(at: { x: number; y: number; screenWidth: number } | undefined): void;
+}
+
 export class Input implements InteractionState {
+  /** Set while the 3D world runs. */
+  world: WorldPointer | undefined;
+  readonly #looking = new Set<string>();
+  /** How far the pointer moved since a world press, in pixels: a click below 4. */
+  #lookTravel = 0;
   hover: Frame | undefined;
   pressed: Frame | undefined;
   now = 0;
@@ -52,6 +72,7 @@ export class Input implements InteractionState {
     canvas.addEventListener("pointerdown", (event) => this.#down(event), options);
     window.addEventListener("pointerup", (event) => this.#up(event), options);
     canvas.addEventListener("contextmenu", (event) => event.preventDefault(), options);
+    canvas.addEventListener("wheel", (event) => this.#wheel(event), { ...options, passive: false });
     window.addEventListener("keydown", (event) => this.#keyDown(event), options);
     window.addEventListener("keyup", (event) => this.#keyUp(event), options);
     field.addEventListener("input", () => this.#typed(), options);
@@ -64,7 +85,7 @@ export class Input implements InteractionState {
   }
 
   /** Screen units of a pointer event (origin bottom left). */
-  #point(event: PointerEvent): { x: number; y: number } {
+  #point(event: MouseEvent): { x: number; y: number } {
     const box = this.#canvas.getBoundingClientRect();
     const height = 768;
     const width = height * box.width / box.height;
@@ -80,9 +101,20 @@ export class Input implements InteractionState {
   #move(event: PointerEvent): void {
     this.#modifiers(event);
     const { x, y } = this.#point(event);
+    if (this.#looking.size > 0) {
+      // Dragging on the world: the pointer turns the camera and keeps no hover.
+      this.#lookTravel += Math.abs(event.movementX) + Math.abs(event.movementY);
+      this.world?.look(event.movementX, event.movementY, this.#looking);
+      return;
+    }
     this.#state.cursorX = x;
     this.#state.cursorY = y;
     const target = this.#renderer.hitTest(x, y);
+    // On the world (no frame, or the WorldFrame) the unit under the pointer is the mouseover.
+    if (!target || target.name === "WorldFrame") {
+      const box = this.#canvas.getBoundingClientRect();
+      this.world?.hover?.({ x, y, screenWidth: 768 * box.width / box.height });
+    } else this.world?.hover?.(undefined);
     if (target === this.hover) return;
     const previous = this.hover;
     this.hover = target;
@@ -95,7 +127,16 @@ export class Input implements InteractionState {
     this.#move(event);
     const target = this.hover;
     const button = MOUSE_BUTTONS[event.button] ?? "LeftButton";
-    if (!target) return;
+    if (!target || target.name === "WorldFrame") {
+      if (!this.world) return;
+      if (this.#looking.size === 0) this.#lookTravel = 0;
+      this.#looking.add(button);
+      // Keeps the drag when the pointer leaves the canvas (a synthetic event has no pointer to capture).
+      try { this.#canvas.setPointerCapture?.(event.pointerId); } catch { /* no active pointer */ }
+      this.world.press(button, true, this.#looking);
+      event.preventDefault();
+      return;
+    }
     this.pressed = target;
     this.#runtime.callScript(target, "OnMouseDown", button);
     if (target.type === "EditBox") this.#runtime.focus(target);
@@ -105,6 +146,15 @@ export class Input implements InteractionState {
   }
 
   #up(event: PointerEvent): void {
+    const released = MOUSE_BUTTONS[event.button] ?? "LeftButton";
+    if (this.#looking.delete(released)) {
+      this.world?.press(released, false, this.#looking);
+      if (this.#lookTravel < 4 && this.#looking.size === 0) {
+        const box = this.#canvas.getBoundingClientRect();
+        this.world?.click(released, this.#state.cursorX, this.#state.cursorY, 768 * box.width / box.height);
+      }
+      return;
+    }
     const pressed = this.pressed;
     this.pressed = undefined;
     if (!pressed) return;
@@ -116,6 +166,21 @@ export class Input implements InteractionState {
       if (pressed.type === "CheckButton") pressed.state.set("checked", !pressed.state.get("checked"));
       this.#runtime.callScript(pressed, "OnClick", button, false);
     }
+  }
+
+  #wheel(event: WheelEvent): void {
+    event.preventDefault();
+    const notches = event.deltaY < 0 ? 1 : event.deltaY > 0 ? -1 : 0;
+    if (notches === 0) return;
+    const { x, y } = this.#point(event);
+    // A frame that takes the wheel (chat, scroll frames) gets it; on the world it zooms the camera.
+    for (let frame = this.#renderer.hitTest(x, y); frame; frame = frame.parent) {
+      if (frame.mouseWheelEnabled && frame.isVisible()) {
+        if (frame.scripts.has("OnMouseWheel")) this.#runtime.callScript(frame, "OnMouseWheel", notches);
+        return;
+      }
+    }
+    this.world?.wheel(notches);
   }
 
   #keyDown(event: KeyboardEvent): void {
@@ -188,6 +253,18 @@ export class Input implements InteractionState {
       for (const char of [...value.slice(before.length)]) this.#runtime.callScript(owner, "OnChar", char);
     }
     this.#runtime.callScript(owner, "OnTextChanged", true);
+  }
+
+  /**
+   * Types text into the focused edit box as the browser would (automation): the hidden input gets
+   * it and the box follows, with OnChar and OnTextChanged. Answers false when no box has the focus.
+   */
+  type(text: string): boolean {
+    this.sync();
+    if (!this.#fieldOwner) return false;
+    this.#field.value += text;
+    this.#typed();
+    return true;
   }
 
   /** Once per frame: keep the hidden input on the edit box Lua focused (SetFocus, ClearFocus). */

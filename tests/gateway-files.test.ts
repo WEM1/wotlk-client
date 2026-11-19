@@ -10,12 +10,16 @@ const CLIENT_DIR = process.env["CLIENT_DIR"] ?? "F:/Wow/wow_second";
 const withClient = { skip: existsSync(`${CLIENT_DIR}/Data`) ? false : `no client at ${CLIENT_DIR}` };
 const ORIGIN = "http://127.0.0.1:5174";
 
-test("only interface files, fonts and DBCs pass the path check", () => {
+test("only interface files, fonts, DBCs and the 3D world's files pass the path check", () => {
+  assert.equal(validClientFilePath("World/Maps/Azeroth/Azeroth_32_48.adt"), "World\\Maps\\Azeroth\\Azeroth_32_48.adt");
+  assert.equal(validClientFilePath("Creature/Wolf/Wolf.m2"), "Creature\\Wolf\\Wolf.m2");
+  assert.equal(validClientFilePath("World/Generic/Human/Passive Doodads/Weapons&Armor/WallShield03.m2"),
+    "World\\Generic\\Human\\Passive Doodads\\Weapons&Armor\\WallShield03.m2");
   assert.equal(validClientFilePath("Interface/FrameXML/GlobalStrings.lua"), "Interface\\FrameXML\\GlobalStrings.lua");
   assert.equal(validClientFilePath("Fonts\\FRIZQT__.TTF"), "Fonts\\FRIZQT__.TTF");
   assert.equal(validClientFilePath("DBFilesClient/ChrRaces.dbc"), "DBFilesClient\\ChrRaces.dbc");
   for (const bad of [null, "", "DBFilesClient\\x.lua", "Fonts\\x.blp", "Interface\\x.dbc", "Interface\\..\\WTF\\Config.wtf", "C:\\x.lua",
-    "\\Interface\\x.lua", "Interface\\\\x.lua", "Interface/x.exe", "World\\Maps\\x.adt", "Interface\\a<b.lua"]) {
+    "\\Interface\\x.lua", "Interface\\\\x.lua", "Interface/x.exe", "World\\Maps\\x.lua", "Sound\\x.wav", "Interface\\a<b.lua"]) {
     assert.equal(validClientFilePath(bad), undefined, String(bad));
   }
 });

@@ -36,8 +36,8 @@ function fakeSession() {
 }
 
 const record = (id: number, name: string, lines: { id: number; category: number; name: string }[], attributes = 0, rank = "", attributesEx4 = 0): SpellRecord => ({
-  id, name, rank, icon: `Interface\\Icons\\${name}`, attributes, attributesEx4, powerType: 1, manaCost: 0, castTime: 0,
-  minRange: 0, maxRange: 5, shapeshiftForm: 0, skillLines: lines,
+  id, name, rank, icon: `Interface\\Icons\\${name}`, attributes, attributesEx4, school: 1, powerType: 1, manaCost: 0, castTime: 0,
+  minRange: 0, maxRange: 5, shapeshiftForm: 0, visual: 0, speed: 0, auraVision: 0, skillLines: lines,
   text: { description: "", duration: 0, durationPerLevel: 0, maxDuration: 0, procChance: 0, procCharges: 0, stackAmount: 0, recoveryTime: 0, categoryRecoveryTime: 0, category: 0, startRecoveryCategory: 0, startRecoveryTime: 0, maxTargets: 0, effects: [] },
 });
 const tick = () => new Promise((done) => setImmediate(done));
@@ -168,7 +168,7 @@ test("the client's tables: spell records, chat channels and emotes (enGB, deDE)"
   assert.equal(spell?.attributesEx4, 0);
   // Item.dbc: the Worn Shortsword (25) is a one-handed sword with its inventory icon.
   const [sword] = await new ItemRecords(new ClientFiles(CLIENT_DIR)).records("enGB", [25]);
-  assert.deepEqual(sword, { id: 25, itemClass: 2, subclass: 7, inventoryType: 21, icon: "Interface\\Icons\\INV_Sword_04" });
+  assert.deepEqual(sword, { id: 25, itemClass: 2, subclass: 7, inventoryType: 21, icon: "Interface\\Icons\\INV_Sword_04", display: 1542, sheath: 3 });
 
   const chain = await ClientArchives.open(CLIENT_DIR, "deDE");
   try {

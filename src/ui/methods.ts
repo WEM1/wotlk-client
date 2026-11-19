@@ -71,6 +71,7 @@ function luaFormat(vm: Lua, from: number): string {
 }
 
 function setTextureFromArgs(runtime: UiRuntime, texture: Texture, vm: Lua, from: number): void {
+  texture.portrait = undefined;
   if (vm.type(from) === LuaType.Number) {
     texture.solid = readColor(vm, from);
     texture.file = undefined;
@@ -339,6 +340,16 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
 
   // ---------------------------------------------------------------- FontString
   def<FontString>("FontString", "SetText", (self, vm) => { self.text = vm.toString(2) ?? ""; return none; });
+  // SetAlphaGradient(start, length): the quest text's fade-in, character by character (QuestInfo.lua
+  // grows `start` each frame). Answers true while characters are still hidden; a length of 0 shows all.
+  def<FontString>("FontString", "SetAlphaGradient", (self, vm) => {
+    const start = Math.max(0, vm.toNumber(2) ?? 0);
+    const length = Math.max(0, vm.toNumber(3) ?? 0);
+    self.alphaGradient = length > 0 ? { start, length } : undefined;
+    const characters = [...self.text.replace(/\|c[0-9a-fA-F]{8}|\|r/g, "")].length;
+    vm.push(length > 0 && start < characters ? 1 : undefined);
+    return 1;
+  });
   def<FontString>("FontString", "GetText", (self, vm) => { vm.pushString(self.text); return 1; });
   def<FontString>("FontString", "SetFormattedText", (self, vm) => { self.text = luaFormat(vm, 2); return none; });
   def<FontString>("FontString", "GetStringWidth", (self, vm) => { vm.pushNumber(layout()?.stringWidth(self) ?? 0); return 1; });

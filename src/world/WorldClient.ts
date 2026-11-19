@@ -5,12 +5,28 @@
 // server's time sync (which the client must answer) and the player's own fields from the update
 // objects (health, power, level, experience, money).
 
+import { combatText } from "./CombatText.ts";
+import { Death } from "./Death.ts";
+import { Trainer } from "./Trainer.ts";
+import { Merchant } from "./Merchant.ts";
+import { Quests } from "./Quests.ts";
+import { Loot } from "./Loot.ts";
+import { itemQualityColor } from "../data/WorldTables.ts";
 import { OPCODES, UNIT_FIELDS as F } from "../generated/protocol.ts";
 import { inflateUpdateObject, parseUpdateObject, readPackedGuid, UPDATE_TYPE, type UpdateBlock } from "../net/UpdateObject.ts";
+import { opcodeName } from "../net/OpcodeNames.ts";
+import { currentPosition, MOVEMENT_RELAYS, readMonsterMove } from "./ObjectMovement.ts";
+import { Logout } from "./Logout.ts";
+import { CreatureNames, unitView } from "./Units.ts";
+import { Melee, type CombatParticipant } from "./Melee.ts";
+import { CombatLog } from "./CombatLog.ts";
+import { AURA_FLAG, Auras } from "./Auras.ts";
+import { Threat } from "./Threat.ts";
+import { SpellLog } from "./SpellLog.ts";
 import { PacketReader } from "../net/PacketReader.ts";
 import { PacketWriter } from "../net/PacketWriter.ts";
 import type { CharacterSummary, WorldSession } from "../net/WorldSession.ts";
-import { WorldState, playerFromCharacter } from "./WorldState.ts";
+import { WorldState, playerFromCharacter, TYPE_ID, type UnitState, type WorldObject } from "./WorldState.ts";
 import { Chat } from "./Chat.ts";
 import { Spells } from "./Spells.ts";
 import { Items, isVisibleItemEntry } from "./Items.ts";
@@ -51,6 +67,7 @@ const STAT_EVENTS: readonly [number, number, string][] = [
   [F.UNIT_FIELD_MINRANGEDDAMAGE, F.UNIT_FIELD_MAXRANGEDDAMAGE + 1, "UNIT_RANGEDDAMAGE"],
   [F.PLAYER_FIELD_COMBAT_RATING_1, F.PLAYER_FIELD_COMBAT_RATING_1 + 25, "COMBAT_RATING_UPDATE"],
   [F.PLAYER_FIELD_MOD_DAMAGE_DONE_POS, F.PLAYER_FIELD_MOD_HEALING_DONE_POS + 1, "PLAYER_DAMAGE_DONE_MODS"],
+  [F.PLAYER_QUEST_LOG_1_1, F.PLAYER_QUEST_LOG_1_1 + 25 * 5, "QUEST_LOG_UPDATE"],
 ];
 
 /** The client's power type tokens by index (FrameXML's UNIT_MANA & co. events name them). */
@@ -70,11 +87,18 @@ export function unpackTime(packed: number): { minute: number; hour: number; week
 
 export interface WorldPosition { map: number; x: number; y: number; z: number; facing: number }
 
+/** A GUID as the combat log and UnitGUID write it: 0x and sixteen upper-case hex digits. */
+function combatGuid(guid: bigint): string {
+  return `0x${guid.toString(16).toUpperCase().padStart(16, "0")}`;
+}
+
 export class WorldClient {
   readonly session: WorldSession;
   readonly world: WorldState;
   /** Where the server put the character (SMSG_LOGIN_VERIFY_WORLD). */
   position: WorldPosition | undefined;
+  /** Counts the server's placements (login, teleports, a new map): local movement starts again from each. */
+  placements = 0;
   /** The server's calendar date at login (SMSG_LOGIN_SETTIMESPEED). */
   date: { weekday: number; day: number; month: number; year: number } | undefined;
   /** The world interface's event function, once it runs (attach). */
@@ -89,6 +113,35 @@ export class WorldClient {
   readonly inventory: Inventory;
   readonly cursor: ItemCursor;
   readonly casting: Casting;
+  readonly logout: Logout;
+  readonly creatures: CreatureNames;
+  readonly combatLog = new CombatLog();
+  readonly melee: Melee;
+  readonly loot: Loot;
+  readonly quests: Quests;
+  readonly merchant: Merchant;
+  readonly trainer: Trainer;
+  readonly death: Death;
+  readonly auras: Auras;
+  /** Each unit's threat list (the threat functions and events). */
+  readonly threat: Threat;
+  readonly spellLog: SpellLog;
+  /** How unit a stands to unit b by their faction templates (2 hostile, 4 neutral, 5 friendly); set once the tables are there. */
+  reaction: ((ours: number, theirs: number) => number | undefined) | undefined;
+  /** A map change began (SMSG_TRANSFER_PENDING), and the character arrived (or it was called off). */
+  transferring: ((map: number) => void) | undefined;
+  arrived: (() => void) | undefined;
+  /** A unit swung in melee (the 3D world plays its attack). */
+  swung: ((attacker: bigint) => void) | undefined;
+  /** A unit, player or object left the client's view (the mouseover lets go of it). */
+  forgotten: ((guid: bigint) => void) | undefined;
+  /** The mouseover unit's name (and creature data) arrived: its tooltip is built again. */
+  mouseoverNamed: (() => void) | undefined;
+  readonly #unitViews = new WeakMap<WorldObject, UnitState>();
+  /** The character's session ended (SMSG_LOGOUT_COMPLETE, ForceQuit): `quit` leaves the game. */
+  onEnded: ((quit: boolean) => void) | undefined;
+  /** A pending logout or quit was called off. */
+  onLogoutCancelled: (() => void) | undefined;
   /** Each bag's contents at the last BAG_UPDATE (Inventory.signatures). */
   #bagSignatures: string[] = [];
   /** Client strings by name, once the world interface runs. */
@@ -96,13 +149,18 @@ export class WorldClient {
   /** Language names for chat (Languages.dbc), set once the world tables are loaded. */
   languageName: ((id: number) => string | undefined) | undefined;
   readonly #stop: (() => void)[] = [];
+  #closed = false;
   /** Update objects are applied in arrival order, though compressed ones inflate asynchronously. */
   #updates: Promise<void> = Promise.resolve();
   /** Problems with a packet: logged, and the session goes on. */
   log: (message: string, error?: unknown) => void = () => {};
 
-  constructor(session: WorldSession, character: CharacterSummary) {
-    this.session = session;
+  constructor(connection: WorldSession, character: CharacterSummary) {
+    this.session = connection;
+    // Every part subscribes through this view: close() ends all of their subscriptions.
+    const session = connection.scope(this.#stop);
+    // A handler that throws loses the rest of its packet; say so instead of failing silently.
+    connection.onHandlerError = (opcode, error) => this.log(`handling ${opcodeName(opcode)}`, error);
     this.world = new WorldState(playerFromCharacter(character));
     this.chat = new Chat({
       session, player: { guid: character.guid, name: character.name },
@@ -120,6 +178,7 @@ export class WorldClient {
       emit: (event, ...args) => this.emit(event, ...args),
       text: (name) => this.text?.(name),
       castSent: (id) => this.casting.sent(id),
+      target: () => this.world.target,
     });
     this.casting = new Casting({
       session, player: { guid: character.guid },
@@ -129,6 +188,83 @@ export class WorldClient {
         .then(() => undefined, (error: unknown) => this.log("initial cooldowns", error)),
       emit: (event, ...args) => this.emit(event, ...args),
       now: () => performance.now(),
+      target: () => this.world.target,
+      want: (ids) => this.spells.want(ids),
+      logCast: (event, caster, target, spellId) => this.spellLog.entry(event, caster, target ?? 0n, spellId, (base) => base),
+    });
+    this.logout = new Logout({
+      session, emit: (event, ...args) => this.emit(event, ...args), text: (name) => this.text?.(name),
+      ended: (quit) => this.onEnded?.(quit),
+      cancelled: () => this.onLogoutCancelled?.(),
+    });
+    this.creatures = new CreatureNames(session);
+    this.creatures.onName = (entry) => {
+      const target = this.world.target === undefined ? undefined : this.world.objects.get(this.world.target);
+      if (target?.fields.get(3) === entry) this.emit("UNIT_NAME_UPDATE", "target");
+      this.quests.namesArrived();
+      const mouseover = this.world.mouseover === undefined ? undefined : this.world.objects.get(this.world.mouseover);
+      if (mouseover?.fields.get(3) === entry) {
+        this.emit("UNIT_NAME_UPDATE", "mouseover");
+        this.mouseoverNamed?.();
+      }
+    };
+    this.world.resolveUnit = (guid) => {
+      const object = this.world.objects.get(guid);
+      if (!object || (object.type !== TYPE_ID.unit && object.type !== TYPE_ID.player)) return undefined;
+      const name = object.type === TYPE_ID.player ? this.chat.nameOf(guid) ?? "" : this.creatures.get(object.fields.get(3) ?? 0, guid)?.name ?? "";
+      const view = unitView(object, name, this.#unitViews.get(object));
+      this.#unitViews.set(object, view);
+      return view;
+    };
+    this.melee = new Melee({
+      session, player: character.guid,
+      target: () => this.world.target,
+      participant: (guid) => this.#participant(guid),
+      token: (guid) => (guid === this.world.player.guid ? "player" : guid === this.world.target ? "target" : undefined),
+      emit: (event, ...args) => this.emit(event, ...args.map((arg) => (typeof arg === "boolean" ? (arg ? 1 : undefined) : arg))),
+      log: (event, source, dest, params) => this.combatLog.add({
+        timestamp: Date.now() / 1000, event, params,
+        source: { guid: combatGuid(source.guid), name: source.name, flags: source.flags },
+        dest: { guid: combatGuid(dest.guid), name: dest.name, flags: dest.flags },
+      }),
+    });
+    this.threat = new Threat({
+      session,
+      held: (guid) => guid === this.world.player.guid || this.world.objects.has(guid),
+      // Melee range as the client measures it for the percent to pull (0x4f5f40): max(reach + reach + 4/3, 5).
+      inMelee: (a, b) => {
+        const unit = (guid: bigint) => (guid === this.world.player.guid ? { fields: this.world.player.fields, at: this.position } : (() => { const object = this.world.objects.get(guid); return object && { fields: object.fields, at: object.position }; })());
+        const [x, y] = [unit(a), unit(b)];
+        if (!x?.at || !y?.at) return false;
+        const reach = (fields: Map<number, number>) => new Float32Array(Uint32Array.of(fields.get(F.UNIT_FIELD_COMBATREACH) ?? 0).buffer)[0]!;
+        const range = Math.max(reach(x.fields) + reach(y.fields) + 4 / 3, 5);
+        return (x.at.x - y.at.x) ** 2 + (x.at.y - y.at.y) ** 2 + (x.at.z - y.at.z) ** 2 <= range * range;
+      },
+    });
+    this.auras = new Auras({
+      session, now: () => performance.now(),
+      changed: (guid) => {
+        if (guid === this.world.player.guid) this.emit("UNIT_AURA", "player");
+        if (guid === this.world.target) this.emit("UNIT_AURA", "target");
+      },
+      want: (ids) => { void this.spells.want(ids).catch((error: unknown) => this.log("aura spell records", error)); },
+      logged: (event, aura, unit, stacks) => {
+        const auraType = aura.flags & AURA_FLAG.positive ? "BUFF" : "DEBUFF";
+        this.spellLog.entry(event, aura.caster, unit, aura.spellId, (base) => (stacks === undefined ? [...base, auraType] : [...base, auraType, stacks]));
+      },
+    });
+    this.spellLog = new SpellLog({
+      session, participant: (guid) => this.#participant(guid),
+      spell: (id) => {
+        const record = this.spells.records.get(id);
+        return record && { name: record.name, school: record.school };
+      },
+      want: (ids) => this.spells.want(ids),
+      log: (timestamp, event, source, dest, params) => this.combatLog.add({
+        timestamp, event, params,
+        source: { guid: combatGuid(source.guid), name: source.name, flags: source.flags },
+        dest: { guid: combatGuid(dest.guid), name: dest.name, flags: dest.flags },
+      }),
     });
     this.inventory = new Inventory(this.world);
     this.cursor = new ItemCursor({ session, inventory: this.inventory, emit: (event, ...args) => this.emit(event, ...args) });
@@ -137,8 +273,65 @@ export class WorldClient {
       session, emit: (event, ...args) => this.emit(event, ...args),
       // An item's spells, and the spells their texts refer to, for its tooltip.
       described: (template) => {
+        this.quests.namesArrived();
         void this.spells.want(template.spells.map((spell) => spell.id)).catch((error: unknown) => this.log("item spell records", error));
       },
+    });
+    this.loot = new Loot({
+      session, emit: (event, ...args) => this.emit(event, ...args), text: (name) => this.text?.(name),
+      item: (entry) => {
+        const template = this.itemCache.get(entry);
+        if (!template) return undefined;
+        const icon = this.items.records.get(entry)?.icon ?? "";
+        const link = `${itemQualityColor(template.quality).hex}|Hitem:${entry}:0:0:0:0:0:0:0:${this.world.player.level}|h[${template.name}]|h|r`;
+        return { name: template.name, quality: template.quality, icon, link };
+      },
+      load: async (entries) => {
+        await Promise.all([this.items.want(entries), ...entries.map((entry) => this.itemCache.load(entry))]);
+      },
+      chat: (type, text) => this.chat.local(type, text),
+      player: () => this.world.player.guid,
+      log: (message, error) => this.log(message, error),
+    });
+    this.quests = new Quests({
+      session, emit: (event, ...args) => this.emit(event, ...args), text: (name) => this.text?.(name),
+      playerFields: () => this.world.player.fields,
+      npcGender: (guid) => ((this.world.objects.get(guid)?.fields.get(F.UNIT_FIELD_BYTES_0) ?? 0) >>> 16) & 0xff,
+      setNpc: (guid) => { this.world.npc = guid; if (guid !== undefined) this.world.resolveUnit?.(guid); },
+      creatureName: (entry) => this.creatures.get(entry, 0n)?.name,
+      itemName: (entry) => this.itemCache.get(entry)?.name,
+      itemCount: (entry) => this.inventory.count(entry),
+      log: (message, error) => this.log(message, error),
+    });
+    this.merchant = new Merchant({
+      session, emit: (event, ...args) => this.emit(event, ...args), text: (name) => this.text?.(name),
+      playerFields: () => this.world.player.fields,
+      npcFlags: (guid) => this.world.objects.get(guid)?.fields.get(F.UNIT_NPC_FLAGS) ?? 0,
+      setNpc: (guid) => { this.world.npc = guid; },
+      load: async (items) => {
+        await Promise.all([this.items.want(items), ...items.map((item) => this.itemCache.load(item))]);
+      },
+      log: (message, error) => this.log(message, error),
+    });
+    this.trainer = new Trainer({
+      session, emit: (event, ...args) => this.emit(event, ...args),
+      setNpc: (guid) => { this.world.npc = guid; },
+      load: (spells) => this.spells.want(spells),
+      spell: (id) => this.spells.records.get(id),
+      log: (message, error) => this.log(message, error),
+    });
+    // The floating combat text: what the combat log says happened to the player.
+    this.combatLog.onEntry = (entry) => {
+      const text = combatText(entry, (guid) => guid === combatGuid(this.world.player.guid));
+      if (text) this.emit("COMBAT_TEXT_UPDATE", ...text);
+      if (entry.event === "SWING_DAMAGE" || entry.event === "SWING_MISSED") {
+        try { this.swung?.(BigInt(entry.source.guid)); } catch { /* not a GUID */ }
+      }
+    };
+    this.death = new Death({
+      session, emit: (event, ...args) => this.emit(event, ...args),
+      playerGuid: () => this.world.player.guid, playerFields: () => this.world.player.fields, playerHealth: () => this.world.player.health,
+      objects: () => this.world.objects.values(), position: () => this.position, now: () => performance.now(),
     });
     // Items on the action bars need their icons too (after Spells has read the buttons).
     this.#stop.push(session.on(OPCODES.SMSG_ACTION_BUTTONS, () => {
@@ -189,18 +382,54 @@ export class WorldClient {
       reader.u32(); reader.u16(); reader.u32(); // movement flags, flags2, time
       const [x, y, z, facing] = [reader.f32(), reader.f32(), reader.f32(), reader.f32()];
       if (this.position) this.position = { ...this.position, x, y, z, facing };
+      this.placements++;
       session.send(OPCODES.MSG_MOVE_TELEPORT_ACK, new PacketWriter().packedGuid(guid).u32(counter).u32(Math.floor(performance.now()) >>> 0).toUint8Array());
     });
+    // A map change is announced first (SMSG_TRANSFER_PENDING: the map u32, then a transport's entry
+    // and map when on one): the loading screen rises; SMSG_TRANSFER_ABORTED takes it down.
+    on(OPCODES.SMSG_TRANSFER_PENDING, (reader) => this.transferring?.(reader.u32()));
+    on(OPCODES.SMSG_TRANSFER_ABORTED, () => this.arrived?.());
     on(OPCODES.SMSG_NEW_WORLD, (reader) => {
       const map = reader.u32();
       this.position = { map, x: reader.f32(), y: reader.f32(), z: reader.f32(), facing: reader.f32() };
+      this.placements++;
       this.world.player.map = map;
       this.emit("PLAYER_LEAVING_WORLD");
       session.send(OPCODES.MSG_MOVE_WORLDPORT_ACK, new Uint8Array(0));
       this.emit("PLAYER_ENTERING_WORLD");
+      this.arrived?.();
     });
     on(OPCODES.SMSG_DESTROY_OBJECT, (reader) => {
-      if (this.world.items.delete(reader.u64())) this.#itemsChanged();
+      const guid = reader.u64();
+      if (this.world.items.delete(guid)) this.#itemsChanged();
+      this.world.objects.delete(guid);
+      this.auras.forget(guid);
+      this.threat.forget(guid);
+      if (guid === this.world.target) this.select(undefined);
+      this.forgotten?.(guid);
+    });
+    // Others' movement: a player's own MSG_MOVE_* relayed (packed GUID, MovementInfo), and a creature's
+    // path (SMSG_MONSTER_MOVE), followed as a line from where it is to the path's end over its time.
+    for (const opcode of MOVEMENT_RELAYS) {
+      on(opcode, (reader) => {
+        const object = this.world.objects.get(readPackedGuid(reader));
+        if (!object) return;
+        object.moveFlags = reader.u32();
+        reader.u16(); reader.u32(); // flags2, time
+        object.position = { x: reader.f32(), y: reader.f32(), z: reader.f32(), facing: reader.f32() };
+        object.movedAt = performance.now();
+        object.path = undefined;
+      });
+    }
+    on(OPCODES.SMSG_MONSTER_MOVE, (reader) => {
+      const move = readMonsterMove(reader);
+      const object = move && this.world.objects.get(move.guid);
+      if (!move || !object) return;
+      const now = performance.now();
+      const from = currentPosition(object, now) ?? move.start;
+      object.position = { ...from, facing: move.facing ?? object.position?.facing ?? 0 };
+      object.path = move.end && move.duration > 0 ? { from, to: move.end, start: now, duration: move.duration } : undefined;
+      if (move.end && move.duration <= 0) object.position = { ...move.end, facing: object.position.facing };
     });
     // The server measures the client's clock with these; an unanswered request is a desync.
     on(OPCODES.SMSG_TIME_SYNC_REQ, (reader) => {
@@ -219,10 +448,24 @@ export class WorldClient {
     const player = this.world.player;
     if (block.guids) {
       // Objects gone out of range: the player's own items never are, but a traded or destroyed one is.
-      for (const guid of block.guids) if (this.world.items.delete(guid)) this.#itemsChanged();
+      for (const guid of block.guids) {
+        if (this.world.items.delete(guid)) this.#itemsChanged();
+        this.world.objects.delete(guid);
+        this.auras.forget(guid);
+        this.threat.forget(guid);
+        if (guid === this.world.target) this.select(undefined);
+        this.forgotten?.(guid);
+      }
       return;
     }
-    if (block.guid !== player.guid) return this.#applyItem(block);
+    if (block.guid !== player.guid) {
+      const known = this.world.objects.get(block.guid);
+      // Corpses too: a ghost finds its own by it (Death.ts); the renderer leaves them out. Dynamic
+      // objects (a spell's area on the ground) for their visuals (SpellVisuals.ts).
+      const isObject = block.objectType === TYPE_ID.unit || block.objectType === TYPE_ID.player || block.objectType === TYPE_ID.gameObject || block.objectType === TYPE_ID.corpse
+        || block.objectType === TYPE_ID.dynamicObject;
+      return known || isObject ? this.#applyObject(block, known) : this.#applyItem(block);
+    }
     if (!block.values) return;
     const values = block.values;
     // A create block sends only the fields that are not zero (Object::BuildValuesUpdate); a values
@@ -231,15 +474,24 @@ export class WorldClient {
     const get = (field: number) => values.get(field) ?? (created ? 0 : undefined);
     if (created) player.fields.clear();
     const statEvents = new Set<string>();
+    let questLogMoved = false;
     const equipment: number[] = [];
     let inventoryMoved = false;
     for (const [field, value] of values) {
       if (player.fields.get(field) === value) continue;
+      // UNIT_FLAG_IN_COMBAT (0x80000): the player entered or left combat (PLAYER_REGEN_*).
+      if (field === F.UNIT_FIELD_FLAGS && !created) {
+        const was = ((player.fields.get(field) ?? 0) & 0x80000) !== 0, is = (value & 0x80000) !== 0;
+        if (was !== is) queueMicrotask(() => this.emit(is ? "PLAYER_REGEN_DISABLED" : "PLAYER_REGEN_ENABLED"));
+      }
       player.fields.set(field, value);
       for (const [from, to, event] of STAT_EVENTS) if (field >= from && field < to) statEvents.add(event);
       if (isVisibleItemEntry(field)) equipment.push(field);
       if (field >= F.PLAYER_FIELD_INV_SLOT_HEAD && field < F.PLAYER_FIELD_KEYRING_SLOT_1) inventoryMoved = true;
+      if (field >= F.PLAYER_QUEST_LOG_1_1 && field < F.PLAYER_QUEST_LOG_1_1 + 25 * 5) questLogMoved = true;
     }
+    if (questLogMoved) queueMicrotask(() => this.quests.logChanged());
+    if (created || values.has(F.UNIT_FIELD_HEALTH) || values.has(F.PLAYER_FLAGS)) queueMicrotask(() => this.death.update());
     const events = new Set<string>();
     const set = <K extends keyof typeof player>(key: K, value: (typeof player)[K] | undefined, event: string) => {
       if (value === undefined || player[key] === value) return;
@@ -308,6 +560,100 @@ export class WorldClient {
   }
 
   /** Item and container objects (TYPEID_ITEM 1, TYPEID_CONTAINER 2): the fields the item tooltips read. */
+  /**
+   * A unit as the combat log names it: its name and flags (Constants.lua COMBATLOG_OBJECT_*): mine
+   * 0x1 or outsider 0x8; friendly 0x10, neutral 0x20 or hostile 0x40 towards the player; player
+   * controlled 0x100 or NPC 0x200; player 0x400 or NPC 0x800; the target 0x10000.
+   */
+  #participant(guid: bigint): CombatParticipant {
+    // No unit (a cast at the ground or at nothing): GUID 0, no name, COMBATLOG_OBJECT_NONE.
+    if (guid === 0n) return { guid, name: undefined, flags: 0x80000000 };
+    const player = this.world.player;
+    if (guid === player.guid) return { guid, name: player.name, flags: 0x1 | 0x10 | 0x100 | 0x400 | (this.world.target === guid ? 0x10000 : 0) };
+    const unit = this.world.resolveUnit?.(guid);
+    const object = this.world.objects.get(guid);
+    const isPlayer = object?.type === TYPE_ID.player;
+    const r = object ? this.reaction?.(player.fields.get(F.UNIT_FIELD_FACTIONTEMPLATE) ?? 0, object.fields.get(F.UNIT_FIELD_FACTIONTEMPLATE) ?? 0) : undefined;
+    const reactionFlag = r === undefined ? 0x20 : r <= 3 ? 0x40 : r === 4 ? 0x20 : 0x10;
+    const flags = 0x8 | reactionFlag | (isPlayer ? 0x100 | 0x400 : 0x200 | 0x800) | (this.world.target === guid ? 0x10000 : 0);
+    return { guid, name: unit?.name || undefined, flags };
+  }
+
+  /**
+   * Selects a unit (or nothing): CMSG_SET_SELECTION (GUID u64, 0 for none) and PLAYER_TARGET_CHANGED,
+   * as the engine does when the player clicks a unit or presses Escape.
+   */
+  /**
+   * A right click on a unit in the world: a dead unit the player may loot opens its loot
+   * (UNIT_DYNFLAG_LOOTABLE 0x1); a living one is selected, and attacked when the player can attack it.
+   */
+  interact(guid: bigint, canAttack: boolean): void {
+    const object = this.world.objects.get(guid);
+    if (!object || (object.type !== TYPE_ID.unit && object.type !== TYPE_ID.player)) return;
+    const dead = object.fields.get(F.UNIT_FIELD_HEALTH) === 0;
+    if (dead) {
+      if ((object.fields.get(F.UNIT_DYNAMIC_FLAGS) ?? 0) & 0x1) this.loot.open(guid);
+      return;
+    }
+    this.select(guid);
+    if (canAttack) this.melee.attack(guid);
+    else {
+      // Gossip first (its options lead on to the vendor and the rest), then quests, then a vendor's list.
+      const npcFlags = object.fields.get(F.UNIT_NPC_FLAGS) ?? 0;
+      if (npcFlags & 0x3) this.quests.talkTo(guid, npcFlags);
+      else if (npcFlags & 0x80) this.merchant.list(guid);
+      else if (npcFlags & 0x10) this.trainer.list(guid);
+    }
+  }
+
+  select(guid: bigint | undefined): void {
+    if (guid === this.world.target) return;
+    this.world.target = guid;
+    this.session.send(OPCODES.CMSG_SET_SELECTION, new PacketWriter().u64(guid ?? 0n).toUint8Array());
+    if (guid !== undefined) this.world.resolveUnit?.(guid); // asks for the name now
+    this.emit("PLAYER_TARGET_CHANGED");
+  }
+
+  /** A unit, player or game object: its fields and where it is. */
+  #applyObject(block: UpdateBlock, known: WorldObject | undefined): void {
+    const created = block.type === UPDATE_TYPE.create || block.type === UPDATE_TYPE.create2;
+    let object = known;
+    if (!object || created) {
+      object = { guid: block.guid, type: block.objectType ?? known?.type ?? 0, fields: new Map(), position: undefined, path: undefined };
+      this.world.objects.set(block.guid, object);
+    }
+    // A quest giver coming into view is asked for its status (the marker over its head).
+    if (created && ((block.values?.get(F.UNIT_NPC_FLAGS) ?? 0) & 0x2)) {
+      this.session.send(OPCODES.CMSG_QUESTGIVER_STATUS_QUERY, new PacketWriter().u64(block.guid).toUint8Array());
+    }
+    if (block.values) {
+      const changed = new Set<number>();
+      for (const [field, value] of block.values) {
+        if (object.fields.get(field) !== value) changed.add(field);
+        object.fields.set(field, value);
+      }
+      // The target's changes reach its frame, as the engine's unit events do.
+      if (block.guid === this.world.target && !created) {
+        if (changed.has(F.UNIT_FIELD_HEALTH)) this.emit("UNIT_HEALTH", "target");
+        if (changed.has(F.UNIT_FIELD_MAXHEALTH)) this.emit("UNIT_MAXHEALTH", "target");
+        if (changed.has(F.UNIT_FIELD_LEVEL)) this.emit("UNIT_LEVEL", "target");
+        if (changed.has(F.UNIT_FIELD_FACTIONTEMPLATE)) this.emit("UNIT_FACTION", "target");
+        for (let i = 0; i < 7; i++) {
+          const event = POWER_EVENTS[i];
+          if (event && (changed.has(F.UNIT_FIELD_POWER1 + i) || changed.has(F.UNIT_FIELD_MAXPOWER1 + i))) {
+            this.emit(event, "target");
+            this.emit(`UNIT_MAX${event.slice(5)}`, "target");
+          }
+        }
+        if (changed.has(F.UNIT_FIELD_DISPLAYID)) this.emit("UNIT_MODEL_CHANGED", "target");
+      }
+    }
+    if (block.position) {
+      object.position = { ...block.position };
+      object.path = undefined;
+    }
+  }
+
   #applyItem(block: UpdateBlock): void {
     if (!block.values) return;
     const created = block.type === UPDATE_TYPE.create || block.type === UPDATE_TYPE.create2;
@@ -352,7 +698,17 @@ export class WorldClient {
   }
 
   /** Tells the interface, or holds the event until it runs. */
+  /** Once a frame: the threat events owed, for each token naming their unit (the client's 0x6143f0). */
+  frame(): void {
+    for (const [guid, event] of this.threat.drain()) {
+      for (const token of ["player", "target", "mouseover"] as const) {
+        if (this.world.guidOf(token) === guid) this.emit(event, token);
+      }
+    }
+  }
+
   emit(event: string, ...args: (string | number | undefined)[]): void {
+    if (this.#closed) return;
     if (this.#fire) this.#fire(event, ...args);
     else this.#backlog.push([event, args]);
   }
@@ -375,11 +731,16 @@ export class WorldClient {
     if (!first.ok) throw new CharacterLoginError(first.packet.payload[0] ?? 0);
     const reader = new PacketReader(first.packet.payload);
     this.position = { map: reader.u32(), x: reader.f32(), y: reader.f32(), z: reader.f32(), facing: reader.f32() };
+    this.placements++;
     this.world.player.map = this.position.map;
     return this.position;
   }
 
+  /** The character's session is over for this client: no packet reaches it, no event leaves it. */
   close(): void {
     for (const stop of this.#stop.splice(0)) stop();
+    this.#fire = undefined;
+    this.#closed = true;
+    this.#backlog.length = 0;
   }
 }

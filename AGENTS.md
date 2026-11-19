@@ -25,6 +25,38 @@ Settled; do not reopen them unless the owner asks. Details: [docs/SPEC-M1.md](do
 - Put decisions to the owner one at a time, with a recommendation.
 - Commit or push only when the owner asks. Comments and docs are in English.
 
+## Checking in the running client
+
+Drive the page from the terminal instead of screenshots and pixel coordinates. Start the preview
+servers `gateway` (runs with `--test-login --agent`) and `web`, open
+`http://localhost:5174/?locale=deDE&autologin`, then use `node tools/agent.ts <command>`; every
+answer is JSON (the commands are listed at the top of [tools/agent.ts](tools/agent.ts)):
+
+- `state`: screen, player, zone, cast, focus, open windows, log positions.
+- `lua "<code>"`: values and prints from the interface's Lua, e.g. `lua "GetContainerItemCooldown(0, 1)"`.
+- `frames <match>`, `texts`: what is shown, with names, rectangles and plain text.
+- `click "Welt betreten"` or `click CharSelectEnterWorldButton`, `hover`, `key B`, `type "text"`: through
+  the real input path; a click on a covered frame is refused and names what covers it.
+- `wait "<lua condition>"`, `wait --event PLAYER_ENTERING_WORLD`.
+- `errors`, `events`, `packets --match SPELL`: Lua errors, packet handler errors, events and packets
+  (hex) since a position.
+- `screenshot file.png --frame ContainerFrame1 --scale 2`: only when the look matters.
+- `gaps`: the engine functions and methods the loaded interface calls that are still missing, by
+  number of call sites (a static scan; load-on-demand parts count too).
+
+`node tools/m2-info.ts "Spells\Ghost_State.m2"` prints what an M2 holds through the gateway
+(sequences, bones, batches, colour/transparency/texture animations, particle emitters, attachments).
+
+- `enter-world`: from login (with `?autologin`) or character select into the world.
+- `locale enGB`: the language switch, as the page's buttons do it.
+- `perf`: the measured login screen and world interface times, long tasks and frame times.
+
+`node tools/check-text.ts` walks login, character select and the world's main windows and fails on
+any text of the other locale (the acceptance check, SPEC-M1 §7); texts that match no client string
+are listed for review (they should be server or DBC text).
+
+In the page's console the same is `wotlk.agent.run("lua", { code: "…" })`. Development builds only.
+
 ## Engine behaviour: where to look
 
 What the client's XML/Lua does not define (sizes, constants, call semantics) is the engine's. Before

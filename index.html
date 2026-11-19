@@ -13,12 +13,22 @@
     }
     [hidden] { display: none !important; }
     #locale-chooser button { font: inherit; padding: 10px 22px; cursor: pointer; }
+    #locale-switch { position: fixed; top: 8px; right: 8px; display: flex; gap: 4px; z-index: 2; }
+    #locale-switch button {
+      font: 12px system-ui, sans-serif; padding: 3px 8px; cursor: pointer; color: #ddd;
+      background: rgba(0, 0, 0, 0.6); border: 1px solid #665; border-radius: 3px;
+    }
+    #locale-switch button[aria-pressed="true"] { color: #ffd200; border-color: #ffd200; cursor: default; }
   </style>
 </head>
 <body>
   <canvas id="screen"></canvas>
   <div id="status" hidden></div>
   <div id="locale-chooser" hidden>
+    <button data-locale="enGB">enGB</button>
+    <button data-locale="deDE">deDE</button>
+  </div>
+  <div id="locale-switch" hidden>
     <button data-locale="enGB">enGB</button>
     <button data-locale="deDE">deDE</button>
   </div>

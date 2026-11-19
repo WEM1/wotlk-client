@@ -123,6 +123,11 @@ export class UiLoader implements CreateHooks {
 
   // ------------------------------------------------------------------ running
 
+  /** The fetched files' texts by lower-cased path (the API gap scan reads them). */
+  sources(): ReadonlyMap<string, string> {
+    return this.#files;
+  }
+
   /** The font files the fetched XML names (`font="Fonts\…"`), to load before any script measures text. */
   fontFiles(): Set<string> {
     const files = new Set<string>();
@@ -325,9 +330,11 @@ export class UiLoader implements CreateHooks {
             for (const element of layer.children) {
               const region = element.name === "Texture" ? this.#texture(element, frame, level, file)
                 : element.name === "FontString" ? this.#fontString(element, frame, level, file) : undefined;
-              // A layer region with neither a size nor anchors (here or in its templates) fills its
-              // frame: PlayerFrame.xml's PlayerFrameTexture is cropped to exactly the frame's 232x100.
-              if (region && region.anchors.length === 0 && region.width === 0 && region.height === 0) this.#setAllPoints(region);
+              // A texture with neither a size nor anchors (here or in its templates) fills its frame:
+              // PlayerFrame.xml's PlayerFrameTexture is cropped to exactly the frame's 232x100. A font
+              // string stays unplaced until its code anchors it, and then is as wide as its text
+              // (QuestInfo.xml's QuestInfoItemReceiveText, with the reward money just right of it).
+              if (region instanceof Texture && region.anchors.length === 0 && region.width === 0 && region.height === 0) this.#setAllPoints(region);
             }
           }
           break;

@@ -6,6 +6,8 @@
 // Item links are the client's 3.3.5a form: |cff<quality>|Hitem:<id>:<enchant>:<gem1>:<gem2>:<gem3>:
 // <gem4>:<suffix>:<unique>:<level>|h[<name>]|h|r.
 
+import type { Loot } from "./Loot.ts";
+import type { Merchant } from "./Merchant.ts";
 import type { CharacterTables } from "../data/CharacterTables.ts";
 import { itemQualityColor, type WorldTables } from "../data/WorldTables.ts";
 import { LuaType, type Lua } from "../lua/Lua.ts";
@@ -57,6 +59,10 @@ export interface ItemApiHost {
   readonly cursor: ItemCursor;
   /** Sends a world packet. */
   send(opcode: number, payload: Uint8Array): void;
+  /** The loot window's contents (src/world/Loot.ts). */
+  readonly loot?: Loot;
+  /** The vendor's window (src/world/Merchant.ts). */
+  readonly merchant?: Merchant;
 }
 
 /** The item id in an item link or item string ("item:6948:…"), or a plain id. */
@@ -326,18 +332,110 @@ export function installItemApi(runtime: UiRuntime, host: ItemApiHost): void {
   setTooltipContent(runtime, "SetInventoryItem", (vm) => {
     if (!isPlayer(vm, 2)) return undefined;
     const slot = vm.toNumber(3) ?? 0;
-    return content(items.equipped(slot), instance(slot), [true, false, 0]);
+    const shown = content(items.equipped(slot), instance(slot), [true, false, 0]);
+    return shown && { ...shown, equipped: true };
   });
   setTooltipContent(runtime, "SetHyperlink", (vm) => content(itemIdOf(vm.toString(2) ?? ""), undefined));
   // SetBagItem(bag, slot): hasCooldown, repairCost.
   setTooltipContent(runtime, "SetBagItem", (vm) => {
     const item = inventory.bagItem(vm.toNumber(2) ?? -99, vm.toNumber(3) ?? 0);
-    return item ? content(item.entry, asInstance(item), [false, 0]) : undefined;
+    const shown = item ? content(item.entry, asInstance(item), [false, 0]) : undefined;
+    // With a vendor open the engine adds what the stack sells for.
+    const price = item && host.merchant?.open ? (cache.get(item.entry)?.sellPrice ?? 0) * item.count : 0;
+    return shown && price > 0 ? { ...shown, money: price } : shown;
   });
   setTooltipContent(runtime, "SetItemByID", (vm) => content(vm.toNumber(2), undefined));
   // SetAction(slot): items on the bars (spells have no tooltip text yet).
   setTooltipContent(runtime, "SetAction", (vm) => {
     const action = host.spells.action(vm.toNumber(2) ?? 0);
     return action?.type === ACTION_TYPE.item ? content(action.id, undefined, [true]) : undefined;
+  });
+
+  // ------------------------------------------------------------------ the loot window (Loot.ts)
+  const loot = host.loot;
+  const lootRow = (vm: Lua) => loot?.rows()[(vm.toNumber(1) ?? 0) - 1];
+  fn("GetNumLootItems", (vm) => { vm.pushNumber(loot?.rows().length ?? 0); return 1; });
+  fn("LootSlotIsCoin", (vm) => { vm.push(lootRow(vm)?.coin ? 1 : undefined); return 1; });
+  fn("LootSlotIsItem", (vm) => { const row = lootRow(vm); vm.push(row && !row.coin ? 1 : undefined); return 1; });
+  // GetLootSlotInfo(slot): texture, item, quantity, quality, locked.
+  fn("GetLootSlotInfo", (vm) => {
+    const row = lootRow(vm);
+    if (!row) return 0;
+    vm.pushString(row.icon); vm.pushString(row.name); vm.pushNumber(row.count); vm.pushNumber(row.quality); vm.push(row.locked ? 1 : undefined);
+    return 5;
+  });
+  fn("GetLootSlotLink", (vm) => { vm.push(lootRow(vm)?.link); return 1; });
+  fn("LootSlot", (vm) => { loot?.take(vm.toNumber(1) ?? 0); return 0; });
+  fn("ConfirmLootSlot", (vm) => { loot?.take(vm.toNumber(1) ?? 0); return 0; });
+  fn("CloseLoot", () => { loot?.close(); return 0; });
+  fn("IsFishingLoot", (vm) => { vm.push(loot?.lootType === 3 ? 1 : undefined); return 1; });
+  // ------------------------------------------------------------------ the vendor's window (Merchant.ts)
+  const merchant = host.merchant;
+  const merchantItem = (vm: Lua, at = 1) => merchant?.items[(vm.toNumber(at) ?? 0) - 1];
+  fn("GetMerchantNumItems", (vm) => { vm.pushNumber(merchant?.items.length ?? 0); return 1; });
+  // GetMerchantItemInfo(index): name, texture, price, quantity, numAvailable, isUsable, extendedCost.
+  fn("GetMerchantItemInfo", (vm) => {
+    const item = merchantItem(vm);
+    if (!item) return 0;
+    const template = cache.get(item.item);
+    vm.push(template?.name); vm.push(icon(item.item)); vm.pushNumber(item.price); vm.pushNumber(item.stack);
+    vm.pushNumber(item.stock); vm.pushNumber(1); vm.push(item.extendedCost ? 1 : undefined);
+    return 7;
+  });
+  fn("GetMerchantItemLink", (vm) => { const item = merchantItem(vm); const template = item && cache.get(item.item); vm.push(template ? link(template) : undefined); return 1; });
+  fn("GetMerchantItemMaxStack", (vm) => { const item = merchantItem(vm); vm.pushNumber((item && cache.get(item.item)?.stackable) || 1); return 1; });
+  fn("GetMerchantItemCostInfo", (vm) => { vm.pushNumber(0); vm.pushNumber(0); vm.pushNumber(0); return 3; });
+  fn("GetMerchantItemCostItem", () => 0);
+  fn("BuyMerchantItem", (vm) => { merchant?.buy(vm.toNumber(1) ?? 0, vm.toNumber(2)); return 0; });
+  // PickupMerchantItem(index): with an item of the player's on the cursor (dropped on the window) it
+  // is sold; otherwise one purchase is bought (the client puts it on the cursor first; not built).
+  fn("PickupMerchantItem", (vm) => {
+    const held = host.cursor.held;
+    if (held && merchant?.open) {
+      merchant.sell(held.item.guid);
+      host.cursor.clear();
+      return 0;
+    }
+    const index = vm.toNumber(1) ?? 0;
+    if (index > 0) merchant?.buy(index);
+    return 0;
+  });
+  fn("GetNumBuybackItems", (vm) => { vm.pushNumber(merchant?.buybackItems().length ?? 0); return 1; });
+  const buybackItem = (vm: Lua) => {
+    const entry = merchant?.buybackItems()[(vm.toNumber(1) ?? 0) - 1];
+    const object = entry ? inventory.item(entry.guid) : undefined;
+    return entry && object ? { ...entry, object } : undefined;
+  };
+  // GetBuybackItemInfo(index): name, texture, price, quantity, numAvailable, isUsable.
+  fn("GetBuybackItemInfo", (vm) => {
+    const item = buybackItem(vm);
+    if (!item) return 0;
+    const template = cache.get(item.object.entry);
+    vm.push(template?.name); vm.push(icon(item.object.entry)); vm.pushNumber(item.price); vm.pushNumber(item.object.count); vm.pushNumber(-1); vm.pushNumber(1);
+    return 6;
+  });
+  fn("GetBuybackItemLink", (vm) => { const item = buybackItem(vm); const template = item && cache.get(item.object.entry); vm.push(template ? link(template) : undefined); return 1; });
+  fn("BuybackItem", (vm) => { merchant?.buyback(vm.toNumber(1) ?? 0); return 0; });
+  fn("CanMerchantRepair", (vm) => { vm.push(merchant?.canRepair() ? 1 : undefined); return 1; });
+  fn("CanGuildBankRepair", (vm) => { vm.pushNil(); return 1; });
+  fn("RepairAllItems", (vm) => { merchant?.repair(0n, vm.toBoolean(1)); return 0; });
+  fn("CloseMerchant", () => { merchant?.close(); return 0; });
+  // The repair and sell cursors (the hammer, the coin) are not drawn yet; repairing one item is not built.
+  let repairMode = false;
+  fn("ShowRepairCursor", () => { repairMode = true; return 0; });
+  fn("HideRepairCursor", () => { repairMode = false; return 0; });
+  fn("InRepairMode", (vm) => { vm.push(repairMode ? 1 : undefined); return 1; });
+  for (const name of ["ShowMerchantSellCursor", "ShowBuybackSellCursor"]) fn(name, () => 0);
+  for (const name of ["GetGuildBankMoney", "GetGuildBankWithdrawMoney"]) fn(name, (vm) => { vm.pushNumber(0); return 1; });
+  setTooltipContent(runtime, "SetMerchantItem", (vm) => content(merchantItem(vm, 2)?.item, undefined));
+  setTooltipContent(runtime, "SetBuybackItem", (vm) => {
+    const entry = merchant?.buybackItems()[(vm.toNumber(2) ?? 0) - 1];
+    const object = entry ? inventory.item(entry.guid) : undefined;
+    return object ? content(object.entry, asInstance(object)) : undefined;
+  });
+
+  setTooltipContent(runtime, "SetLootItem", (vm) => {
+    const row = loot?.rows()[(vm.toNumber(2) ?? 0) - 1];
+    return row?.link ? content(itemIdOf(row.link), undefined) : undefined;
   });
 }

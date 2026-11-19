@@ -9,7 +9,7 @@ import { Dbc } from "../data/Dbc.ts";
 import type { ClientLocale } from "../locale/ClientLocale.ts";
 import type { ClientFiles } from "./ClientFiles.ts";
 
-const ITEM = { itemClass: 1, subclass: 2, display: 5, inventoryType: 6 } as const;
+const ITEM = { itemClass: 1, subclass: 2, display: 5, inventoryType: 6, sheath: 7 } as const;
 const DISPLAY = { icon: 5 } as const;
 
 export interface ItemRecord {
@@ -21,6 +21,10 @@ export interface ItemRecord {
   inventoryType: number;
   /** The icon's path, empty when the display has none. */
   icon: string;
+  /** ItemDisplayInfo id: the item's look (its model and textures). */
+  display: number;
+  /** Where the item hangs when stowed: 1 back, 2 lower back (staves), 3 hip, 4 shield on the back, 0 nowhere. */
+  sheath: number;
 }
 
 export class ItemRecords {
@@ -45,6 +49,8 @@ export class ItemRecords {
         subclass: items.u32(row, ITEM.subclass),
         inventoryType: items.u32(row, ITEM.inventoryType),
         icon: icon ? `Interface\\Icons\\${icon}` : "",
+        display: items.u32(row, ITEM.display),
+        sheath: items.u32(row, ITEM.sheath),
       });
     }
     return records;

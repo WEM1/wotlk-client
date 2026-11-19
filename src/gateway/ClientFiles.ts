@@ -1,26 +1,43 @@
 // Files of the installed client, per locale: what `/v1/<locale>/file` serves. The interface, its
-// fonts, and the client's database tables (their strings are in the locale's own slot).
+// fonts, the client's database tables (their strings are in the locale's own slot), and the 3D
+// world's maps, models and textures.
 
 import { ClientArchives } from "./ClientArchives.ts";
 import type { ClientLocale } from "../locale/ClientLocale.ts";
 
-/** Which file types each served root holds. Anything else in the archives (maps, models, sound) is not served. */
+/** Which file types each served root holds. Anything else in the archives (sound, music, movies) is not served. */
 const ROOTS: readonly [root: string, extensions: ReadonlySet<string>][] = [
-  ["interface\\", new Set([".lua", ".xml", ".toc", ".blp", ".xsd"])],
+  // Models too: the quest markers (Interface\Buttons\TalkToMe.m2 & co.) and the glue screens' scenes.
+  ["interface\\", new Set([".lua", ".xml", ".toc", ".blp", ".xsd", ".m2", ".skin", ".anim"])],
   ["fonts\\", new Set([".ttf"])],
   ["dbfilesclient\\", new Set([".dbc"])],
+  // The 3D world (Milestone 2): maps, buildings, models and their textures.
+  ["world\\", new Set([".wdt", ".adt", ".wdl", ".wmo", ".m2", ".skin", ".anim", ".blp"])],
+  ["tileset\\", new Set([".blp"])],
+  // md5translate.trs: the minimap tiles' stored names.
+  ["textures\\", new Set([".blp", ".trs"])],
+  ["xtextures\\", new Set([".blp"])],
+  ["dungeons\\", new Set([".blp"])],
+  ["character\\", new Set([".m2", ".skin", ".anim", ".blp"])],
+  ["creature\\", new Set([".m2", ".skin", ".anim", ".blp"])],
+  ["item\\", new Set([".m2", ".skin", ".anim", ".blp"])],
+  ["spells\\", new Set([".m2", ".skin", ".anim", ".blp"])],
+  // Particle and effect textures (Particles\Green_Glow3.blp & co.).
+  ["particles\\", new Set([".blp"])],
+  ["environments\\", new Set([".m2", ".skin", ".anim", ".blp"])],
 ];
 /** Single archive files outside those roots (read from the MPQ chain, never from the client's WTF folder). */
 const ARCHIVE_FILES = new Set(["wtf\\defaultbindings.wtf"]);
 
 /**
  * A client path the route accepts: under `Interface\`, `Fonts\` or `DBFilesClient\` with that root's
- * file types, no `..`, no drive or leading separator, plain characters only. Returned with backslashes.
+ * file types, no `..`, no drive or leading separator, and only the characters the client's own paths
+ * use (letters, digits, space and `_-.!&'(),+`; e.g. `WEAPONS&ARMOR`). Returned with backslashes.
  */
 export function validClientFilePath(value: string | null): string | undefined {
   if (value === null || value.length === 0 || value.length > 260) return undefined;
   const path = value.replaceAll("/", "\\");
-  if (!/^[A-Za-z0-9_\-. !\\]+$/.test(path)) return undefined;
+  if (!/^[A-Za-z0-9_\-. !&'(),+\\]+$/.test(path)) return undefined;
   const lower = path.toLowerCase();
   if (ARCHIVE_FILES.has(lower)) return path;
   const extensions = ROOTS.find(([root]) => lower.startsWith(root))?.[1];

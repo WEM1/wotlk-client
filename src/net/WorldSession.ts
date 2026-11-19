@@ -194,8 +194,24 @@ export class WorldSession {
 
   send(opcode: number, payload?: Uint8Array): void {
     if (this.#closed) throw new WorldSessionClosedError(this.#closed);
+    for (const observe of this.packetObservers) observe("out", opcode, payload ?? new Uint8Array());
     this.#connection.send(opcode, payload);
   }
+
+  /**
+   * A view of the session whose subscriptions end with `stop` (every part of one world client uses
+   * one, so a client that is closed hears nothing more).
+   */
+  scope(stops: (() => void)[]): SessionPort {
+    return {
+      on: (opcode, handler) => { const off = this.on(opcode, handler); stops.push(off); return off; },
+      send: (opcode, payload) => this.send(opcode, payload),
+      waitFor: (opcode) => this.waitFor(opcode),
+    };
+  }
+
+  /** Told about every packet sent and received (the automation's packet log). */
+  readonly packetObservers = new Set<(direction: "in" | "out", opcode: number, payload: Uint8Array) => void>();
 
   /**
    * Every packet with `opcode` from now on, until the returned function is called. A handler that
@@ -238,6 +254,7 @@ export class WorldSession {
         while (!this.#closed) {
           const packet = await this.#connection.read();
           if (packet.opcode === OPCODES.SMSG_PONG) this.#latency = Math.round(performance.now() - this.#pingSentAt);
+          for (const observe of this.packetObservers) observe("in", packet.opcode, packet.payload);
           for (const handler of [...this.#handlers.get(packet.opcode) ?? []]) {
             try {
               handler(packet);
@@ -270,3 +287,6 @@ export class WorldSession {
     if (notify) this.onDisconnect?.(reason);
   }
 }
+
+/** What the parts of a world client use of the session (WorldSession.scope). */
+export type SessionPort = Pick<WorldSession, "on" | "send" | "waitFor">;

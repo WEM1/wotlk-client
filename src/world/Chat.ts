@@ -9,7 +9,7 @@ import { CHAT_MESSAGE_TYPES as T, OPCODES } from "../generated/protocol.ts";
 import { PacketReader } from "../net/PacketReader.ts";
 import { PacketWriter } from "../net/PacketWriter.ts";
 import { readPackedGuid } from "../net/UpdateObject.ts";
-import type { WorldSession } from "../net/WorldSession.ts";
+import type { SessionPort } from "../net/WorldSession.ts";
 
 const TYPE_NAMES: ReadonlyMap<number, string> = new Map(Object.entries(T).map(([name, code]) => [code, name.replace(/^CHAT_MSG_/, "")]));
 
@@ -72,7 +72,7 @@ export function parseChatMessage(payload: Uint8Array, gm: boolean): ChatMessage 
 }
 
 export interface ChatHost {
-  readonly session: WorldSession;
+  readonly session: SessionPort;
   /** The player's own GUID and name (known without asking). */
   readonly player: { guid: bigint; name: string };
   /** A language's name (Languages.dbc) by id. */
@@ -115,6 +115,11 @@ export class Chat {
       this.#waiting.delete(guid);
       for (const message of waiting) this.#show(message, name ?? "");
     });
+  }
+
+  /** A line the client writes itself (loot, money): CHAT_MSG_<type> with no author. */
+  local(type: string, text: string): void {
+    this.#host.emit(`CHAT_MSG_${type}`, text, "", "", "", "", "", 0, 0, "", 0, ++this.#lineId, "");
   }
 
   /** The name the client knows for a GUID. */

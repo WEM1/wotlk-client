@@ -87,7 +87,7 @@ export class Layout {
   }
 
   #compute(region: Region): Rect | undefined {
-    if (region.anchors.length === 0) return undefined;
+    if (region.anchors.length === 0) return this.#scrollChildRect(region);
     const scale = this.scaleOf(region);
     let left: number | undefined;
     let right: number | undefined;
@@ -126,6 +126,23 @@ export class Layout {
       y = bottom ?? (top !== undefined ? top - height : middleY !== undefined ? middleY - height / 2 : 0);
     }
     return { left: x, bottom: y, width, height };
+  }
+
+  /**
+   * A scroll frame's child without anchors of its own: the engine puts its top left at the scroll
+   * frame's, moved by the scroll offsets (up by the vertical scroll, left by the horizontal).
+   */
+  #scrollChildRect(region: Region): Rect | undefined {
+    const parent = region.parent;
+    if (!(region instanceof Frame) || !parent || parent.type !== "ScrollFrame" || parent.state.get("scrollChild") !== region) return undefined;
+    const outer = this.rect(parent);
+    if (!outer) return undefined;
+    const scale = this.scaleOf(region);
+    const width = region.width * scale;
+    const height = region.height * scale;
+    const left = outer.left - ((parent.state.get("HorizontalScroll") as number | undefined) ?? 0) * scale;
+    const top = outer.bottom + outer.height + ((parent.state.get("VerticalScroll") as number | undefined) ?? 0) * scale;
+    return { left, bottom: top - height, width, height };
   }
 
   /** A font string without a set width is as wide as its text. */

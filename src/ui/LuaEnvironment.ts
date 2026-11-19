@@ -95,6 +95,15 @@ string.split = strsplit
 function strjoin(delimiter, ...) return table.concat({ ... }, delimiter) end
 string.join = strjoin
 function strconcat(...) return table.concat({ ... }) end
+-- strlenutf8(s): the number of UTF-8 characters (continuation bytes 0x80-0xBF are not counted).
+function strlenutf8(s)
+  local count, byte = 0, string.byte
+  for i = 1, #s do
+    local b = byte(s, i)
+    if b < 128 or b >= 192 then count = count + 1 end
+  end
+  return count
+end
 function tostringall(...)
   local n = select("#", ...)
   if n == 0 then return end

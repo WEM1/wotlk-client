@@ -104,6 +104,8 @@ export class Texture extends Region {
   file: string | undefined;
   /** Solid color texture (`SetTexture(r, g, b, a)`), when set. */
   solid: Color | undefined;
+  /** The unit whose portrait it shows (SetPortraitTexture), when set. */
+  portrait: bigint | undefined;
   /** UL, LL, UR, LR corners as (x, y) pairs. */
   texCoord: number[] = [0, 0, 0, 1, 1, 0, 1, 1];
   vertexColor: Color = { r: 1, g: 1, b: 1, a: 1 };
@@ -123,6 +125,8 @@ export class FontString extends Region {
   nonSpaceWrap = false;
   maxLines = 0;
   wordWrap = true;
+  /** SetAlphaGradient(start, length): characters before `start` show, the next `length` fade out, the rest are hidden. */
+  alphaGradient: { start: number; length: number } | undefined;
 
   constructor(name: string | undefined) {
     super("FontString", name);

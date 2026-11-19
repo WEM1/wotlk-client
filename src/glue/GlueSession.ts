@@ -104,6 +104,8 @@ export interface GlueSessionOptions {
   log?(message: string, error?: unknown): void;
   /** The character is in the world: the page replaces GlueXML with FrameXML. */
   enterWorld?(client: WorldClient): void;
+  /** The world session ended unasked (the page leaves the world for the login screen, if it is there). */
+  connectionLost?(): void;
 }
 
 type Phase = "idle" | "logging-in" | "connected";
@@ -270,6 +272,7 @@ export class GlueSession {
         if (this.#world !== world) return;
         this.#options.log?.("world session ended", error);
         this.disconnect();
+        this.#options.connectionLost?.();
         this.#options.fire("DISCONNECTED_FROM_SERVER");
       };
       this.#phase = "connected";

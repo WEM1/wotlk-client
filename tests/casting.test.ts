@@ -14,8 +14,8 @@ const HEARTHSTONE = 8690;
 const FROSTBOLT = 116;
 
 const record = (id: number, name: string, text: Partial<SpellRecord["text"]>): SpellRecord => ({
-  id, name, rank: "", icon: "", attributes: 0, attributesEx4: 0, powerType: 0, manaCost: 0, castTime: 0, minRange: 0, maxRange: 0,
-  shapeshiftForm: 0, skillLines: [],
+  id, name, rank: "", icon: "", attributes: 0, attributesEx4: 0, school: 1, powerType: 0, manaCost: 0, castTime: 0, minRange: 0, maxRange: 0,
+  shapeshiftForm: 0, visual: 0, speed: 0, auraVision: 0, skillLines: [],
   text: { description: "", duration: 0, durationPerLevel: 0, maxDuration: 0, procChance: 101, procCharges: 0, stackAmount: 0,
     recoveryTime: 0, categoryRecoveryTime: 0, category: 0, startRecoveryCategory: 0, startRecoveryTime: 0, maxTargets: 0, effects: [], ...text },
 });
@@ -108,4 +108,18 @@ test("SMSG_INITIAL_SPELLS: running cooldowns come back back-dated to their full 
   await new Promise((resolve) => setTimeout(resolve, 0));
   // The template sets no category cooldown, so the spell's 30 minutes, started 10 minutes ago.
   assert.deepEqual(casting.cooldown(HEARTHSTONE, itemSpell), { start: now() - 600000, duration: 1800000 });
+});
+
+test("channels: MSG_CHANNEL_START and _UPDATE, the player's channel events and its time; 0 left ends it", () => {
+  const { casting, events, receive, advance } = setup();
+  receive(OPCODES.MSG_CHANNEL_START, new PacketWriter().packedGuid(PLAYER).u32(FROSTBOLT).i32(3000));
+  assert.deepEqual(events.at(-1), ["UNIT_SPELLCAST_CHANNEL_START", "player", "Frostblitz", "", casting.channel!.castId]);
+  assert.deepEqual([casting.channel!.start, casting.channel!.end], [1000, 4000]);
+  advance(1000);
+  receive(OPCODES.MSG_CHANNEL_UPDATE, new PacketWriter().packedGuid(PLAYER).u32(1500));
+  assert.equal(events.at(-1)![0], "UNIT_SPELLCAST_CHANNEL_UPDATE");
+  assert.equal(casting.channel!.end, 3500, "the time left from now");
+  receive(OPCODES.MSG_CHANNEL_UPDATE, new PacketWriter().packedGuid(PLAYER).u32(0));
+  assert.equal(events.at(-1)![0], "UNIT_SPELLCAST_CHANNEL_STOP");
+  assert.equal(casting.channel, undefined);
 });

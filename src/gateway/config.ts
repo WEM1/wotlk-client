@@ -54,6 +54,11 @@ export function loadGatewayConfig(
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 
 /** The test account for `--test-login`: required in `.env`, and only for a gateway on a loopback address. */
+/** --agent: automation commands reach the page; any local program can then run code in it. */
+export function checkAgentHost(config: GatewayConfig): void {
+  if (!LOOPBACK.has(config.host)) throw new Error(`--agent needs a loopback GATEWAY_HOST, not ${config.host}`);
+}
+
 export function loadTestLogin(
   config: GatewayConfig,
   environment: NodeJS.ProcessEnv = process.env,

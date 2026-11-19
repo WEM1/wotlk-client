@@ -23,6 +23,9 @@ export interface UnitState {
   shapeshiftForm: number;
   /** Main and off hand base attack time in milliseconds. */
   attackTime: [number, number] | undefined;
+  /** Another unit: a player (or a creature), and a creature's entry. */
+  isPlayer?: boolean;
+  entry?: number | undefined;
 }
 
 export interface PlayerState extends UnitState {
@@ -35,7 +38,41 @@ export interface PlayerState extends UnitState {
   map: number;
 }
 
+/** TYPEID_* (AzerothCore ObjectGuid.h). */
+export const TYPE_ID = { item: 1, container: 2, unit: 3, player: 4, gameObject: 5, dynamicObject: 6, corpse: 7 } as const;
+
+/** Where an object is moving: from a point to a point over a time (monster moves, other players' moves). */
+export interface ObjectPath {
+  from: { x: number; y: number; z: number };
+  to: { x: number; y: number; z: number };
+  /** performance.now() at the start, and the duration in ms. */
+  start: number;
+  duration: number;
+}
+
+/** A unit, player or game object near the player, as the server described it. */
+export interface WorldObject {
+  guid: bigint;
+  type: number;
+  readonly fields: Map<number, number>;
+  position: { x: number; y: number; z: number; facing: number } | undefined;
+  path: ObjectPath | undefined;
+  /** A player's movement flags from its last movement packet, and when it came (performance.now()). */
+  moveFlags?: number;
+  movedAt?: number;
+}
+
 export class WorldState {
+  /** Units, other players and game objects in range, by GUID. */
+  readonly objects = new Map<bigint, WorldObject>();
+  /** The selected unit (CMSG_SET_SELECTION), if any. */
+  target: bigint | undefined;
+  /** The unit under the pointer in the 3D world ("mouseover"), if any. */
+  mouseover: bigint | undefined;
+  /** The NPC the player talks to ("npc", "questnpc"), while a gossip or quest panel is open. */
+  npc: bigint | undefined;
+  /** Another unit as the interface sees it (WorldClient fills this in). */
+  resolveUnit: ((guid: bigint) => UnitState | undefined) | undefined;
   readonly player: PlayerState;
   /** The player's item and container objects by GUID: their update fields (durability, flags, stack). */
   readonly items = new Map<bigint, Map<number, number>>();
@@ -63,11 +100,29 @@ export class WorldState {
     return { hours: Math.floor(minutes / 60), minutes: minutes % 60 };
   }
 
-  /** The unit a token names, as far as this client knows it (`player` only, until targets exist). */
-  unit(token: string): UnitState | undefined {
+  /** The GUID a unit token names: player, target, mouseover. */
+  guidOf(token: string): bigint | undefined {
     const lower = token.toLowerCase();
-    if (lower === "player") return this.player;
+    if (lower === "player") return this.player.guid;
+    if (lower === "target") return this.target;
+    if (lower === "mouseover") return this.mouseover;
+    if (lower === "npc" || lower === "questnpc") return this.npc;
     return undefined;
+  }
+
+  /** The token the interface knows a unit by ("player", "target", "mouseover"), if any. */
+  tokenOf(guid: bigint): string | undefined {
+    if (guid === this.player.guid) return "player";
+    if (guid === this.target) return "target";
+    if (guid === this.mouseover) return "mouseover";
+    return undefined;
+  }
+
+  /** The unit a token names, as far as this client knows it. */
+  unit(token: string): UnitState | undefined {
+    const guid = this.guidOf(token);
+    if (guid === undefined) return undefined;
+    return guid === this.player.guid ? this.player : this.resolveUnit?.(guid);
   }
 }
 

@@ -67,6 +67,18 @@ export class Inventory {
     return this.item(guidAt(fields, C.CONTAINER_FIELD_SLOT_1 + (slot - 1) * 2));
   }
 
+  /** How many of an item the player carries in the backpack and worn bags. */
+  count(entry: number): number {
+    let total = 0;
+    for (let bag = BACKPACK; bag <= WORN_BAGS; bag++) {
+      for (let slot = 1; slot <= this.bagSize(bag); slot++) {
+        const item = this.bagItem(bag, slot);
+        if (item?.entry === entry) total += item.count;
+      }
+    }
+    return total;
+  }
+
   /** The worn bag's own item (bags 1-4). */
   bag(bag: number): InventoryItem | undefined {
     return bag >= 1 && bag <= WORN_BAGS ? this.slot(INVENTORY.bags + bag - 1) : undefined;

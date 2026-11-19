@@ -17,7 +17,7 @@
 //   - loaded from a global just before: `mov ecx, [0x00AD1C2C]` (a `char*` to "4"), then only pushes
 //     and stores up to `push ecx` (cameraSmoothStyle, cameraView, ...);
 //   - chosen by locale: `mov esi, "1"; call LocaleIndex; sub eax, 2; jz alt; ...; jnz skip; alt: mov esi, "0"`
-//     (timeMgrUseMilitaryTime: 12-hour clock for enUS, koKR, esMX, 24-hour otherwise). LocaleIndex
+//     (timeMgrUseMilitaryTime: 12-hour clock for the US, Korean and Latin American locales, 24-hour otherwise). LocaleIndex
 //     loops over the client's own table of locale codes (`mov eax, [esi*4 + table]`, `cmp esi, n`),
 //     which gives each locale its index.
 // CVars whose default is computed (gxWindow, gxMaximize, gxFixLag, Sound_EnableDSPEffects: a stack

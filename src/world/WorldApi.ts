@@ -12,7 +12,8 @@ import type { CharacterTables } from "../data/CharacterTables.ts";
 import { itemQualityColor, type WorldTables } from "../data/WorldTables.ts";
 import { LuaType, type Lua } from "../lua/Lua.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
-import { Frame } from "../ui/objects.ts";
+import { Frame, Texture } from "../ui/objects.ts";
+import { installMacroConditions } from "./MacroConditions.ts";
 import { CHAT_MESSAGE_TYPES, OPCODES, UNIT_FIELDS as F } from "../generated/protocol.ts";
 import { PacketWriter } from "../net/PacketWriter.ts";
 import type { UnitState, WorldState } from "./WorldState.ts";
@@ -31,7 +32,21 @@ import { installItemApi } from "./ItemApi.ts";
 import { installSkillApi } from "./SkillApi.ts";
 import { installSpellApi } from "./SpellApi.ts";
 import { installStatsApi } from "./StatsApi.ts";
+import type { Logout } from "./Logout.ts";
+import { reaction, selectionColor } from "./Units.ts";
+import type { Auras } from "./Auras.ts";
+import type { Threat } from "./Threat.ts";
+import type { Loot } from "./Loot.ts";
+import type { Quests } from "./Quests.ts";
+import type { Merchant } from "./Merchant.ts";
+import { installTrainerApi, type Trainer } from "./Trainer.ts";
+import type { Death } from "./Death.ts";
+import { WorldMap } from "./WorldMap.ts";
+import { installQuestApi, personalize } from "./QuestApi.ts";
+import { spellDescription } from "./SpellText.ts";
 import type { EngineTables } from "../gateway/EngineTables.ts";
+import { setTooltipContent, setTooltipUnits } from "../ui/tooltipMethods.ts";
+import { levelUnknown, skinningLine, unitTooltipLines } from "./UnitTooltip.ts";
 
 export interface WorldHost extends CommonHost {
   readonly world: WorldState;
@@ -49,6 +64,31 @@ export interface WorldHost extends CommonHost {
   readonly inventory: Inventory;
   readonly cursor: ItemCursor;
   readonly casting: Casting;
+  readonly logout?: Logout;
+  /** The client's combat log (its entries come from the server's combat messages). */
+  readonly combatLog?: CombatLog;
+  /** Buffs and debuffs on the units the client knows. */
+  readonly auras?: Auras;
+  /** Each unit's threat list. */
+  readonly threat?: Threat;
+  /** The loot window's contents. */
+  readonly loot?: Loot;
+  /** Gossip, quest giver panels and the quest log. */
+  readonly quests?: Quests;
+  /** The vendor's window. */
+  readonly merchant?: Merchant;
+  /** The trainer's window. */
+  readonly trainer?: Trainer;
+  /** Death, release and resurrection. */
+  readonly death?: Death;
+  /** The player's world position (the map position functions). */
+  position?(): { x: number; y: number } | undefined;
+  /** The player's auto attack (AttackTarget, StartAttack, StopAttack). */
+  readonly melee?: { attack(guid?: bigint): void; stop(): void; attacking: bigint | undefined };
+  /** Selects a unit or nothing (CMSG_SET_SELECTION); undefined before the world session has a target API. */
+  select?(guid: bigint | undefined): void;
+  /** A creature's name, title, type, family and rank (rank 0 normal, 1 elite, 2 rare elite, 3 boss, 4 rare). */
+  creature?(entry: number): { rank: number; type: number; title: string; typeFlags: number } | undefined;
   /** Sends a world packet (title choice and other requests without a module of their own). */
   send(opcode: number, payload: Uint8Array): void;
 }
@@ -82,7 +122,7 @@ export const WORLD_ACTIONS_NOT_IN_M1 = Object.freeze([
 
 /** World functions whose effect does not exist in Milestone 1 (no sound, no 3D, no voice chat). */
 export const WORLD_NOT_IN_M1 = Object.freeze([
-  "PlayMusic", "StopMusic", "VoiceChat_StopPlayingLoopbackSound", "SetPortraitTexture",
+  "PlayMusic", "StopMusic", "VoiceChat_StopPlayingLoopbackSound",
   // The world map's and minimap's drawing (Milestone 2).
   "SetMapToCurrentZone", "SetMapZoom", "UpdateMapHighlight",
 ]);
@@ -208,8 +248,21 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     return token ? world.unit(token) : undefined;
   };
   fn("UnitExists", (vm) => flag(vm, unitAt(vm, 1) !== undefined));
-  fn("UnitIsPlayer", (vm) => flag(vm, unitAt(vm, 1) !== undefined));
-  fn("UnitPlayerControlled", (vm) => flag(vm, unitAt(vm, 1) !== undefined));
+  const isPlayer = (unit: UnitState | undefined) => unit !== undefined && (unit === world.player || unit.isPlayer === true);
+  fn("UnitIsPlayer", (vm) => flag(vm, isPlayer(unitAt(vm, 1))));
+  fn("UnitPlayerControlled", (vm) => flag(vm, isPlayer(unitAt(vm, 1))));
+  const pvpFlagged = (unit: UnitState | undefined) => unit !== undefined && (((unit.fields.get(F.UNIT_FIELD_BYTES_2) ?? 0) >>> 8) & 0x1) !== 0;
+  const unknownLevel = (unit: UnitState) => {
+    const player = isPlayer(unit);
+    const rank = !player && unit.entry ? host.creature?.(unit.entry)?.rank ?? 0 : 0;
+    return levelUnknown({ player, rank, reaction: reactionOf(unit, world.player), level: unit.level }, world.player.level);
+  };
+  /** How two units stand (2 hostile, 4 neutral, 5 friendly), from their faction templates. */
+  const reactionOf = (a: UnitState | undefined, b: UnitState | undefined): number | undefined => {
+    if (!a || !b) return undefined;
+    if (a === b) return 5;
+    return reaction(tables, a.fields.get(F.UNIT_FIELD_FACTIONTEMPLATE) ?? 0, b.fields.get(F.UNIT_FIELD_FACTIONTEMPLATE) ?? 0);
+  };
   fn("UnitIsUnit", (vm) => {
     const a = unitAt(vm, 1);
     return flag(vm, a !== undefined && a === unitAt(vm, 2));
@@ -226,7 +279,12 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     vm.pushNil(); // the realm: same realm
     return 2;
   });
-  fn("UnitLevel", (vm) => { vm.pushNumber(unitAt(vm, 1)?.level ?? 0); return 1; });
+  // -1 where the level reads "??": bosses, hostile units 10 or more levels above the player.
+  fn("UnitLevel", (vm) => {
+    const unit = unitAt(vm, 1);
+    vm.pushNumber(unit && unknownLevel(unit) ? -1 : unit?.level ?? 0);
+    return 1;
+  });
   fn("UnitSex", (vm) => {
     const unit = unitAt(vm, 1);
     // 1 unknown, 2 male, 3 female.
@@ -290,11 +348,22 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("GetXPExhaustion", (vm) => { vm.push(world.player.restedXp || undefined); return 1; });
   fn("GetRestState", (vm) => { vm.pushNumber(world.player.restedXp ? 1 : 2); return 1; });
   fn("UnitIsDead", (vm) => flag(vm, unitAt(vm, 1)?.health === 0 && unitAt(vm, 1)?.maxHealth !== undefined));
-  fn("UnitIsGhost", nil);
+  // A ghost: the player by its death state, another player by PLAYER_FLAGS_GHOST (0x10).
+  const isGhost = (unit: UnitState | undefined) => unit !== undefined && (unit === world.player ? host.death?.state === "ghost" : ((unit.fields.get(F.PLAYER_FLAGS) ?? 0) & 0x10) !== 0);
+  fn("UnitIsGhost", (vm) => flag(vm, isGhost(unitAt(vm, 1))));
   fn("UnitIsDeadOrGhost", (vm) => flag(vm, unitAt(vm, 1)?.health === 0 && unitAt(vm, 1)?.maxHealth !== undefined));
   fn("UnitIsConnected", (vm) => flag(vm, unitAt(vm, 1) !== undefined));
-  fn("UnitAffectingCombat", nil);
-  fn("UnitIsPVP", nil);
+  // UNIT_FLAG_IN_COMBAT (0x80000) in UNIT_FIELD_FLAGS.
+  fn("UnitAffectingCombat", (vm) => flag(vm, ((unitAt(vm, 1)?.fields.get(F.UNIT_FIELD_FLAGS) ?? 0) & 0x80000) !== 0));
+  // IsMounted: the player shows a mount (UNIT_FIELD_MOUNTDISPLAYID); IsStealthed: one of its auras
+  // is SPELL_AURA_MOD_STEALTH (16).
+  fn("IsMounted", (vm) => flag(vm, (world.player.fields.get(F.UNIT_FIELD_MOUNTDISPLAYID) ?? 0) !== 0));
+  fn("IsStealthed", (vm) => {
+    const auras = host.auras ? [...host.auras.of(world.player.guid, false), ...host.auras.of(world.player.guid, true)] : [];
+    return flag(vm, auras.some((aura) => host.spells.records.get(aura.spellId)?.text.effects.some((effect) => effect.aura === 16)));
+  });
+  // UNIT_BYTE2_FLAG_PVP (0x01) in UNIT_FIELD_BYTES_2's second byte.
+  fn("UnitIsPVP", (vm) => flag(vm, pvpFlagged(unitAt(vm, 1))));
   fn("UnitIsPVPFreeForAll", nil);
   fn("UnitIsPVPSanctuary", nil);
   fn("UnitIsAFK", nil);
@@ -309,19 +378,182 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("UnitInRaid", nil);
   fn("UnitIsPartyLeader", nil);
   fn("UnitIsRaidOfficer", nil);
-  fn("UnitBuff", nothing);
-  fn("UnitDebuff", nothing);
-  fn("UnitAura", nothing);
-  fn("UnitThreatSituation", nil);
-  fn("UnitDetailedThreatSituation", nothing);
-  fn("UnitCanAttack", nil);
-  fn("UnitCanAssist", (vm) => flag(vm, unitAt(vm, 1) !== undefined && unitAt(vm, 2) !== undefined));
-  fn("UnitCanCooperate", (vm) => flag(vm, unitAt(vm, 1) !== undefined && unitAt(vm, 2) !== undefined));
-  fn("UnitIsEnemy", nil);
-  fn("UnitIsFriend", (vm) => flag(vm, unitAt(vm, 1) !== undefined && unitAt(vm, 2) !== undefined));
-  fn("UnitReaction", nil);
-  fn("UnitClassification", (vm) => { vm.push(unitAt(vm, 1) ? "normal" : undefined); return 1; });
-  fn("UnitCreatureType", nil);
+  // UnitAura(unit, index | name [, rank] [, filter]): name, rank, icon, count, debuffType, duration,
+  // expirationTime (GetTime's clock), unitCaster, isStealable, shouldConsolidate, spellId. Filters:
+  // HELPFUL (the default) or HARMFUL, PLAYER (cast by the player). UnitBuff and UnitDebuff are
+  // UnitAura with HELPFUL and HARMFUL. Dispel types are not known yet (debuffType nil).
+  const auraQuery = (vm: Lua, base: "HELPFUL" | "HARMFUL" | undefined) => {
+    const unit = unitAt(vm, 1);
+    const auras = host.auras;
+    if (!unit || !auras) return 0;
+    const byIndex = vm.type(2) === LuaType.Number;
+    const filterArg = vm.toString(byIndex ? 3 : 4) ?? (byIndex ? undefined : vm.toString(3)) ?? "";
+    const filter = filterArg.toUpperCase();
+    const harmful = base === "HARMFUL" || (base === undefined && filter.includes("HARMFUL"));
+    let list = auras.of(unit.guid, harmful);
+    if (filter.includes("PLAYER")) list = list.filter((aura) => aura.caster === world.player.guid);
+    const record = (id: number) => host.spells.records.get(id);
+    const aura = byIndex ? list[(vm.toNumber(2) ?? 0) - 1] : list.find((each) => record(each.spellId)?.name === vm.toString(2));
+    if (!aura) return 0;
+    const spell = record(aura.spellId);
+    const casterToken = world.tokenOf(aura.caster);
+    vm.push(spell?.name ?? "");
+    vm.push(spell?.rank ?? "");
+    vm.push(spell?.icon ?? "");
+    vm.pushNumber(aura.stacks);
+    vm.pushNil();
+    vm.pushNumber(aura.maxDuration / 1000);
+    vm.pushNumber(aura.expires / 1000);
+    vm.push(casterToken);
+    vm.pushNil();
+    vm.pushNil();
+    vm.pushNumber(aura.spellId);
+    return 11;
+  };
+  fn("UnitAura", (vm) => auraQuery(vm, undefined));
+  fn("UnitBuff", (vm) => auraQuery(vm, "HELPFUL"));
+  fn("UnitDebuff", (vm) => auraQuery(vm, "HARMFUL"));
+  fn("CancelUnitBuff", (vm) => {
+    const unit = unitAt(vm, 1);
+    if (unit !== world.player || !host.auras) return 0;
+    const buff = host.auras.of(unit.guid, false)[(vm.toNumber(2) ?? 0) - 1];
+    if (buff) host.auras.cancel(buff.spellId);
+    return 0;
+  });
+  // The threat functions (the client's 0x613a60, 0x613b40, as benilla-wotlk traced them): an unknown
+  // token raises the usage line; the status Lua sees is the list's less one, nothing for none.
+  const threatGuid = (vm: Lua, index: number, usage: string) => {
+    const token = vm.toString(index);
+    if (token === undefined) throw new Error(usage);
+    return world.guidOf(token);
+  };
+  // SetPortraitTexture(texture, unit): the texture shows the unit's portrait, drawn by the 3D world;
+  // a unit the client does not know leaves it as it was.
+  fn("SetPortraitTexture", (vm) => {
+    const texture = runtime.objectAt(1);
+    const token = vm.toString(2);
+    const guid = token === undefined ? undefined : world.guidOf(token);
+    if (!(texture instanceof Texture) || guid === undefined) return 0;
+    texture.portrait = guid;
+    texture.file = undefined;
+    texture.solid = undefined;
+    return 0;
+  });
+  fn("UnitThreatSituation", (vm) => {
+    const usage = 'Usage: UnitThreatSituation("unit" [, "mob"])';
+    const guid = threatGuid(vm, 1, usage);
+    if (guid === undefined || !host.threat) return 0;
+    const mobGiven = vm.toString(2) !== undefined;
+    const mob = mobGiven ? threatGuid(vm, 2, usage) : undefined;
+    const status = mobGiven ? (mob === undefined ? 0 : host.threat.reading(guid, mob)?.status ?? 0) : host.threat.maxStatus(guid);
+    if (status === 0) return 0;
+    vm.push(status - 1);
+    return 1;
+  });
+  fn("UnitDetailedThreatSituation", (vm) => {
+    const usage = 'Usage: UnitDetailedThreatSituation("unit" [, "mob"])';
+    const guid = threatGuid(vm, 1, usage) ?? 0n;
+    const mob = threatGuid(vm, 2, usage) ?? 0n;
+    const reading = host.threat?.reading(guid, mob);
+    if (!reading || reading.status === 0) return 0;
+    vm.push(reading.tanking ? 1 : undefined);
+    vm.push(reading.status - 1);
+    vm.push(reading.percent);
+    vm.push(reading.rawPercent);
+    vm.push(reading.threat);
+    return 5;
+  });
+  // GetThreatStatusColor(status) (0x511fe0): trunc(status + 1) into the colour table 0xad2d70,
+  // entry 1 outside it; each byte times 0.00392156.
+  fn("GetThreatStatusColor", (vm) => {
+    const colors = [0xffffff, 0xb0b0b0, 0xffff77, 0xff9900, 0xff0000];
+    const index = Math.trunc((vm.toNumber(1) ?? 0) + 1);
+    const rgb = colors[Number.isFinite(index) && index >= 0 && index < colors.length ? index : 1]!;
+    const scale = Math.fround(0.00392156);
+    for (const shift of [16, 8, 0]) vm.push(((rgb >> shift) & 0xff) * scale);
+    return 3;
+  });
+  // IsThreatWarningEnabled (0x519df0): threatWarning 0 never, 1 on a dungeon or raid map, 2 in a
+  // party or raid (no groups yet), anything else always.
+  fn("IsThreatWarningEnabled", (vm) => {
+    const mode = Number.parseInt(String(host.cvars.get("threatWarning") ?? "3").trim(), 10) || 0;
+    const instance = host.tables.instanceType(world.player.map) ?? 0;
+    return flag(vm, mode === 0 ? false : mode === 1 ? instance === 1 || instance === 2 : mode === 2 ? false : true);
+  });
+  fn("UnitCanAttack", (vm) => {
+    const [a, b] = [unitAt(vm, 1), unitAt(vm, 2)];
+    const r = reactionOf(a, b);
+    return flag(vm, r !== undefined && r <= 4 && !(isPlayer(a) && isPlayer(b) && r === 4));
+  });
+  fn("UnitCanAssist", (vm) => flag(vm, (reactionOf(unitAt(vm, 1), unitAt(vm, 2)) ?? 0) >= 5));
+  fn("UnitCanCooperate", (vm) => flag(vm, (reactionOf(unitAt(vm, 1), unitAt(vm, 2)) ?? 0) >= 5 && isPlayer(unitAt(vm, 2))));
+  fn("UnitIsEnemy", (vm) => flag(vm, reactionOf(unitAt(vm, 1), unitAt(vm, 2)) === 2));
+  fn("UnitIsFriend", (vm) => flag(vm, (reactionOf(unitAt(vm, 1), unitAt(vm, 2)) ?? 0) >= 5));
+  fn("UnitReaction", (vm) => { vm.push(reactionOf(unitAt(vm, 1), unitAt(vm, 2))); return 1; });
+  // UnitSelectionColor(unit): r, g, b, a of the unit's selection colour (Onixaz/benilla-wotlk
+  // target/relations.rs, 0x521bf0): a creature by its reaction to the player (hated and hostile red,
+  // unfriendly orange, neutral yellow, friendly and above green); a player-controlled unit red when it
+  // is PvP-flagged and hostile, its reaction's colour when flagged otherwise, else blue. The attack
+  // checks both ways (duels, arenas, sanctuaries, parties) are not modelled yet.
+  fn("UnitSelectionColor", (vm) => {
+    const unit = unitAt(vm, 1);
+    const color = unit ? selectionColor(reactionOf(unit, world.player), isPlayer(unit), pvpFlagged(unit)) : [0, 0, 1];
+    for (const c of color) vm.pushNumber(c);
+    vm.pushNumber(1);
+    return 4;
+  });
+  // The creature's rank from its query: 0 normal, 1 elite, 2 rare elite, 3 world boss, 4 rare.
+  fn("UnitClassification", (vm) => {
+    const unit = unitAt(vm, 1);
+    if (!unit) { vm.pushNil(); return 1; }
+    const rank = !isPlayer(unit) && unit.entry ? host.creature?.(unit.entry)?.rank ?? 0 : 0;
+    vm.push(["normal", "elite", "rareelite", "worldboss", "rare"][rank] ?? "normal");
+    return 1;
+  });
+  // ToggleSheath (Z): weapons drawn or stowed, CMSG_SET_SHEATHED (state u32: 0 stowed, 1 melee drawn,
+  // 2 ranged drawn); the server answers through UNIT_FIELD_BYTES_2's first byte.
+  fn("ToggleSheath", () => {
+    const state = (world.player.fields.get(F.UNIT_FIELD_BYTES_2) ?? 0) & 0xff;
+    host.send(OPCODES.CMSG_SET_SHEATHED, new PacketWriter().u32(state === 0 ? 1 : 0).toUint8Array());
+    return 0;
+  });
+  fn("UnitCreatureType", (vm) => {
+    const unit = unitAt(vm, 1);
+    const type = unit && !isPlayer(unit) && unit.entry ? host.creature?.(unit.entry)?.type : undefined;
+    vm.push(type ? tables.creatureTypeName(type) : undefined);
+    return 1;
+  });
+  // GameTooltip:SetUnit(token): the engine's unit lines (UnitTooltip.ts) and the health bar.
+  setTooltipUnits(runtime, (token) => world.guidOf(token));
+  setTooltipContent(runtime, "SetUnit", (vm) => {
+    const token = vm.toString(2) ?? "";
+    const unit = world.unit(token);
+    if (!unit) return undefined;
+    const player = isPlayer(unit);
+    const creature = !player && unit.entry ? host.creature?.(unit.entry) : undefined;
+    const dead = unit.health === 0 && unit.maxHealth !== undefined;
+    const template = tables.template(unit.fields.get(F.UNIT_FIELD_FACTIONTEMPLATE) ?? 0);
+    const faction = template ? tables.faction(template.faction) : undefined;
+    const side = player ? characters.raceSide(unit.race) : undefined;
+    const lines = unitTooltipLines({
+      name: unit.name || undefined,
+      subtitle: creature?.title,
+      level: unit.level,
+      levelUnknown: unknownLevel(unit),
+      dead, player,
+      race: player ? characters.raceName(unit.race, unit.gender) : undefined,
+      className: player ? characters.className(unit.classId, unit.gender) : undefined,
+      creatureType: creature?.type ? tables.creatureTypeName(creature.type) : undefined,
+      reaction: reactionOf(unit, world.player),
+      rank: creature?.rank ?? 0,
+      faction: side !== undefined ? runtime.globalString(side === 0 ? "FACTION_HORDE" : "FACTION_ALLIANCE")
+        : faction && faction.reputationIndex >= 0 ? faction.name : undefined,
+      pvp: pvpFlagged(unit),
+      skinnable: dead && creature ? skinningLine(unit.fields.get(F.UNIT_FIELD_FLAGS) ?? 0, creature.typeFlags) : undefined,
+    }, (name) => runtime.globalString(name));
+    const max = Math.max(1, unit.maxHealth ?? 1);
+    return { lines, unit: { name: unit.name, token, guid: unit.guid }, statusBar: { min: 0, max, value: unit.health ?? 0 } };
+  });
   fn("UnitIsTapped", nil);
   fn("UnitIsTappedByPlayer", nil);
   fn("UnitIsTrivial", nil);
@@ -345,6 +577,34 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("ResetCursor", nothing);
   // Repair mode is a merchant's; there are no merchants yet.
   fn("InRepairMode", nil);
+  // Cinematics come with the 3D world (Milestone 2): none ever plays.
+  fn("InCinematic", nil);
+  // Not tracked yet, so nothing to report: raid target icons (SMSG_RAID_TARGET_UPDATE), vehicles,
+  // the focus, the raid roster, tapping by threat list, the PvP flag's timer, billing.
+  fn("GetRaidTargetIndex", nil);
+  fn("UnitVehicleSkin", nil);
+  fn("ClearFocus", nothing);
+  fn("GetRaidRosterInfo", nothing);
+  fn("UnitIsTappedByAllThreatList", nil);
+  fn("GetPVPTimer", (vm) => { vm.pushNumber(0); return 1; });
+  fn("GetBillingTimeRested", nil);
+  // SetUIVisibility shows or hides what the engine draws into the 3D world (names, nameplates); there
+  // is no 3D world yet (Milestone 2), and UIParent itself is shown by the caller.
+  fn("SetUIVisibility", nothing);
+  // No spell waits for a target and nothing can be targeted before Milestone 3: nothing to stop or clear.
+  fn("SpellStopTargeting", nil);
+  // ClearTarget answers whether there was a target to clear (ToggleGameMenu tests it).
+  fn("ClearTarget", (vm) => {
+    const had = world.target !== undefined;
+    host.select?.(undefined);
+    return flag(vm, had);
+  });
+  // TargetUnit(token): the unit a token names (player, target); names of others come with M3.
+  fn("TargetUnit", (vm) => {
+    const unit = unitAt(vm, 1);
+    if (unit) host.select?.(unit.guid);
+    return 0;
+  });
 
   // ------------------------------------------------------------------ the player's things
   fn("GetMoney", (vm) => { vm.pushNumber(world.player.money ?? 0); return 1; });
@@ -500,7 +760,6 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
 
   // ------------------------------------------------------------------ more of the game, not running for this character
   fn("GetCursorMoney", zero);
-  fn("IsThreatWarningEnabled", nil);
   fn("UnitInBattleground", nil);
   fn("RequestBattlefieldPositions", nothing);
   fn("GetNumBattlefieldPositions", zero);
@@ -686,7 +945,16 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   installChatWindowApi(runtime, chatWindows);
   fn("UpdateSpells", nothing);
   fn("CanExitVehicle", nil);
-  new CombatLog().install(runtime, cvars);
+  (host.combatLog ?? new CombatLog()).install(runtime, cvars);
+  // The auto attack: AttackTarget toggles it on the target, StartAttack(unit) starts it, StopAttack stops it.
+  fn("AttackTarget", () => {
+    const melee = host.melee;
+    if (melee?.attacking !== undefined && melee.attacking === world.target) melee.stop();
+    else melee?.attack();
+    return 0;
+  });
+  fn("StartAttack", (vm) => { host.melee?.attack(unitAt(vm, 1)?.guid); return 0; });
+  fn("StopAttack", () => { host.melee?.stop(); return 0; });
   // Floating combat text follows this unit (the player, or the vehicle it drives).
   fn("CombatTextSetActiveUnit", nothing);
   // The world map's zoom (Milestone 2 draws the map).
@@ -771,9 +1039,173 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   installSkillApi(runtime, world, tables);
   installItemApi(runtime, {
     world, items: host.items, cache: host.itemCache, spells: host.spells, tables, characters, inventoryTypes: host.engine.inventoryTypes, inventory: host.inventory, cursor: host.cursor,
-    send: (opcode, payload) => host.send(opcode, payload),
+    send: (opcode, payload) => host.send(opcode, payload), ...(host.loot ? { loot: host.loot } : {}), ...(host.merchant ? { merchant: host.merchant } : {}),
   });
-  installCastApi(runtime, { casting: host.casting, spells: host.spells, inventory: host.inventory, cache: host.itemCache, send: (opcode, payload) => host.send(opcode, payload) });
+  // Logout (game menu), Exit Game and their countdown dialogs (src/world/Logout.ts).
+  const logout = host.logout;
+  fn("Logout", () => { logout?.request(false); return 0; });
+  fn("Quit", () => { logout?.request(true); return 0; });
+  fn("CancelLogout", () => { logout?.cancel(); return 0; });
+  fn("ForceLogout", () => { logout?.force(); return 0; });
+  fn("ForceQuit", () => { logout?.quitNow(); return 0; });
+  installCastApi(runtime, {
+    casting: host.casting, spells: host.spells, inventory: host.inventory, cache: host.itemCache, send: (opcode, payload) => host.send(opcode, payload), target: () => world.target,
+    sell: (item) => { if (!host.merchant?.open) return false; host.merchant.sell(item); return true; },
+  });
+  if (host.quests) installQuestApi(runtime, {
+    quests: host.quests, playerLevel: () => world.player.level,
+    header: (zoneOrSort) => (zoneOrSort > 0 ? characters.zoneName(zoneOrSort) : tables.questSortName(-zoneOrSort)) ?? "",
+    item: (entry) => {
+      const template = host.itemCache.get(entry);
+      const record = host.items.records.get(entry);
+      if (!record) void host.items.want([entry]);
+      return template && { name: template.name, icon: record?.icon ?? "", quality: template.quality,
+        link: `${itemQualityColor(template.quality).hex}|Hitem:${entry}:0:0:0:0:0:0:0:${world.player.level}|h[${template.name}]|h|r` };
+    },
+    send: (opcode, payload) => host.send(opcode, payload),
+    removeQuest: (slot) => host.send(OPCODES.CMSG_QUESTLOG_REMOVE_QUEST, Uint8Array.of(slot)),
+    player: () => ({
+      name: world.player.name, gender: world.player.gender,
+      race: characters.raceName(world.player.race, world.player.gender) ?? "", className: characters.className(world.player.classId, world.player.gender) ?? "",
+    }),
+  });
+  if (host.trainer) {
+    const format = (pattern: string, ...args: (string | number)[]) => {
+      const { lua } = runtime;
+      lua.getGlobal("format");
+      lua.pushString(pattern);
+      for (const arg of args) lua.push(arg);
+      lua.pcall(args.length + 1, 1);
+      const text = lua.toString(-1) ?? "";
+      lua.pop(1);
+      return text;
+    };
+    const spellText = {
+      spell: (id: number) => host.spells.records.get(id), text: (name: string) => runtime.globalString(name), format, player: world.player,
+      home: () => (world.home ? characters.zoneName(world.home.area) : undefined),
+    };
+    installTrainerApi(runtime, host.trainer, (id) => host.spells.records.get(id), () => world.player.level, (text) => personalize(text, {
+      name: world.player.name, gender: world.player.gender,
+      race: characters.raceName(world.player.race, world.player.gender) ?? "", className: characters.className(world.player.classId, world.player.gender) ?? "",
+    }), (record) => spellDescription(record, spellText));
+  }
+  // Death, release, the corpse run and resurrection (src/world/Death.ts); soulstones are not built.
+  const death = host.death;
+  if (death) {
+    fn("GetReleaseTimeRemaining", (vm) => { vm.pushNumber(death.releaseTimeRemaining()); return 1; });
+    fn("RepopMe", () => { death.repop(); return 0; });
+    fn("RetrieveCorpse", () => { death.retrieveCorpse(); return 0; });
+    fn("GetCorpseRecoveryDelay", (vm) => { vm.pushNumber(death.corpseRecoveryDelay()); return 1; });
+    fn("AcceptResurrect", () => { death.answerResurrect(true); return 0; });
+    fn("DeclineResurrect", () => { death.answerResurrect(false); return 0; });
+    fn("ResurrectGetOfferer", (vm) => { vm.push(death.offer?.name); return 1; });
+    fn("ResurrectHasSickness", nil);
+    fn("ResurrectHasTimer", (vm) => { vm.pushNumber(1); return 1; });
+    fn("AcceptXPLoss", () => { death.acceptSpiritHealer(); return 0; });
+    fn("CheckSpiritHealerDist", (vm) => { vm.pushNumber(1); return 1; });
+    // GetResSicknessDuration: how long resurrection sickness would last, as text, or nil without
+    // any: AzerothCore's defaults (Death.SicknessLevel 11) give none up to level 10, a minute per
+    // level above it, at most ten (Player::ResurrectPlayer).
+    fn("GetResSicknessDuration", (vm) => {
+      const level = world.player.level;
+      if (level <= 10) { vm.pushNil(); return 1; }
+      vm.getGlobal("SecondsToTime");
+      vm.pushNumber(Math.min(10, level - 10) * 60);
+      vm.pcall(1, 1);
+      return 1;
+    });
+    for (const name of ["HasSoulstone", "CanUseSoulstone", "CannotBeResurrected"]) fn(name, nil);
+    fn("UseSoulstone", () => { host.send(OPCODES.CMSG_SELF_RES, new Uint8Array(0)); return 0; });
+  }
+  // The world map (src/world/WorldMap.ts): which map is shown and where units stand on it.
+  const worldMap = new WorldMap({
+    areaName: (area) => characters.zoneName(area) ?? "", mapName: (map) => tables.mapName(map) ?? "",
+    player: () => { const at = host.position?.(); return at && { map: world.player.map, zone: world.player.zone, x: at.x, y: at.y }; },
+    emit: (event) => runtime.fireEvent(event),
+    explored: (area) => {
+      const bit = characters.exploreBit(area);
+      if (bit === undefined) return false;
+      return (((world.player.fields.get(F.PLAYER_EXPLORED_ZONES_1 + (bit >> 5)) ?? 0) >>> (bit & 31)) & 1) === 1;
+    },
+  }, tables.worldMapAreas, tables.worldMapOverlays);
+  fn("SetMapToCurrentZone", () => { worldMap.toCurrentZone(); return 0; });
+  fn("GetCurrentMapContinent", (vm) => { vm.pushNumber(worldMap.continent); return 1; });
+  fn("GetCurrentMapZone", (vm) => { vm.pushNumber(worldMap.zone); return 1; });
+  fn("GetCurrentMapAreaID", (vm) => { vm.pushNumber(worldMap.current()?.id ?? 0); return 1; });
+  // GetMapInfo: the map's file name (its pictures are Interface\WorldMap\<name>\<name>1..12), texture height.
+  fn("GetMapInfo", (vm) => { const area = worldMap.current(); if (!area) return 0; vm.pushString(area.file); vm.pushNumber(0); return 2; });
+  fn("GetMapContinents", (vm) => { const names = worldMap.continents(); for (const name of names) vm.pushString(name); return names.length; });
+  fn("GetMapZones", (vm) => { const zones = worldMap.zones(vm.toNumber(1) ?? 0); for (const zone of zones) vm.pushString(characters.zoneName(zone.area) ?? ""); return zones.length; });
+  fn("SetMapZoom", (vm) => { worldMap.zoom(vm.toNumber(1) ?? 0, vm.toNumber(2) ?? 0); return 0; });
+  fn("SetMapByID", (vm) => {
+    const id = vm.toNumber(1) ?? 0;
+    const area = worldMap.areas.find((each) => each.id === id);
+    if (area) {
+      const continent = [1, 0, 530, 571].indexOf(area.map) + 1;
+      worldMap.zoom(continent, area.area ? worldMap.zones(continent).indexOf(area) + 1 : 0);
+    }
+    return 0;
+  });
+  fn("ZoomOut", () => { worldMap.zoomOut(); return 0; });
+  // GetPlayerMapPosition(unit): x, y on the map shown (0, 0 off it). Only the player's own place is known.
+  fn("GetPlayerMapPosition", (vm) => {
+    const at = (vm.toString(1) ?? "").toLowerCase() === "player" ? host.position?.() : undefined;
+    const [x, y] = at ? worldMap.position(world.player.map, at.x, at.y) : [0, 0];
+    vm.pushNumber(x); vm.pushNumber(y);
+    return 2;
+  });
+  fn("GetCorpseMapPosition", (vm) => {
+    const corpse = host.death?.corpse()?.position;
+    const [x, y] = corpse ? worldMap.position(world.player.map, corpse.x, corpse.y) : [0, 0];
+    vm.pushNumber(x); vm.pushNumber(y);
+    return 2;
+  });
+  fn("GetDeathReleasePosition", (vm) => { vm.pushNumber(0); vm.pushNumber(0); return 2; });
+  fn("GetNumMapOverlays", (vm) => { vm.pushNumber(worldMap.overlays().length); return 1; });
+  // GetMapOverlayInfo(i): texture name, width, height, offset x, offset y, map point x, y.
+  fn("GetMapOverlayInfo", (vm) => {
+    const overlay = worldMap.overlays()[(vm.toNumber(1) ?? 0) - 1];
+    if (!overlay) return 0;
+    vm.pushString(overlay.texture);
+    for (const value of [overlay.width, overlay.height, overlay.offsetX, overlay.offsetY, overlay.pointX, overlay.pointY]) vm.pushNumber(value);
+    return 7;
+  });
+  for (const name of ["GetNumMapLandmarks", "GetNumDungeonMapLevels", "GetCurrentMapDungeonLevel"]) fn(name, (vm) => { vm.pushNumber(0); return 1; });
+  for (const name of ["GetMapLandmarkInfo", "UpdateMapHighlight", "SetDungeonMapLevel", "ProcessMapClick", "ClickLandmark"]) fn(name, () => 0);
+  // The player's arrow on the world map: the engine makes PlayerArrowFrame and PlayerArrowEffectFrame
+  // (CWorldMap::CreatePlayerArrowFrame, as WorldMapFrame.lua's comment says) and places them where the
+  // map's code asks. Made here as plain frames with the minimap's arrow; it does not turn with the
+  // facing yet. The mini world map (battlefield) arrow is not built.
+  installMacroConditions(runtime);
+  runtime.lua.run(`
+    function CreateWorldMapArrowFrame(parent)
+      local arrow = CreateFrame("Frame", "PlayerArrowFrame", parent)
+      arrow:SetWidth(28); arrow:SetHeight(28); arrow:SetFrameLevel(parent:GetFrameLevel() + 20)
+      local texture = arrow:CreateTexture(nil, "OVERLAY")
+      texture:SetAllPoints(arrow)
+      texture:SetTexture("Interface\\\\Minimap\\\\MinimapArrow")
+      arrow:Hide()
+      local effect = CreateFrame("Frame", "PlayerArrowEffectFrame", parent)
+      effect:SetWidth(28); effect:SetHeight(28)
+    end
+    function PositionWorldMapArrowFrame(point, relativeTo, relativePoint, x, y)
+      if not PlayerArrowFrame then return end
+      PlayerArrowFrame:ClearAllPoints()
+      PlayerArrowFrame:SetPoint(point, relativeTo, relativePoint, x, y)
+    end
+    function ShowWorldMapArrowFrame(show)
+      if not PlayerArrowFrame then return end
+      if show then PlayerArrowFrame:Show() else PlayerArrowFrame:Hide() end
+    end
+  `, "=engine world map arrow");
+  for (const name of ["CreateMiniWorldMapArrowFrame", "PositionMiniWorldMapArrowFrame", "ShowMiniWorldMapArrowFrame", "UpdateWorldMapArrowFrames"]) fn(name, () => 0);
+  // Battleground positions and quest points of interest on the map: none yet (no group, no POI data).
+  fn("GetNumBattlefieldPositions", (vm) => { vm.pushNumber(0); return 1; });
+  fn("GetBattlefieldPosition", (vm) => { vm.pushNumber(0); vm.pushNumber(0); vm.pushNil(); return 3; });
+  for (const name of ["GetNumBattlefieldFlagPositions", "GetNumBattlefieldVehicles", "GetNumQuestItemDrops"]) fn(name, (vm) => { vm.pushNumber(0); return 1; });
+  fn("GetBattlefieldMapIconScale", (vm) => { vm.pushNumber(1); return 1; });
+  for (const name of ["GetBattlefieldFlagPosition", "GetBattlefieldVehicleInfo", "QuestPOIUpdateIcons", "QuestPOIGetIconInfo", "QuestPOIGetQuestIDByVisibleIndex", "GetQuestPOILeaderBoard", "GetQuestLogItemDrop"]) fn(name, () => 0);
+  fn("GetQuestWorldMapAreaID", (vm) => { vm.pushNumber(0); return 1; });
   installStatsApi(runtime, { world, ratingPerPercent: (rating, level) => tables.ratingPerPercent(rating, level), hasOffHandWeapon: () => host.items.hasOffHandWeapon() });
 
   void cvars;

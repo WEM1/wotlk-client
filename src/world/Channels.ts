@@ -13,7 +13,7 @@
 import { OPCODES } from "../generated/protocol.ts";
 import { PacketReader } from "../net/PacketReader.ts";
 import { PacketWriter } from "../net/PacketWriter.ts";
-import type { WorldSession } from "../net/WorldSession.ts";
+import type { SessionPort } from "../net/WorldSession.ts";
 
 export const CHANNEL_FLAG = { initial: 0x1, zoneDependent: 0x2, global: 0x4, cityOnly: 0x10, guildRequired: 0x20000, lfg: 0x40000 } as const;
 const NOTICE = { 0x02: "YOU_JOINED", 0x03: "YOU_LEFT" } as const;
@@ -23,7 +23,7 @@ export interface JoinedChannel { number: number; name: string; zoneId: number }
 export interface EmoteText { id: number; token: string; texts: readonly (string | undefined)[] }
 
 export interface ChannelsHost {
-  readonly session: WorldSession;
+  readonly session: SessionPort;
   readonly player: { guid: bigint; name: string };
   emit(event: string, ...args: (string | number | undefined)[]): void;
   nameOf(guid: bigint): string | undefined;

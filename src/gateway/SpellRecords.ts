@@ -3,7 +3,7 @@
 // interface reads of them (GetSpellInfo, the spellbook, the action bar).
 //
 // Spell.dbc 3.3.5a (234 fields): 4 Attributes, 8 AttributesEx4, 28 CastingTimeIndex, 41 powerType, 42 manaCost,
-// 46 rangeIndex, 95-97 EffectApplyAuraName, 110-112 EffectMiscValue, 133 SpellIconID,
+// 46 rangeIndex, 47 speed (a missile's yards per second), 95-97 EffectApplyAuraName, 110-112 EffectMiscValue, 131 SpellVisual (the first of two), 133 SpellIconID,
 // 136 SpellName (localized), 153 Rank (localized). SpellIcon.dbc:
 // 1 path. SpellCastTimes.dbc: 1 base milliseconds. SpellRange.dbc: 1 min hostile, 3 max hostile.
 // SkillLineAbility.dbc: 1 skill line, 2 spell. SkillLine.dbc: 1 category, 3 name (localized).
@@ -21,7 +21,7 @@ import { Dbc } from "../data/Dbc.ts";
 import type { ClientLocale } from "../locale/ClientLocale.ts";
 import type { ClientFiles } from "./ClientFiles.ts";
 
-const SPELL = { attributes: 4, attributesEx4: 8, castTime: 28, powerType: 41, manaCost: 42, range: 46, aura: 95, misc: 110, icon: 133, name: 136, rank: 153 } as const;
+const SPELL = { attributes: 4, attributesEx4: 8, castTime: 28, powerType: 41, manaCost: 42, range: 46, speed: 47, aura: 95, misc: 110, visual: 131, icon: 133, name: 136, rank: 153, auraVision: 221, school: 225 } as const;
 const TEXT = {
   recovery: 29, categoryRecovery: 30, procChance: 35, procCharges: 36, duration: 40, stack: 49, effect: 71, dieSides: 74,
   pointsPerLevel: 77, basePoints: 80, radius: 92, amplitude: 98, multiple: 101, chain: 104, trigger: 116, perComboPoint: 119,
@@ -29,6 +29,8 @@ const TEXT = {
 } as const;
 /** SPELL_AURA_MOD_SHAPESHIFT: the effect's misc value is the form (SpellShapeshiftForm.dbc). */
 const AURA_SHAPESHIFT = 36;
+/** SPELL_AURA_MOD_STEALTH_DETECT and SPELL_AURA_MOD_INVISIBILITY_DETECT: their state kits show only to who shares the vision. */
+const AURA_STEALTH_DETECT = 17, AURA_INVISIBILITY_DETECT = 19;
 
 export interface SpellRecord {
   id: number;
@@ -38,6 +40,8 @@ export interface SpellRecord {
   attributes: number;
   /** AttributesEx4 (0x8000: not in the spellbook). */
   attributesEx4: number;
+  /** SchoolMask (field 225): 1 physical, 2 holy, 4 fire, 8 nature, 16 frost, 32 shadow, 64 arcane. */
+  school: number;
   powerType: number;
   manaCost: number;
   /** Milliseconds. */
@@ -46,6 +50,16 @@ export interface SpellRecord {
   maxRange: number;
   /** The shapeshift form the spell puts on (stances, druid forms), 0 for none. */
   shapeshiftForm: number;
+  /** What it shows (SpellVisual.dbc), 0 for nothing. */
+  visual: number;
+  /** A missile's speed in yards per second; 0: the spell hits at once. */
+  speed: number;
+  /**
+   * The aura vision its state kit needs of the player (PLAYER_FIELD_BYTES2 byte 3), 0 for anyone:
+   * bit RequiredAuraVision − 1 (field 221), 0x20 for a stealth detection effect, 0x40 for an
+   * invisibility detection of type 0 or 10 (the client's 0x7fe3e0, as Onixaz/benilla-wotlk traced it).
+   */
+  auraVision: number;
   /** The skill lines that teach it, with each line's category and name. */
   skillLines: { id: number; category: number; name: string }[];
   /** What the spell's description refers to ($s1, $d, $h, …). */
@@ -106,11 +120,15 @@ export class SpellRecords {
         icon: iconRow === undefined ? "" : t.icons.string(iconRow, 1),
         attributes: t.spells.u32(row, SPELL.attributes),
         attributesEx4: t.spells.u32(row, SPELL.attributesEx4),
+        school: t.spells.u32(row, SPELL.school),
         powerType: t.spells.i32(row, SPELL.powerType),
         manaCost: t.spells.u32(row, SPELL.manaCost),
         castTime: castRow === undefined ? 0 : t.castTimes.i32(castRow, 1),
         minRange: rangeRow === undefined ? 0 : t.ranges.f32(rangeRow, 1),
         maxRange: rangeRow === undefined ? 0 : t.ranges.f32(rangeRow, 3),
+        visual: t.spells.u32(row, SPELL.visual),
+        speed: t.spells.f32(row, SPELL.speed),
+        auraVision: auraVision(t.spells, row),
         shapeshiftForm: [0, 1, 2].map((effect) => t.spells.u32(row, SPELL.aura + effect) === AURA_SHAPESHIFT ? t.spells.i32(row, SPELL.misc + effect) : 0)
           .find((form) => form > 0) ?? 0,
         skillLines: (t.linesBySpell.get(id) ?? []).flatMap((line) => {
@@ -173,4 +191,16 @@ export class SpellRecords {
     }
     return tables;
   }
+}
+
+/** The aura vision a spell's state kit needs (SpellRecord.auraVision). */
+function auraVision(spells: Dbc, row: number): number {
+  const required = spells.u32(row, SPELL.auraVision);
+  let mask = required > 0 && required <= 8 ? 1 << (required - 1) : 0;
+  for (let effect = 0; effect < 3; effect++) {
+    const aura = spells.u32(row, SPELL.aura + effect), misc = spells.i32(row, SPELL.misc + effect);
+    if (aura === AURA_STEALTH_DETECT) mask |= 0x20;
+    else if (aura === AURA_INVISIBILITY_DETECT && (misc === 0 || misc === 10)) mask |= 0x40;
+  }
+  return mask;
 }

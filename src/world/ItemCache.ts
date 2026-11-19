@@ -10,7 +10,7 @@
 import { ITEM_SPELL_TRIGGERS as TRIGGER, OPCODES } from "../generated/protocol.ts";
 import { PacketReader } from "../net/PacketReader.ts";
 import { PacketWriter } from "../net/PacketWriter.ts";
-import type { WorldSession } from "../net/WorldSession.ts";
+import type { SessionPort } from "../net/WorldSession.ts";
 
 export interface ItemStat { type: number; value: number }
 export interface ItemDamage { min: number; max: number; school: number }
@@ -150,7 +150,7 @@ export function parseItemTemplate(payload: Uint8Array): ItemTemplate | { entry: 
 }
 
 export interface ItemCacheHost {
-  readonly session: WorldSession;
+  readonly session: SessionPort;
   emit(event: string, ...args: (string | number | undefined)[]): void;
   /** A template arrived (before GET_ITEM_INFO_RECEIVED): what it refers to can be fetched. */
   described?(template: ItemTemplate): void;

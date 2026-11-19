@@ -25,7 +25,7 @@ const TITLE = { name: 2, femaleName: 19, bit: 36 } as const;
 
 export const WORLD_TABLE_FILES = ["PaperDollItemFrame.dbc", "Languages.dbc", "Map.dbc", "TalentTab.dbc", "SpellIcon.dbc", "SpellShapeshiftForm.dbc", "gtCombatRatings.dbc",
   "ChatChannels.dbc", "EmotesText.dbc", "EmotesTextData.dbc", "CharTitles.dbc", "ItemClass.dbc", "ItemSubClass.dbc",
-  "SkillLine.dbc", "SkillLineCategory.dbc", "SkillRaceClassInfo.dbc"] as const;
+  "SkillLine.dbc", "SkillLineCategory.dbc", "SkillRaceClassInfo.dbc", "FactionTemplate.dbc", "Faction.dbc", "CreatureType.dbc", "QuestSort.dbc", "WorldMapArea.dbc", "WorldMapOverlay.dbc"] as const;
 type WorldTableFile = (typeof WORLD_TABLE_FILES)[number];
 
 /**
@@ -54,6 +54,14 @@ export class WorldTables {
   readonly #locale: ClientLocale;
   readonly #slots = new Map<string, InventorySlot>();
   readonly #languages: Dbc;
+  readonly #factions: Dbc;
+  readonly #factionNames: Dbc;
+  readonly #creatureTypes: Dbc;
+  readonly #questSorts: Dbc;
+  /** WorldMapArea.dbc, for the world map (src/world/WorldMap.ts). */
+  readonly worldMapAreas: Dbc;
+  /** WorldMapOverlay.dbc: a zone map's painted areas, shown once explored. */
+  readonly worldMapOverlays: Dbc;
   readonly #maps: Dbc;
   readonly #talentTabs: Dbc;
   readonly #icons: Dbc;
@@ -72,6 +80,12 @@ export class WorldTables {
   constructor(locale: ClientLocale, tables: Readonly<Record<WorldTableFile, Dbc>>) {
     this.#locale = locale;
     this.#languages = tables["Languages.dbc"];
+    this.#factions = tables["FactionTemplate.dbc"];
+    this.#factionNames = tables["Faction.dbc"];
+    this.#creatureTypes = tables["CreatureType.dbc"];
+    this.#questSorts = tables["QuestSort.dbc"];
+    this.worldMapAreas = tables["WorldMapArea.dbc"];
+    this.worldMapOverlays = tables["WorldMapOverlay.dbc"];
     this.#maps = tables["Map.dbc"];
     this.#talentTabs = tables["TalentTab.dbc"];
     this.#icons = tables["SpellIcon.dbc"];
@@ -227,6 +241,49 @@ export class WorldTables {
   iconPath(id: number): string | undefined {
     const row = this.#icons.row(id);
     return row === undefined ? undefined : this.#icons.string(row, 1);
+  }
+
+  /** FactionTemplate.dbc (3.3.5a): faction 1, own group mask 3, friend groups 4, enemy groups 5, enemy factions 6..9, friend factions 10..13. */
+  template(id: number): { faction: number; group: number; friendGroups: number; enemyGroups: number; enemies: number[]; friends: number[] } | undefined {
+    const table = this.#factions;
+    const row = table.row(id);
+    if (row === undefined) return undefined;
+    const field = (index: number) => table.u32(row, index);
+    return {
+      faction: field(1), group: field(3), friendGroups: field(4), enemyGroups: field(5),
+      enemies: [6, 7, 8, 9].map(field).filter(Boolean), friends: [10, 11, 12, 13].map(field).filter(Boolean),
+    };
+  }
+
+  /** Faction.dbc (3.3.5a): 1 reputation index (-1: none), 23 name (localized). */
+  faction(id: number): { name: string; reputationIndex: number } | undefined {
+    const row = this.#factionNames.row(id);
+    if (row === undefined) return undefined;
+    return { name: this.#factionNames.localized(row, 23, this.#locale), reputationIndex: this.#factionNames.i32(row, 1) };
+  }
+
+  /** QuestSort.dbc (3.3.5a): 1 name (localized), the quest log's header for a negative zone-or-sort. */
+  questSortName(id: number): string | undefined {
+    const row = this.#questSorts.row(id);
+    return row === undefined ? undefined : this.#questSorts.localized(row, 1, this.#locale) || undefined;
+  }
+
+  /** CreatureType.dbc (3.3.5a): 1 name (localized), "Wildtier", "Humanoid", … */
+  creatureTypeName(id: number): string | undefined {
+    const row = this.#creatureTypes.row(id);
+    return row === undefined ? undefined : this.#creatureTypes.localized(row, 1, this.#locale) || undefined;
+  }
+
+  /** Map.dbc's directory (field 1), the folder of the map's files under World\Maps. */
+  mapDirectory(id: number): string | undefined {
+    const row = this.#maps.row(id);
+    return row === undefined ? undefined : this.#maps.string(row, 1);
+  }
+
+  /** Map.dbc's instance type (field 2): 0 none, 1 party dungeon, 2 raid, 3 battleground, 4 arena. */
+  instanceType(id: number): number | undefined {
+    const row = this.#maps.row(id);
+    return row === undefined ? undefined : this.#maps.u32(row, 2);
   }
 
   mapName(id: number): string | undefined {

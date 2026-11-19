@@ -67,6 +67,8 @@ export class UiRuntime {
   readonly #methods = new Map<string, Map<string, Method>>();
   readonly #metatables = new Map<ObjectType, number>();
   readonly #eventFrames = new Map<string, Frame[]>();
+  /** Told about every event fired, before the frames get it (the automation's event log). */
+  readonly eventObservers = new Set<(event: string, args: readonly ScriptArg[]) => void>();
   /** Report errors here as they happen (the console in the browser, the test in Node). */
   onError: ((error: UiError) => void) | undefined;
 
@@ -85,6 +87,11 @@ export class UiRuntime {
     let table = this.#methods.get(ancestor);
     if (!table) this.#methods.set(ancestor, (table = new Map()));
     table.set(name, method as unknown as Method);
+  }
+
+  /** Every method name defined for some object type (the API gap scan). */
+  methodNames(): Set<string> {
+    return new Set([...this.#methods.values()].flatMap((table) => [...table.keys()]));
   }
 
   /** Builds the method table and metatable of every type; call once after all `defineMethod`s. */
@@ -189,9 +196,16 @@ export class UiRuntime {
     frame.parent = parent;
     if (parent) {
       parent.children.push(frame);
-      // A child is drawn above its parent: at least one level higher, in the parent's strata.
-      frame.strata = parent.strata;
-      frame.level = Math.max(frame.level, parent.level + 1);
+      // A child is drawn above its parent: at least one level higher, in the parent's strata. Its own
+      // children come along (strata and level), as SetFrameLevel moves them: a scroll frame that
+      // QuestLogFrame reparents keeps its scroll child above it.
+      const strata = frame.strata;
+      const carry = (each: Frame) => {
+        each.strata = parent.strata;
+        for (const child of each.children) if (child.strata === strata) carry(child);
+      };
+      if (strata !== parent.strata) carry(frame);
+      this.setFrameLevel(frame, Math.max(frame.level, parent.level + 1));
     }
   }
 
@@ -370,6 +384,7 @@ export class UiRuntime {
 
   /** Delivers an event to every frame registered for it, in registration order. */
   fireEvent(event: string, ...args: ScriptArg[]): void {
+    for (const observe of this.eventObservers) observe(event, args);
     for (const frame of [...(this.#eventFrames.get(event) ?? [])]) {
       if (frame.events.has(event)) this.callScript(frame, "OnEvent", event, ...args);
     }

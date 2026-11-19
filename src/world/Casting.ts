@@ -43,47 +43,145 @@ export interface CastingHost {
   load?(spellIds: number[], itemIds: number[]): Promise<void>;
   emit(event: string, ...args: (string | number | undefined)[]): void;
   now(): number;
+  /** The selected unit: its casts reach the interface as "target" (its cast bar). */
+  target?(): bigint | undefined;
+  /** Asks for spell records (another unit's channel names its spell). */
+  want?(spellIds: number[]): Promise<void>;
+  /** A cast for the combat log: SPELL_CAST_START or SPELL_CAST_SUCCESS by any caster, at its first target. */
+  logCast?(event: "SPELL_CAST_START" | "SPELL_CAST_SUCCESS", caster: bigint, target: bigint | undefined, spellId: number): void;
 }
 
 export class Casting {
   readonly #host: CastingHost;
   cast: Cast | undefined;
   #castIds = 0;
+  /** Each unit's channel in progress (the player's too). */
+  readonly #channels = new Map<bigint, Cast>();
+
+  /** The player's channel in progress. */
+  get channel(): Cast | undefined {
+    return this.#channels.get(this.#host.player.guid);
+  }
+
+  /** A unit's channel in progress. */
+  channelOf(guid: bigint): Cast | undefined {
+    return this.#channels.get(guid);
+  }
   readonly #spellCooldowns = new Map<number, Cooldown>();
   readonly #categoryCooldowns = new Map<number, Cooldown>();
   #global: (Cooldown & { category: number }) | undefined;
   /** The item spell a cast was sent for, whose template cooldowns apply when it goes off. */
   #pendingItemSpells = new Map<number, ItemSpell>();
+  /** Other units' casts with a cast time, by caster: the target's cast bar reads them. */
+  readonly #others = new Map<bigint, Cast>();
+
+  /** A unit's cast in progress (the player's own, or another unit's). */
+  castOf(guid: bigint): Cast | undefined {
+    return guid === this.#host.player.guid ? this.cast : this.#others.get(guid);
+  }
 
   constructor(host: CastingHost) {
     this.#host = host;
     const { session } = host;
     const mine = (reader: PacketReader) => readPackedGuid(reader) === host.player.guid;
+    // SMSG_SPELL_START and SMSG_SPELL_GO: the item or caster, the caster, cast count, spell, flags,
+    // then the cast time (start) or a time and the hit and miss lists (go; AzerothCore SendSpellGo).
     session.on(OPCODES.SMSG_SPELL_START, (packet) => {
       const reader = new PacketReader(packet.payload);
       readPackedGuid(reader); // the item, or the caster
-      if (!mine(reader)) return;
+      const caster = readPackedGuid(reader);
       reader.u8(); // cast count
       const spellId = reader.u32();
       reader.u32(); // cast flags
       const castTime = reader.i32();
+      host.logCast?.("SPELL_CAST_START", caster, castTarget(reader), spellId);
       if (castTime <= 0) return;
       const now = host.now();
+      if (caster !== host.player.guid) {
+        const cast = { castId: ++this.#castIds, spellId, start: now, end: now + castTime };
+        this.#others.set(caster, cast);
+        if (caster === host.target?.()) this.#event("UNIT_SPELLCAST_START", spellId, cast.castId, "target");
+        return;
+      }
       this.cast = { castId: ++this.#castIds, spellId, start: now, end: now + castTime };
       this.#event("UNIT_SPELLCAST_START", spellId, this.cast.castId);
     });
     session.on(OPCODES.SMSG_SPELL_GO, (packet) => {
       const reader = new PacketReader(packet.payload);
       readPackedGuid(reader);
-      if (!mine(reader)) return;
+      const caster = readPackedGuid(reader);
       reader.u8();
       const spellId = reader.u32();
+      reader.u32(); reader.u32(); // flags, time
+      const hits = reader.remaining >= 1 ? reader.u8() : 0;
+      const first = hits > 0 && reader.remaining >= 8 ? reader.u64() : undefined;
+      host.logCast?.("SPELL_CAST_SUCCESS", caster, first, spellId);
+      if (caster !== host.player.guid) {
+        const cast = this.#others.get(caster);
+        if (cast?.spellId === spellId) {
+          this.#others.delete(caster);
+          if (caster === host.target?.()) {
+            this.#event("UNIT_SPELLCAST_SUCCEEDED", spellId, cast.castId, "target");
+            this.#event("UNIT_SPELLCAST_STOP", spellId, cast.castId, "target");
+          }
+        }
+        return;
+      }
       const cast = this.cast?.spellId === spellId ? this.cast : undefined;
       const castId = cast?.castId ?? ++this.#castIds;
       if (cast) this.cast = undefined;
       this.#event("UNIT_SPELLCAST_SUCCEEDED", spellId, castId);
       if (cast) this.#event("UNIT_SPELLCAST_STOP", spellId, castId);
       this.#startCooldowns(spellId);
+    });
+    // Channels (AzerothCore Spell::SendChannelStart / SendChannelUpdate): MSG_CHANNEL_START the
+    // caster (packed GUID), the spell u32 and the duration i32 (ms); MSG_CHANNEL_UPDATE the caster
+    // and the time left u32, 0 when it ends (done, broken or cancelled). The channel bars read them
+    // through UnitChannelInfo and the UNIT_SPELLCAST_CHANNEL_* events, for the player and the target.
+    const channelUnit = (caster: bigint) => (caster === host.player.guid ? "player" : caster === host.target?.() ? "target" : undefined);
+    session.on(OPCODES.MSG_CHANNEL_START, (packet) => {
+      const reader = new PacketReader(packet.payload);
+      const caster = readPackedGuid(reader);
+      const spellId = reader.u32();
+      const duration = reader.i32();
+      const now = host.now();
+      const channel = { castId: ++this.#castIds, spellId, start: now, end: now + Math.max(0, duration) };
+      this.#channels.set(caster, channel);
+      const fire = () => {
+        const unit = channelUnit(caster);
+        if (unit && this.#channels.get(caster) === channel) this.#event("UNIT_SPELLCAST_CHANNEL_START", spellId, channel.castId, unit);
+      };
+      if (host.spell(spellId) || !host.want) fire();
+      else void host.want([spellId]).then(fire, () => undefined);
+    });
+    session.on(OPCODES.MSG_CHANNEL_UPDATE, (packet) => {
+      const reader = new PacketReader(packet.payload);
+      const caster = readPackedGuid(reader);
+      const left = reader.u32();
+      const channel = this.#channels.get(caster);
+      if (!channel) return;
+      const unit = channelUnit(caster);
+      if (left === 0) {
+        this.#channels.delete(caster);
+        if (unit) this.#event("UNIT_SPELLCAST_CHANNEL_STOP", channel.spellId, channel.castId, unit);
+        return;
+      }
+      channel.end = host.now() + left;
+      if (unit) this.#event("UNIT_SPELLCAST_CHANNEL_UPDATE", channel.spellId, channel.castId, unit);
+    });
+    // Another unit's cast broken off (SMSG_SPELL_FAILED_OTHER: packed caster, count, spell, reason).
+    session.on(OPCODES.SMSG_SPELL_FAILED_OTHER, (packet) => {
+      const reader = new PacketReader(packet.payload);
+      const caster = readPackedGuid(reader);
+      reader.u8();
+      const spellId = reader.u32();
+      const cast = this.#others.get(caster);
+      if (!cast || cast.spellId !== spellId) return;
+      this.#others.delete(caster);
+      if (caster === host.target?.()) {
+        this.#event("UNIT_SPELLCAST_INTERRUPTED", spellId, cast.castId, "target");
+        this.#event("UNIT_SPELLCAST_STOP", spellId, cast.castId, "target");
+      }
     });
     session.on(OPCODES.SMSG_SPELL_FAILURE, (packet) => {
       const reader = new PacketReader(packet.payload);
@@ -195,12 +293,19 @@ export class Casting {
     if (recovery > 0 || categoryRecovery > 0) this.#changed();
   }
 
-  #event(event: string, spellId: number, castId: number): void {
+  #event(event: string, spellId: number, castId: number, unit = "player"): void {
     const record = this.#host.spell(spellId);
-    this.#host.emit(event, "player", record?.name ?? "", record?.rank ?? "", castId);
+    this.#host.emit(event, unit, record?.name ?? "", record?.rank ?? "", castId);
   }
 
   #changed(): void {
     for (const event of ["SPELL_UPDATE_COOLDOWN", "ACTIONBAR_UPDATE_COOLDOWN", "BAG_UPDATE_COOLDOWN"]) this.#host.emit(event);
   }
+}
+
+/** SpellCastTargets' unit, if the cast names one (mask 0x2 unit, then its packed GUID). */
+function castTarget(reader: PacketReader): bigint | undefined {
+  if (reader.remaining < 4) return undefined;
+  const mask = reader.u32();
+  return mask & 0x2 && reader.remaining >= 1 ? readPackedGuid(reader) : undefined;
 }

@@ -16,7 +16,7 @@
 import { OPCODES, SPELL_CAST_RESULTS } from "../generated/protocol.ts";
 import { PacketReader } from "../net/PacketReader.ts";
 import { PacketWriter } from "../net/PacketWriter.ts";
-import type { WorldSession } from "../net/WorldSession.ts";
+import type { SessionPort } from "../net/WorldSession.ts";
 import type { SpellRecord } from "../gateway/SpellRecords.ts";
 import { referencedSpells } from "./SpellText.ts";
 
@@ -39,12 +39,14 @@ export interface TalentTabInfo { name: string; icon: string; order: number }
 const RESULT_NAMES: ReadonlyMap<number, string> = new Map(Object.entries(SPELL_CAST_RESULTS).map(([name, code]) => [code, name]));
 
 export interface SpellsHost {
-  readonly session: WorldSession;
+  readonly session: SessionPort;
   emit(event: string, ...args: (string | number | undefined)[]): void;
   /** A client string by name, once the interface runs. */
   text(name: string): string | undefined;
   /** A cast was sent (the global cooldown starts). */
   castSent?(id: number): void;
+  /** The selected unit, which a cast names as its target (the server checks it per spell). */
+  target?(): bigint | undefined;
 }
 
 export class Spells {
@@ -221,8 +223,17 @@ export class Spells {
   }
 
   /** CMSG_CAST_SPELL on the player (target mask 0); a spell that needs a target answers SMSG_CAST_FAILED. */
+  /**
+   * CMSG_CAST_SPELL: cast count, spell, cast flags 0, then SpellCastTargets: the selected unit
+   * (TARGET_FLAG_UNIT 0x2 and its packed GUID) where there is one, else none (mask 0, the caster).
+   * The server picks each effect's own targets from that (AzerothCore Spell::SelectSpellTargets).
+   */
   cast(id: number): void {
-    this.#host.session.send(OPCODES.CMSG_CAST_SPELL, new PacketWriter().u8(this.nextCastCount()).u32(id).u8(0).u32(0).toUint8Array());
+    const target = this.#host.target?.();
+    const packet = new PacketWriter().u8(this.nextCastCount()).u32(id).u8(0);
+    if (target !== undefined) packet.u32(0x2).packedGuid(target);
+    else packet.u32(0);
+    this.#host.session.send(OPCODES.CMSG_CAST_SPELL, packet.toUint8Array());
     this.#host.castSent?.(id);
   }
 

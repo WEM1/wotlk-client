@@ -105,3 +105,11 @@ test("format takes the client's positional arguments", async () => {
     ui.runtime.close();
   }
 });
+
+test("strlenutf8 counts characters, not bytes", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const ui = createInterface();
+  ui.runtime.lua.run('RESULT = strlenutf8("Grüße") .. "," .. strlenutf8("") .. "," .. #"Grüße"', "=test");
+  ui.runtime.lua.getGlobal("RESULT");
+  assert.equal(ui.runtime.lua.toString(-1), "5,0,7");
+});

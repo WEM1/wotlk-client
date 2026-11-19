@@ -24,6 +24,10 @@ export interface CastApiHost {
   readonly inventory: Inventory;
   readonly cache: ItemCache;
   send(opcode: number, payload: Uint8Array): void;
+  /** The selected unit's GUID (its cast bar). */
+  target?(): bigint | undefined;
+  /** With a vendor's window open a bag item is sold instead of used (answers whether it was). */
+  sell?(item: bigint): boolean;
 }
 
 /** CMSG_USE_ITEM on the caster itself (target mask 0), no glyph, no cast flags. */
@@ -58,6 +62,7 @@ export function installCastApi(runtime: UiRuntime, host: CastApiHost): void {
   /** Use an item where it lies: put it on if it can be worn (from a bag), else cast its use spell. */
   const use = (location: ItemLocation) => {
     const item = itemAt(location);
+    if (item && "bag" in location && host.sell?.(item.guid)) return;
     const template = item && cache.get(item.entry);
     const position = serverPosition(location);
     if (!item || !template || !position) return;
@@ -76,14 +81,26 @@ export function installCastApi(runtime: UiRuntime, host: CastApiHost): void {
 
   // name, rank, display name, icon, start (ms), end (ms), trade skill, cast id, not interruptible
   fn("UnitCastingInfo", (vm) => {
-    const cast = (vm.toString(1) ?? "").toLowerCase() === "player" ? casting.cast : undefined;
+    const token = (vm.toString(1) ?? "").toLowerCase();
+    const target = host.target?.();
+    const cast = token === "player" ? casting.cast : token === "target" && target !== undefined ? casting.castOf(target) : undefined;
     const record = cast && spells.records.get(cast.spellId);
     if (!cast || !record) return 0;
     vm.pushString(record.name); vm.pushString(record.rank); vm.pushString(record.name); vm.pushString(record.icon);
     vm.pushNumber(cast.start); vm.pushNumber(cast.end); vm.pushNil(); vm.pushNumber(cast.castId); vm.pushNil();
     return 9;
   });
-  fn("UnitChannelInfo", () => 0);
+  // name, rank, display name, icon, start (ms), end (ms), trade skill, not interruptible
+  fn("UnitChannelInfo", (vm) => {
+    const token = (vm.toString(1) ?? "").toLowerCase();
+    const target = host.target?.();
+    const channel = token === "player" ? casting.channel : token === "target" && target !== undefined ? casting.channelOf(target) : undefined;
+    const record = channel && spells.records.get(channel.spellId);
+    if (!channel || !record) return 0;
+    vm.pushString(record.name); vm.pushString(record.rank); vm.pushString(record.name); vm.pushString(record.icon);
+    vm.pushNumber(channel.start); vm.pushNumber(channel.end); vm.pushNil(); vm.pushNil();
+    return 8;
+  });
   fn("SpellStopCasting", (vm) => {
     const cast = casting.cast;
     if (!cast) { vm.pushNil(); return 1; }

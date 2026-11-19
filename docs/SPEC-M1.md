@@ -213,3 +213,22 @@ Each with a recommendation:
 4. **Test account:** a dedicated AzerothCore account for automated browser checks, so tests can log
    in without your password. You create it, or approve that I create it in the auth database.
    *Recommended*; without it you do the login step of each check yourself.
+
+## 9. Acceptance status (19 Nov 2026)
+
+Checked in the running browser against the local AzerothCore with the agent tools (`tools/agent.ts`,
+`tools/check-text.ts`), plus `npm test`.
+
+| Criterion | Status |
+| --- | --- |
+| 1. deDE: every visible text German | Passes `tools/check-text.ts` (login, character select, world, character window, spellbook, bags, game menu): no enGB text. Texts that are not client strings are server or DBC data (names, zones, spells) and AzerothCore's English message of the day. |
+| 2. The same in enGB | Passes: no deDE text. |
+| 3. Language switch on the login screen and in the world, no page reload | Works: on the glue screens at once; in the world through the client's Exit Game dialog (Cancel keeps the language). Account name kept. |
+| 4. No Cyrillic, no `ruRU`/`esES`/`esMX` | None in the code. Remaining matches: this document, and the tests that prove these locales are rejected (`tests/client-locale.test.ts`, `tests/gateway-files.test.ts`). |
+| 5. Type check and tests | Pass (102 tests, 2 of them live). |
+| 6. Performance | Login screen 267–335 ms (target 3 s, warm caches); world interface 1.1 s after the server's confirmation (target 5 s); idle in the world: no long task over 75 s, frame work median 2.1 ms, maximum 4.8 ms (target: no frame over 50 ms). Measured on this machine with `node tools/agent.ts perf`. |
+
+Error paths: wrong password, gateway down, authserver down, worldserver down at login and while in
+the world all end in the client's own dialog. Logout (countdown, cancel), Exit Game and Exit Now work.
+
+Open: decision 8.3 (German server DBCs for AzerothCore) is still the owner's.

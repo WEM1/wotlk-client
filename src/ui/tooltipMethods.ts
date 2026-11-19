@@ -4,7 +4,9 @@
 //
 // Item, spell, unit and other content setters (SetInventoryItem, SetSpell, SetUnit, …) fill the lines
 // from game data through a provider the world registers (setTooltipContent); setters without one
-// leave the tooltip empty. A filled tooltip shows itself, as the engine's setters do.
+// leave the tooltip empty. A filled tooltip shows itself, as the engine's setters do, and then tells
+// its scripts: OnTooltipSetItem, OnTooltipSetSpell or OnTooltipSetUnit (FrameXML recolours a
+// mouseover unit's name there, GameTooltip.xml). Replaced or cleared content fires OnTooltipCleared.
 
 import type { Lua } from "../lua/Lua.ts";
 import { FontString, Frame, type FramePoint } from "./objects.ts";
@@ -73,12 +75,28 @@ export interface TooltipContent {
   returns?: (string | number | boolean | undefined)[];
   /** GameTooltip:GetItem's answer while this content is shown. */
   item?: { name: string; link: string };
+  /** The content is an equipped item (IsEquippedItem; the item comparison skips it). */
+  equipped?: boolean;
+  /** GetUnit's and IsUnit's answer: the unit's name and the token it was set by. */
+  unit?: { name: string; token: string; guid: bigint };
+  /** The spell shown (GetSpell): its name and rank. */
+  spell?: { name: string; rank: string };
+  /** The `$parentStatusBar` health bar under a unit's lines. */
+  statusBar?: { min: number; max: number; value: number };
+  /** A sell price (copper) the tooltip adds through its OnTooltipAddMoney script (a vendor is open). */
+  money?: number;
 }
 
 /** A content setter's data source: the setter's arguments (from stack index 2) to content, or nothing. */
 export type TooltipProvider = (vm: Lua) => TooltipContent | undefined;
 
 const PROVIDERS = new WeakMap<UiRuntime, Map<string, TooltipProvider>>();
+/** Which unit a token names now (IsUnit compares with it); the world registers it. */
+const UNIT_GUIDS = new WeakMap<UiRuntime, (token: string) => bigint | undefined>();
+
+export function setTooltipUnits(runtime: UiRuntime, guidOf: (token: string) => bigint | undefined): void {
+  UNIT_GUIDS.set(runtime, guidOf);
+}
 
 /** The world's data for a content setter (SetInventoryItem, SetHyperlink, …). */
 export function setTooltipContent(runtime: UiRuntime, setter: string, provider: TooltipProvider): void {
@@ -98,12 +116,15 @@ interface TooltipState {
   minimumWidth: number;
   padding: number;
   item: { name: string; link: string } | undefined;
+  equipped: boolean;
+  unit: { name: string; token: string; guid: bigint } | undefined;
+  spell: { name: string; rank: string } | undefined;
 }
 
 function stateOf(tip: Frame): TooltipState {
   let state = tip.state.get("tooltip") as TooltipState | undefined;
   if (!state) {
-    state = { owner: undefined, anchor: "ANCHOR_NONE", x: 0, y: 0, lines: 0, wrapped: new Set(), minimumWidth: 0, padding: 0, item: undefined };
+    state = { owner: undefined, anchor: "ANCHOR_NONE", x: 0, y: 0, lines: 0, wrapped: new Set(), minimumWidth: 0, padding: 0, item: undefined, equipped: false, unit: undefined, spell: undefined };
     tip.state.set("tooltip", state);
   }
   return state;
@@ -158,8 +179,24 @@ export function installTooltipMethods(runtime: UiRuntime, hooks: CreateHooks, la
     runtime.setShown(fontString, true);
   };
 
+  const statusBar = (tip: Frame): Frame | undefined => {
+    if (!tip.name) return undefined;
+    runtime.lua.getGlobal(`${tip.name}StatusBar`);
+    const object = runtime.objectAt(-1);
+    runtime.lua.pop(1);
+    return object instanceof Frame ? object : undefined;
+  };
+
+  /** Empties the lines and forgets what they showed (item, unit, spell); the health bar hides. */
   const clear = (tip: Frame) => {
     const state = stateOf(tip);
+    const had = state.lines > 0 || state.item !== undefined || state.unit !== undefined || state.spell !== undefined;
+    state.item = undefined;
+    state.equipped = false;
+    state.unit = undefined;
+    state.spell = undefined;
+    const bar = statusBar(tip);
+    if (bar?.shown) runtime.setShown(bar, false);
     for (let index = 1; index <= state.lines; index++) {
       for (const fontString of line(tip, index) ?? []) {
         fontString.text = "";
@@ -173,6 +210,7 @@ export function installTooltipMethods(runtime: UiRuntime, hooks: CreateHooks, la
     }
     state.wrapped.clear();
     state.lines = 0;
+    if (had) runtime.callScript(tip, "OnTooltipCleared");
   };
 
   /** Size to the text and stand where the owner's anchor type says. */
@@ -220,7 +258,6 @@ export function installTooltipMethods(runtime: UiRuntime, hooks: CreateHooks, la
     const state = stateOf(tip);
     const owner = runtime.resolveObject(2);
     clear(tip);
-    state.item = undefined;
     state.owner = owner instanceof Frame ? owner : undefined;
     state.anchor = (vm.toString(3) ?? "ANCHOR_LEFT").toUpperCase();
     state.x = vm.toNumber(4) ?? 0;
@@ -232,7 +269,7 @@ export function installTooltipMethods(runtime: UiRuntime, hooks: CreateHooks, la
   def("GetOwner", (tip) => { runtime.pushObject(stateOf(tip).owner); return 1; });
   def("IsOwned", (tip, vm) => { vm.push(stateOf(tip).owner !== undefined && runtime.resolveObject(2) === stateOf(tip).owner ? 1 : undefined); return 1; });
   def("GetAnchorType", (tip, vm) => { vm.pushString(stateOf(tip).anchor); return 1; });
-  def("ClearLines", (tip) => { clear(tip); stateOf(tip).item = undefined; return none; });
+  def("ClearLines", (tip) => { clear(tip); return none; });
   def("NumLines", (tip, vm) => { vm.pushNumber(stateOf(tip).lines); return 1; });
   // AddLine(text, r, g, b, wrap). AddDoubleLine has no wrap argument in 3.3.5a (measured: a 9th
   // argument leaves a long left text on one line). Neither resizes a shown tooltip; the next Show
@@ -274,14 +311,32 @@ export function installTooltipMethods(runtime: UiRuntime, hooks: CreateHooks, la
   def("AddTexture", () => none);
   def("AddFontStrings", () => none);
   def("SetUnitConsolidatedBuff", () => none);
-  for (const name of ["GetUnit", "GetSpell"]) def(name, () => 0);
+  def("GetUnit", (tip, vm) => {
+    const unit = stateOf(tip).unit;
+    if (!unit) return 0;
+    vm.pushString(unit.name); vm.pushString(unit.token);
+    return 2;
+  });
+  def("GetSpell", (tip, vm) => {
+    const spell = stateOf(tip).spell;
+    if (!spell) return 0;
+    vm.pushString(spell.name); vm.pushString(spell.rank);
+    return 2;
+  });
+  def("IsEquippedItem", (tip, vm) => { vm.push(stateOf(tip).equipped ? 1 : undefined); return 1; });
   def("GetItem", (tip, vm) => {
     const item = stateOf(tip).item;
     if (!item) return 0;
     vm.pushString(item.name); vm.pushString(item.link);
     return 2;
   });
-  def("IsUnit", (_tip, vm) => { vm.pushNil(); return 1; });
+  // IsUnit(token): the unit shown is the one the token names now.
+  def("IsUnit", (tip, vm) => {
+    const unit = stateOf(tip).unit;
+    const token = vm.toString(2);
+    vm.push(unit && token && UNIT_GUIDS.get(runtime)?.(token) === unit.guid ? 1 : undefined);
+    return 1;
+  });
   for (const name of CONTENT_SETTERS) {
     def(name, (tip, vm) => {
       const content = PROVIDERS.get(runtime)?.get(name)?.(vm);
@@ -295,8 +350,30 @@ export function installTooltipMethods(runtime: UiRuntime, hooks: CreateHooks, la
         if (each.right !== undefined) putLine(tip, state.lines, 1, each.right, each.rightColor);
       }
       state.item = content.item;
+      state.equipped = content.equipped === true;
+      state.unit = content.unit;
+      state.spell = content.spell;
       arrange(tip);
+      const bar = content.statusBar ? statusBar(tip) : undefined;
+      if (bar && content.statusBar) {
+        // As StatusBar:SetMinMaxValues and SetValue: OnValueChanged only for a new value.
+        const { min, max, value } = content.statusBar;
+        bar.state.set("min", min);
+        bar.state.set("max", max);
+        const clamped = Math.min(Math.max(value, min), Math.max(min, max));
+        if (bar.state.get("value") !== clamped) {
+          bar.state.set("value", clamped);
+          runtime.callScript(bar, "OnValueChanged", clamped);
+        }
+        runtime.setShown(bar, true);
+      }
       runtime.setShown(tip, true);
+      if (content.money) {
+        runtime.callScript(tip, "OnTooltipAddMoney", content.money);
+        arrange(tip);
+      }
+      const script = content.unit ? "OnTooltipSetUnit" : content.item ? "OnTooltipSetItem" : content.spell ? "OnTooltipSetSpell" : undefined;
+      if (script) runtime.callScript(tip, script);
       for (const value of content.returns ?? []) vm.push(value === true ? 1 : value === false ? undefined : value);
       return content.returns?.length ?? none;
     });

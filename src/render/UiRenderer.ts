@@ -13,6 +13,8 @@ import type { TextRenderer } from "./Text.ts";
 import type { Layout, Rect } from "../ui/Layout.ts";
 import { DRAW_LAYERS, FontObject, FontString, Frame, STRATA, Texture, type Color, type Region } from "../ui/objects.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
+import { UNIT_NAME_FONT, type WorldLabel } from "../world3d/UnitNames.ts";
+import { arrowTriangles, blipTriangles, minimapTriangles, type MinimapView } from "./MinimapDraw.ts";
 
 /** A frame ready to draw: its rectangle, alpha and the button state textures that show. */
 interface PreparedFrame {
@@ -23,6 +25,8 @@ interface PreparedFrame {
   pushed: boolean;
   stateTextures: Set<Texture>;
   active: Set<Texture>;
+  /** What a scroll frame around it lets show (its scroll frames' rectangles, intersected). */
+  clip: Rect | undefined;
 }
 
 /** What the input layer knows about the pointer and the keyboard. */
@@ -88,10 +92,19 @@ export class UiRenderer {
   #count = 0;
   #batchTexture: GpuTexture | undefined;
   #batchBlend = "BLEND";
+  /** Whether the batch's texture coordinates leave 0–1 (tiled backdrops): it samples with REPEAT, else clamped to the edge. */
+  #batchRepeat = false;
+  #clampSampler: WebGLSampler | undefined;
+  #repeatSampler: WebGLSampler | undefined;
   /** Missing texture files, once each (for diagnostics). */
   readonly missing = new Set<string>();
   /** Quads drawn in the last frame. */
   quads = 0;
+  /** What the Minimap frame shows (the 3D world sets it), asked for when the frame is drawn. */
+  minimap: (() => MinimapView | undefined) | undefined;
+  /** Text the 3D world puts under the interface (unit names above heads), asked for each frame. */
+  worldLabels: (() => readonly WorldLabel[]) | undefined;
+  readonly #labels = new Map<string, FontString>();
 
   constructor(canvas: HTMLCanvasElement, runtime: UiRuntime, layout: Layout, text: TextRenderer,
     load: (path: string) => Promise<DecodedTexture | undefined>) {
@@ -118,6 +131,9 @@ export class UiRenderer {
     this.#textures.clear();
     this.#texts.clear();
     gl.deleteTexture(this.#white.texture);
+    if (this.#clampSampler) gl.deleteSampler(this.#clampSampler);
+    if (this.#repeatSampler) gl.deleteSampler(this.#repeatSampler);
+    gl.bindSampler(0, null);
     gl.deleteBuffer(this.#buffer);
     gl.deleteProgram(this.#program);
   }
@@ -187,18 +203,40 @@ export class UiRenderer {
       else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     }
     gl.uniform1i(this.#uAlphaKey, blend === "ALPHAKEY" ? 1 : 0);
+    // A texture drawn once is clamped at its edges, as the client draws it; only tiling repeats. With
+    // REPEAT a texture's border pixels blend with the opposite border (seams between the pieces of a
+    // parchment background).
+    gl.bindSampler(0, this.#sampler(this.#batchRepeat));
     gl.bufferData(gl.ARRAY_BUFFER, this.#vertices.subarray(0, this.#count * FLOATS), gl.STREAM_DRAW);
     gl.drawArrays(gl.TRIANGLES, 0, this.#count);
     this.#count = 0;
   }
 
+  #sampler(repeat: boolean): WebGLSampler {
+    const gl = this.#gl;
+    const existing = repeat ? this.#repeatSampler : this.#clampSampler;
+    if (existing) return existing;
+    const sampler = gl.createSampler()!;
+    gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    const wrap = repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+    gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, wrap);
+    gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_T, wrap);
+    if (repeat) this.#repeatSampler = sampler; else this.#clampSampler = sampler;
+    return sampler;
+  }
+
+  #batch(texture: GpuTexture, blend: string, repeat: boolean): void {
+    if (texture === this.#batchTexture && blend === this.#batchBlend && repeat === this.#batchRepeat) return;
+    this.#flush();
+    this.#batchTexture = texture;
+    this.#batchBlend = blend;
+    this.#batchRepeat = repeat;
+  }
+
   /** Triangles of (x, y, u, v) points in screen units, in one color. */
   #triangles(points: readonly (readonly [number, number, number, number])[], texture: GpuTexture, color: Color, blend: string): void {
-    if (texture !== this.#batchTexture || blend !== this.#batchBlend) {
-      this.#flush();
-      this.#batchTexture = texture;
-      this.#batchBlend = blend;
-    }
+    this.#batch(texture, blend, points.some(([, , u, v]) => u < 0 || u > 1 || v < 0 || v > 1));
     while ((this.#count + points.length) * FLOATS > this.#vertices.length) {
       const grown = new Float32Array(this.#vertices.length * 2);
       grown.set(this.#vertices);
@@ -212,11 +250,7 @@ export class UiRenderer {
 
   /** One quad: corners in screen units, texture coordinates as UL, LL, UR, LR, per-corner colors. */
   #quad(rect: Rect, texture: GpuTexture, uv: Corners, colors: readonly [Color, Color, Color, Color], blend: string, desaturate = false): void {
-    if (texture !== this.#batchTexture || blend !== this.#batchBlend) {
-      this.#flush();
-      this.#batchTexture = texture;
-      this.#batchBlend = blend;
-    }
+    this.#batch(texture, blend, uv.some((value) => value < -1e-4 || value > 1 + 1e-4));
     if ((this.#count + 6) * FLOATS > this.#vertices.length) {
       const grown = new Float32Array(this.#vertices.length * 2);
       grown.set(this.#vertices);
@@ -245,15 +279,26 @@ export class UiRenderer {
    */
   cursor: { icon: string; x: number; y: number } | undefined;
 
-  render(width: number, height: number, state: InteractionState): void {
+  /** The page's WebGL2 context, which the 3D world draws into first. */
+  get gl(): WebGL2RenderingContext {
+    return this.#gl;
+  }
+
+  /** Draws the interface; `clear` false keeps what was drawn before (the 3D world). */
+  render(width: number, height: number, state: InteractionState, clear = true): void {
     const gl = this.#gl;
     const screen = { left: 0, bottom: 0, width: 768 * width / height, height: 768 };
     this.#layout.screen = screen;
     this.#layout.invalidate();
     this.#text.unit = height / 768;
     gl.viewport(0, 0, width, height);
-    gl.clearColor(0, 0, 0, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.bindVertexArray(null);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    if (clear) {
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
     gl.useProgram(this.#program);
     gl.uniform2f(this.#uScreen, screen.width, screen.height);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.#buffer);
@@ -270,6 +315,7 @@ export class UiRenderer {
     this.quads = 0;
     const ordered = this.#drawOrder();
     const unitPixels = height / 768;
+    if (this.worldLabels) this.#drawLabels(this.worldLabels(), unitPixels);
     for (let start = 0; start < ordered.length;) {
       let end = start + 1;
       while (end < ordered.length && ordered[end]!.strata === ordered[start]!.strata && ordered[end]!.level === ordered[start]!.level) end++;
@@ -283,6 +329,32 @@ export class UiRenderer {
       this.#drawTexture(icon, { left: this.cursor.x, bottom: this.cursor.y - size, width: size, height: size }, 1);
     }
     this.#flush();
+    // The 3D world samples with its textures' own parameters.
+    gl.bindSampler(0, null);
+  }
+
+  /** The world's labels under every frame; a label's text is drawn again only when it or its size changes. */
+  #drawLabels(labels: readonly WorldLabel[], unitPixels: number): void {
+    const seen = new Set<string>();
+    for (const label of labels) {
+      // Sizes in steps of a quarter unit, so a moving camera does not draw the text anew each frame.
+      const size = Math.round(label.height * 4) / 4;
+      if (size * unitPixels < 4) continue;
+      let text = this.#labels.get(label.key);
+      if (!text) this.#labels.set(label.key, (text = new FontString(undefined)));
+      seen.add(label.key);
+      text.text = label.text;
+      Object.assign(text.font.props, { file: UNIT_NAME_FONT, height: size, color: { ...label.color, a: 1 }, justifyH: "CENTER", justifyV: "BOTTOM" });
+      const width = Math.ceil(this.#text.width(text)) + 2;
+      this.#drawText(text, { left: label.x - width / 2, bottom: label.y, width, height: size * 1.3 }, 1, unitPixels);
+    }
+    for (const [key, text] of this.#labels) {
+      if (seen.has(key)) continue;
+      const cached = this.#texts.get(text);
+      if (cached) this.#gl.deleteTexture(cached.gpu.texture);
+      this.#texts.delete(text);
+      this.#labels.delete(key);
+    }
   }
 
   /** Visible frames in the client's drawing order. */
@@ -308,12 +380,43 @@ export class UiRenderer {
   /** One strata/level bucket: backdrops, then each layer across the frames (textures, then text), then edit box text. */
   #drawBucket(frames: Frame[], state: InteractionState, unitPixels: number): void {
     const prepared = frames.map((frame) => this.#prepare(frame, state)).filter((each): each is PreparedFrame => each !== undefined);
-    for (const each of prepared) if (each.frame.backdrop && each.rect) this.#drawBackdrop(each.frame, each.rect, each.alpha);
+    for (const each of prepared) if (each.frame.backdrop && each.rect) { this.#clipTo(each.clip, unitPixels); this.#drawBackdrop(each.frame, each.rect, each.alpha); }
     for (const layer of DRAW_LAYERS) {
-      for (const each of prepared) this.#drawLayer(each, layer, "texture", unitPixels);
-      for (const each of prepared) this.#drawLayer(each, layer, "text", unitPixels);
+      for (const each of prepared) { this.#clipTo(each.clip, unitPixels); this.#drawLayer(each, layer, "texture", unitPixels); }
+      for (const each of prepared) { this.#clipTo(each.clip, unitPixels); this.#drawLayer(each, layer, "text", unitPixels); }
     }
-    for (const each of prepared) if (each.frame.type === "EditBox" && each.rect) this.#drawEditBox(each.frame, each.rect, each.alpha, state, unitPixels);
+    for (const each of prepared) if (each.frame.type === "EditBox" && each.rect) { this.#clipTo(each.clip, unitPixels); this.#drawEditBox(each.frame, each.rect, each.alpha, state, unitPixels); }
+    this.#clipTo(undefined, unitPixels);
+  }
+
+  #clip: Rect | undefined;
+
+  /** Draws from here on only inside `rect` (a scroll frame's), or everywhere. */
+  #clipTo(rect: Rect | undefined, unitPixels: number): void {
+    const same = rect === this.#clip || (rect && this.#clip && rect.left === this.#clip.left && rect.bottom === this.#clip.bottom && rect.width === this.#clip.width && rect.height === this.#clip.height);
+    if (same) return;
+    this.#flush();
+    this.#clip = rect;
+    const gl = this.#gl;
+    if (!rect) { gl.disable(gl.SCISSOR_TEST); return; }
+    gl.enable(gl.SCISSOR_TEST);
+    const x = Math.floor(rect.left * unitPixels), y = Math.floor(rect.bottom * unitPixels);
+    gl.scissor(x, y, Math.max(0, Math.ceil((rect.left + rect.width) * unitPixels) - x), Math.max(0, Math.ceil((rect.bottom + rect.height) * unitPixels) - y));
+  }
+
+  /** The part of the screen the scroll frames around a frame show. */
+  #clipOf(frame: Frame): Rect | undefined {
+    let clip: Rect | undefined;
+    for (let parent = frame.parent; parent; parent = parent.parent) {
+      if (parent.type !== "ScrollFrame") continue;
+      const rect = this.#layout.rect(parent);
+      if (!rect) continue;
+      if (!clip) { clip = rect; continue; }
+      const left = Math.max(clip.left, rect.left), bottom = Math.max(clip.bottom, rect.bottom);
+      const right = Math.min(clip.left + clip.width, rect.left + rect.width), top = Math.min(clip.bottom + clip.height, rect.bottom + rect.height);
+      clip = { left, bottom, width: Math.max(0, right - left), height: Math.max(0, top - bottom) };
+    }
+    return clip;
   }
 
   #prepare(frame: Frame, state: InteractionState): PreparedFrame | undefined {
@@ -353,12 +456,35 @@ export class UiRenderer {
       const t = frame.state.get(texture);
       if (t instanceof Texture) active.add(t);
     }
-    return { frame, rect, alpha, hover, pushed, stateTextures, active };
+    return { frame, rect, alpha, hover, pushed, stateTextures, active, clip: this.#clipOf(frame) };
+  }
+
+  #drawMinimap(rect: Rect, alpha: number): void {
+    const view = this.minimap?.();
+    if (!view) return;
+    const cx = rect.left + rect.width / 2, cy = rect.bottom + rect.height / 2;
+    const color = { r: 1, g: 1, b: 1, a: alpha };
+    for (const { file, points } of minimapTriangles(view, cx, cy, Math.min(rect.width, rect.height) / 2)) {
+      const texture = this.#texture(file);
+      if (texture) this.#triangles(points, texture, color, "BLEND");
+    }
+    const icons = view.blips?.length ? this.#texture("Interface\\Minimap\\ObjectIcons") : undefined;
+    if (icons) {
+      const radius = Math.min(rect.width, rect.height) / 2;
+      for (const blip of view.blips ?? []) {
+        const points = blipTriangles(view, blip, cx, cy, radius);
+        if (points) this.#triangles(points, icons, color, "BLEND");
+      }
+    }
+    const arrow = this.#texture("Interface\\Minimap\\MinimapArrow");
+    if (arrow) this.#triangles(arrowTriangles(cx, cy, view.facing), arrow, color, "BLEND");
   }
 
   /** A frame's textures or font strings of one draw layer. */
   #drawLayer(prepared: PreparedFrame, layer: (typeof DRAW_LAYERS)[number], kind: "texture" | "text", unitPixels: number): void {
     const { frame, rect, alpha, hover, pushed, stateTextures, active } = prepared;
+    // The Minimap frame's own picture, under its layers (the map, then the player's arrow).
+    if (frame.type === "Minimap" && layer === "BACKGROUND" && kind === "texture" && rect) this.#drawMinimap(rect, alpha);
     for (const region of frame.regions) {
       if (!(region instanceof Texture || region instanceof FontString) || region.layer !== layer) continue;
       if ((kind === "texture") !== (region instanceof Texture)) continue;
@@ -439,10 +565,21 @@ export class UiRenderer {
     }
   }
 
+  /** A unit's portrait texture, from the 3D world (SetPortraitTexture). */
+  portrait: (guid: bigint) => WebGLTexture | undefined = () => undefined;
+
   #drawTexture(texture: Texture, rect: Rect, alpha: number): void {
-    // A texture without an image draws nothing, unless it is a color (SetTexture(r, g, b) or <Color>).
-    if (!texture.file && !texture.solid) return;
-    const gpu = texture.file ? this.#texture(texture.file) : this.#white;
+    // A unit's portrait (SetPortraitTexture): drawn by the 3D world, nothing until it is there.
+    let gpu: GpuTexture | undefined;
+    if (texture.portrait !== undefined) {
+      const portrait = this.portrait(texture.portrait);
+      if (!portrait) return;
+      gpu = { texture: portrait, width: 128, height: 128 };
+    } else {
+      // A texture without an image draws nothing, unless it is a color (SetTexture(r, g, b) or <Color>).
+      if (!texture.file && !texture.solid) return;
+      gpu = texture.file ? this.#texture(texture.file) : this.#white;
+    }
     if (!gpu) return;
     const base = texture.solid ?? WHITE;
     const tint = (c: Color): Color => ({
@@ -467,7 +604,8 @@ export class UiRenderer {
     if (width < 1 || height < 1) return;
     const key = [text.text, width.toFixed(1), height.toFixed(1), JSON.stringify(text.font.resolve("color")),
       text.font.resolve("file"), text.font.resolve("height"), text.font.resolve("flags"), text.font.resolve("justifyH"),
-      text.font.resolve("justifyV"), JSON.stringify(text.font.resolve("shadowColor"))].join("\u0001");
+      text.font.resolve("justifyV"), JSON.stringify(text.font.resolve("shadowColor")),
+      text.alphaGradient ? `${Math.floor(text.alphaGradient.start)}/${text.alphaGradient.length}` : ""].join("\u0001");
     // The rectangle carries the region's effective scale; the font size and the wrap width must too.
     const scaled = unitPixels * this.#layout.scaleOf(text);
     this.#drawTextTexture(text, `${key}\u0001${scaled}`, () => this.#text.draw(text, width, height, scaled), rect, alpha);

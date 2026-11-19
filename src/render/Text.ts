@@ -95,6 +95,7 @@ const css = (c: Color, alpha = 1) =>
 /** The client's fonts as browser font faces, loaded from the gateway. */
 export class Fonts {
   readonly #families = new Map<string, string>();
+  readonly #faces: FontFace[] = [];
   readonly #url: (path: string) => string;
 
   constructor(url: (path: string) => string) {
@@ -107,6 +108,12 @@ export class Fonts {
     return this.#families.get(file.toLowerCase()) ?? "sans-serif";
   }
 
+  /** Removes this locale's faces from the page (a language switch loads the other locale's). */
+  dispose(): void {
+    for (const face of this.#faces.splice(0)) document.fonts.delete(face);
+    this.#families.clear();
+  }
+
   async load(files: Iterable<string>): Promise<string[]> {
     const failed: string[] = [];
     await Promise.all([...new Set([...files].map((f) => f.toLowerCase()))].map(async (file) => {
@@ -116,6 +123,7 @@ export class Fonts {
       try {
         await face.load();
         document.fonts.add(face);
+        this.#faces.push(face);
         this.#families.set(file, family);
       } catch {
         failed.push(file);
@@ -272,6 +280,10 @@ export class TextRenderer implements TextMeasure {
     const justifyV = text.font.resolve("justifyV") ?? "MIDDLE";
     const block = visible.length * lineHeight;
     const top = justifyV === "TOP" ? 0 : justifyV === "BOTTOM" ? h - block : (h - block) / 2;
+    // SetAlphaGradient: each character's alpha by its place in the text.
+    const gradient = text.alphaGradient;
+    let characterIndex = 0;
+    const alphaAt = (at: number) => (!gradient ? 1 : at < gradient.start ? 1 : Math.max(0, 1 - (at - gradient.start) / gradient.length));
     visible.forEach((line, index) => {
       const widths = line.map((run) => ctx.measureText(run.text).width);
       const total = widths.reduce((a, b) => a + b, 0);
@@ -290,7 +302,16 @@ export class TextRenderer implements TextMeasure {
           ctx.strokeText(run.text, x, y);
         }
         ctx.fillStyle = css(runColor);
-        ctx.fillText(run.text, x, y);
+        if (!gradient) ctx.fillText(run.text, x, y);
+        else {
+          let cx = x;
+          for (const character of run.text) {
+            ctx.globalAlpha = alphaAt(characterIndex++);
+            if (ctx.globalAlpha > 0) ctx.fillText(character, cx, y);
+            cx += ctx.measureText(character).width;
+          }
+          ctx.globalAlpha = 1;
+        }
         x += widths[runIndex]!;
       });
     });

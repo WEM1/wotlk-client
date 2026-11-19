@@ -1,0 +1,44 @@
+// The engine functions the movement and camera bindings call (FrameXML Bindings.xml): MOVEFORWARD
+// calls MoveForwardStart / MoveForwardStop, and so on. They reach the player's Mover and the camera
+// once the 3D world runs; before that they do nothing.
+//
+// Camera zoom: CameraZoomIn/Out(increment) move the distance by the increment, between 0 and
+// cameraDistanceMax × cameraDistanceMaxFactor (the client's CVars; benilla-wotlk
+// `player/camera_zoom.rs`). JumpOrAscendStart jumps (swimming and flying ascent come later).
+
+import type { UiRuntime } from "../ui/UiRuntime.ts";
+import type { Camera } from "./Camera.ts";
+import type { Mover } from "./Mover.ts";
+
+export interface MovementControls {
+  mover(): Mover | undefined;
+  camera(): Camera | undefined;
+  cvar(name: string): string | undefined;
+}
+
+export function installMovementApi(runtime: UiRuntime, controls: MovementControls): void {
+  const fn = (name: string, body: () => void) => runtime.setGlobalFunction(name, () => { body(); return 0; });
+  const keys = [
+    ["MoveForward", "forward"], ["MoveBackward", "backward"], ["StrafeLeft", "strafeLeft"], ["StrafeRight", "strafeRight"],
+    ["TurnLeft", "turnLeft"], ["TurnRight", "turnRight"],
+  ] as const;
+  for (const [name, key] of keys) {
+    fn(`${name}Start`, () => controls.mover()?.key(key, true));
+    fn(`${name}Stop`, () => controls.mover()?.key(key, false));
+  }
+  fn("ToggleAutoRun", () => controls.mover()?.toggleAutoRun());
+  fn("ToggleRun", () => controls.mover()?.toggleRun());
+  fn("JumpOrAscendStart", () => controls.mover()?.jump());
+  // IsFalling: in the air (MOVEMENTFLAG_FALLING 0x1000); swimming and flying are not built.
+  runtime.setGlobalFunction("IsFalling", (vm) => { vm.push(((controls.mover()?.flags ?? 0) & 0x1000) !== 0 ? 1 : undefined); return 1; });
+  for (const name of ["IsSwimming", "IsFlying", "IsSubmerged"]) runtime.setGlobalFunction(name, (vm) => { vm.pushNil(); return 1; });
+  for (const name of ["AscendStop", "SitStandOrDescendStart", "DescendStop", "PitchUpStart", "PitchUpStop", "PitchDownStart", "PitchDownStop"]) fn(name, () => undefined);
+  const zoom = (vm: { toNumber(index: number): number | undefined }, sign: number) => {
+    const camera = controls.camera();
+    if (!camera) return;
+    const max = Number(controls.cvar("cameraDistanceMax") ?? 15) * Number(controls.cvar("cameraDistanceMaxFactor") ?? 1);
+    camera.distance = Math.min(Math.min(50, max), Math.max(0, camera.distance + sign * (vm.toNumber(1) ?? 1)));
+  };
+  runtime.setGlobalFunction("CameraZoomIn", (vm) => { zoom(vm, -1); return 0; });
+  runtime.setGlobalFunction("CameraZoomOut", (vm) => { zoom(vm, 1); return 0; });
+}
