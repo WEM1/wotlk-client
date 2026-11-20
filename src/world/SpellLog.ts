@@ -16,6 +16,17 @@
 // - SMSG_SPELLENERGIZELOG: packed target, packed caster, spell, power type, amount → SPELL_ENERGIZE.
 // - SMSG_SPELLLOGMISS: spell, caster u64, u8, count u32, per target u64 and miss u8 (1 miss, 2 resist,
 //   3 dodge, 4 parry, 5 block, 6 evade, 7/8 immune, 9 deflect, 10 absorb, 11 reflect) → SPELL_MISSED.
+// - SMSG_SPELLLOGEXECUTE (Wow.exe 0x6d3730 -> 0x6d3220): packed caster, spell, effect count, per
+//   effect its number and target count, per target as the effect (the jump table at 0x6d3660, index
+//   0x6d368c, effect - 8): power drain and burn (8, 62) packed target, amount, power type, f32
+//   multiplier -> SPELL_LEECH when amount x multiplier is above 0, else SPELL_DRAIN (amount, power
+//   type, extra amount; 0x752100); extra attacks (19) packed target, count -> SPELL_EXTRA_ATTACKS
+//   (0x752520); interrupt (68) packed target, spell -> SPELL_INTERRUPT (0x7523d0); durability damage
+//   (111) packed target, item, slot -> SPELL_DURABILITY_DAMAGE (0x752680); the summons (28, 50, 56,
+//   76, 81, 83, 104-107) packed GUID -> SPELL_SUMMON (0x7522a0); resurrect (18, 113) packed target ->
+//   SPELL_RESURRECT (0x752340). Open lock (33), the created item (24, 59, 157), feeding (101) and
+//   dismissing a pet (102) are read and make no entry here (the client's messages for them are not
+//   built); any other effect ends the packet, as in the client.
 // An entry whose spell record is not loaded yet waits for it (keeping its time), so it has its name.
 
 import { OPCODES } from "../generated/protocol.ts";
@@ -45,6 +56,7 @@ export class SpellLog {
   constructor(host: SpellLogHost) {
     this.#host = host;
     const on = (opcode: number, read: (reader: PacketReader) => void) => host.session.on(opcode, (packet) => read(new PacketReader(packet.payload)));
+    on(OPCODES.SMSG_SPELLLOGEXECUTE, (r) => this.#execute(r));
     on(OPCODES.SMSG_SPELLNONMELEEDAMAGELOG, (r) => {
       const target = readPackedGuid(r), caster = readPackedGuid(r);
       const spell = r.u32(), damage = r.u32(), overkill = r.u32(), school = r.u8(), absorbed = r.u32(), resisted = r.u32();
@@ -92,6 +104,52 @@ export class SpellLog {
         this.entry("SPELL_MISSED", caster, target, spell, (base) => [...base, MISS[miss] ?? "MISS", undefined]);
       }
     });
+  }
+
+  /** SMSG_SPELLLOGEXECUTE (see the top of the file). */
+  #execute(r: PacketReader): void {
+    const caster = readPackedGuid(r);
+    const spell = r.u32();
+    const effects = r.u32();
+    const SUMMONS = new Set([28, 50, 56, 76, 81, 83, 104, 105, 106, 107]);
+    for (let e = 0; e < effects; e++) {
+      const effect = r.u32();
+      const targets = r.u32();
+      for (let t = 0; t < targets; t++) {
+        if (effect === 8 || effect === 62) {
+          const target = readPackedGuid(r);
+          const amount = r.u32(), power = r.u32(), multiplier = r.f32();
+          if (amount === 0 || power === 4) continue;
+          const extra = Math.trunc(amount * multiplier);
+          this.entry(extra > 0 ? "SPELL_LEECH" : "SPELL_DRAIN", caster, target, spell, (base) => [...base, amount, power, extra]);
+        } else if (effect === 19) {
+          const target = readPackedGuid(r);
+          const count = r.u32();
+          this.entry("SPELL_EXTRA_ATTACKS", caster, target, spell, (base) => [...base, count]);
+        } else if (effect === 68) {
+          const target = readPackedGuid(r);
+          const interrupted = r.u32();
+          void this.#host.want([interrupted]).catch(() => undefined);
+          this.entry("SPELL_INTERRUPT", caster, target, spell, (base) => {
+            const other = this.#host.spell(interrupted);
+            return [...base, interrupted, other?.name, other?.school ?? 1];
+          });
+        } else if (effect === 111) {
+          const target = readPackedGuid(r);
+          const item = r.u32();
+          r.u32(); // the slot
+          this.entry("SPELL_DURABILITY_DAMAGE", caster, target, spell, (base) => [...base, item, undefined]);
+        } else if (SUMMONS.has(effect)) {
+          const summoned = readPackedGuid(r);
+          this.entry("SPELL_SUMMON", caster, summoned, spell, (base) => base);
+        } else if (effect === 18 || effect === 113) {
+          const target = readPackedGuid(r);
+          this.entry("SPELL_RESURRECT", caster, target, spell, (base) => base);
+        } else if (effect === 33 || effect === 102) readPackedGuid(r);
+        else if (effect === 24 || effect === 59 || effect === 157 || effect === 101) r.u32();
+        else return;
+      }
+    }
   }
 
   /** One spell entry: now if the spell's record is there, else once it has loaded. */

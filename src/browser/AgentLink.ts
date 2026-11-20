@@ -3,12 +3,13 @@
 
 import type { Automation } from "./Automation.ts";
 
-export function linkAgent(gateway: string, automation: Automation): void {
+/** `page`: which page this is to the agent ("1", or "2" for the one logged in with ?autologin=2). */
+export function linkAgent(gateway: string, automation: Automation, page = "1"): void {
   const loop = async () => {
     for (;;) {
       let response: Response;
       try {
-        response = await fetch(`${gateway}/v1/dev/agent/next`, { cache: "no-store" });
+        response = await fetch(`${gateway}/v1/dev/agent/next?page=${encodeURIComponent(page)}`, { cache: "no-store" });
       } catch {
         await new Promise((resolve) => setTimeout(resolve, 2000)); // the gateway restarts
         continue;

@@ -7,7 +7,7 @@ import { Dbc } from "./Dbc.ts";
 /** Field indices; each name is a localized string (16 slots + flags). */
 const CHR_RACES = { baseLanguage: 7, clientFileString: 11, alliance: 13, name: 14, nameFemale: 31, nameMale: 48 } as const;
 const CHR_CLASSES = { powerType: 2, name: 4, nameFemale: 21, nameMale: 38, filename: 55 } as const;
-const AREA_TABLE = { exploreBit: 3, flags: 4, name: 11 } as const;
+const AREA_TABLE = { map: 1, exploreBit: 3, flags: 4, name: 11 } as const;
 /** AreaTable flags: a city or a city's subzone (AzerothCore AREA_FLAG_SLAVE_CAPITAL). */
 const AREA_FLAG_CITY = 0x8;
 
@@ -90,10 +90,22 @@ export class CharacterTables {
     return this.#gendered(this.#classes, classId, CHR_CLASSES, gender);
   }
 
+  /** The class's plain localized name, whatever the gender (ChrClasses name, UnitClassBase). */
+  classBaseName(classId: number): string | undefined {
+    const row = this.#classes.row(classId);
+    return row === undefined ? undefined : this.#classes.localized(row, CHR_CLASSES.name, this.#locale);
+  }
+
   /** The class's file name (`WARRIOR`, `DEATHKNIGHT`, …). */
   classFile(classId: number): string | undefined {
     const row = this.#classes.row(classId);
     return row === undefined ? undefined : this.#classes.string(row, CHR_CLASSES.filename);
+  }
+
+  /** AreaTable.dbc field 1: the map an area is on (the minimap's group dots, Wow.exe 0x7f3f40). */
+  areaMap(area: number): number | undefined {
+    const row = this.#areas.row(area);
+    return row === undefined ? undefined : this.#areas.u32(row, AREA_TABLE.map);
   }
 
   /** Whether an area is a city (where the city-only chat channels are). */

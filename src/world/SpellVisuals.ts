@@ -26,8 +26,8 @@
 // x, y, z) under 0x20, the destination (packed GUID, x, y, z) under 0x40.
 //
 // Not yet: the caster and target impact kits of ranged weapons (the weapon's own visual merged in),
-// missile arcs (SpellMissile, SpellMissileMotion), chain beams, persistent area kits (dynamic
-// objects), weapon trails, kit sounds and camera shakes.
+// missile arcs (SpellMissile, SpellMissileMotion), chain beams, weapon trails, kit sounds and
+// camera shakes.
 
 import { OPCODES } from "../generated/protocol.ts";
 import { PacketReader } from "../net/PacketReader.ts";
@@ -204,17 +204,20 @@ export class SpellVisuals {
     this.#host.want([spellId]).then(run, (error: unknown) => this.#host.log(`spell ${spellId} for its visual`, error));
   }
 
-  #play(kitId: number, unit: bigint | undefined, point: Point | undefined, stage: ActiveKit["stage"]): ActiveKit | undefined {
+  #play(kitId: number, unit: bigint | undefined, point: Point | undefined, stage: ActiveKit["stage"], spellId?: number): ActiveKit | undefined {
     const kit = this.#host.tables()?.kit(kitId);
     if (!kit) return undefined;
     const active: ActiveKit = { kit, unit, point, start: this.#host.now(), stage, ended: undefined, done: false };
     this.kits.push(active);
-    // A unit plays the kit's animation: a hold's while held, else once.
+    // A unit plays the kit's animation: a hold's while held, an aura's state kit's while the aura
+    // lasts (the unit's live state kit anims, Wow.exe 0x73b30d; benilla-wotlk creature_anim
+    // StateKitAnims: Bone Storm's kit 6464 whirls the boss, AnimationData 126, for the whole storm),
+    // else once.
     const id = kit.animation || kit.startAnimation;
     if (unit !== undefined && id) {
-      const hold = stage === "hold" ? `${unit}` : undefined;
+      const hold = stage === "hold" ? `${unit}` : stage === "state" ? `state:${spellId}` : undefined;
       const current = this.#animations.get(unit);
-      if (!current?.hold || hold) this.#animations.set(unit, { id, since: active.start, loop: stage === "hold", hold });
+      if (!current?.hold || hold) this.#animations.set(unit, { id, since: active.start, loop: hold !== undefined, hold });
     }
     return active;
   }
@@ -232,7 +235,7 @@ export class SpellVisuals {
     this.#holds.delete(key);
     held.ended = this.#host.now();
     const animation = this.#animations.get(caster);
-    if (animation?.hold) this.#animations.delete(caster);
+    if (animation?.hold === `${caster}`) this.#animations.delete(caster);
   }
 
   #go(caster: bigint, visual: NonNullable<ReturnType<SpellVisualTables["visual"]>>, speed: number, hits: bigint[], misses: bigint[], targets: Targets): void {
@@ -310,7 +313,7 @@ export class SpellVisuals {
         if (record.auraVision && !(record.auraVision & this.#host.vision())) continue;
         const visual = tables?.visual(record.visual);
         if (!states) this.#states.set(unit, (states = new Map()));
-        const active = visual?.state ? this.#play(visual.state, unit, undefined, "state") : undefined;
+        const active = visual?.state ? this.#play(visual.state, unit, undefined, "state", spellId) : undefined;
         // An aura without a state kit is remembered too, so it is not looked up every frame.
         states.set(spellId, active ?? { kit: { startAnimation: undefined, animation: undefined, effects: [] }, unit, point: undefined, start: now, stage: "state", ended: undefined, done: true });
       }
@@ -346,6 +349,7 @@ export class SpellVisuals {
   #endState(unit: bigint, spellId: number, active: ActiveKit): void {
     this.#states.get(unit)?.delete(spellId);
     if (active.ended === undefined) active.ended = this.#host.now();
+    if (this.#animations.get(unit)?.hold === `state:${spellId}`) this.#animations.delete(unit);
     const record = this.#host.spell(spellId);
     const visual = record ? this.#host.tables()?.visual(record.visual) : undefined;
     if (visual?.stateDone) this.#play(visual.stateDone, unit, undefined, "oneShot");

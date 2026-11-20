@@ -22,7 +22,7 @@ import { PacketWriter } from "../net/PacketWriter.ts";
 import type { SessionPort } from "../net/WorldSession.ts";
 import { TYPE_ID, type UnitState, type WorldObject } from "./WorldState.ts";
 
-export interface CreatureInfo { name: string; title: string; typeFlags: number; type: number; family: number; rank: number }
+export interface CreatureInfo { name: string; title: string; typeFlags: number; type: number; family: number; rank: number; /** IconName: its pointer's file name. */ icon?: string; /** HealthModifier / PowerModifier (the cache's +0x34 / +0x38). */ healthMod?: number; powerMod?: number }
 
 /**
  * A boss to the client (Wow.exe 0x715d70: the creature record's type flags & 4,
@@ -54,12 +54,16 @@ export class CreatureNames {
       const name = reader.cString();
       reader.cString(); reader.cString(); reader.cString();
       const title = reader.cString();
-      reader.cString(); // icon
+      const icon = reader.cString();
       const typeFlags = reader.u32();
       const type = reader.u32();
       const family = reader.u32();
       const rank = reader.u32();
-      this.#names.set(entry, { name, title, typeFlags, type, family, rank });
+      // KillCredit[2], CreatureDisplayID[4], then the health and power multipliers.
+      for (let i = 0; i < 6; i++) reader.u32();
+      const healthMod = reader.f32();
+      const powerMod = reader.f32();
+      this.#names.set(entry, { name, title, typeFlags, type, family, rank, icon, healthMod, powerMod });
       this.onName?.(entry);
     });
   }

@@ -25,7 +25,8 @@ import { OPCODES } from "../generated/protocol.ts";
 import { PacketWriter } from "../net/PacketWriter.ts";
 
 export const MOVE = {
-  forward: 0x1, backward: 0x2, strafeLeft: 0x4, strafeRight: 0x8, turnLeft: 0x10, turnRight: 0x20, walking: 0x100, falling: 0x1000,
+  forward: 0x1, backward: 0x2, strafeLeft: 0x4, strafeRight: 0x8, turnLeft: 0x10, turnRight: 0x20, walking: 0x100, root: 0x800, falling: 0x1000,
+  canFly: 0x1000000, waterWalk: 0x10000000, slowFall: 0x20000000, hover: 0x40000000,
 } as const;
 /** The player's step-up height and the snap slack (benilla-wotlk player/state.rs STEP_UP_HEIGHT, STEP_SNAP_SLACK). */
 export const STEP_UP_HEIGHT = 1.0;
@@ -36,18 +37,21 @@ const DIRECTIONS = MOVE.forward | MOVE.backward | MOVE.strafeLeft | MOVE.strafeR
 export const GRAVITY = 19.291105;
 export const JUMP_SPEED = 7.955547;
 export const TERMINAL_VELOCITY = 60.148003;
+/** The fall speed's cap under slow fall (MOVE.slowFall; Wow.exe 0x986e10 reads 7.0 at 0xb2d9ec instead of 60.148). */
+export const SLOW_FALL_VELOCITY = 7.0;
 /** A drop deeper than this under the feet starts a fall (a step down is followed). */
 const STEP_DOWN = 0.9;
 
 export interface Jump { zspeed: number; cos: number; sin: number; xySpeed: number }
 const HEARTBEAT_MS = 500;
 
-export interface Speeds { walk: number; run: number; runBack: number; turn: number }
-export const DEFAULT_SPEEDS: Speeds = { walk: 2.5, run: 7.0, runBack: 4.5, turn: 3.141594 };
+export interface Speeds { walk: number; run: number; runBack: number; turn: number; swim: number; swimBack: number; flight: number; flightBack: number; pitch: number }
+export const DEFAULT_SPEEDS: Speeds = { walk: 2.5, run: 7.0, runBack: 4.5, turn: 3.141594, swim: 4.722222, swimBack: 2.5, flight: 7.0, flightBack: 4.5, pitch: 3.141594 };
 
 export interface MoverPosition { map: number; x: number; y: number; z: number; facing: number }
 
 export interface MoverHost {
+  /** The unit moved: the character, or a vehicle it drives (read on every packet). */
   readonly guid: bigint;
   send(opcode: number, payload: Uint8Array): void;
   /** The ground under a column for a body at height z (terrain or a building's floor), if loaded. */
@@ -91,6 +95,18 @@ export class Mover {
     this.#apply();
   }
 
+  /**
+   * Both mouse buttons held over the world (Wow.exe 0x5fa170: the input control bits 0x1 and 0x2 together
+   * count as moving, 0x600090) run forward; their start ends autorun (0x5fa3d1 clears bit 0x1000).
+   */
+  mouseRun(on: boolean): void {
+    if (on === this.#mouseRun) return;
+    this.#mouseRun = on;
+    if (on) this.autoRun = false;
+    this.#apply();
+  }
+  #mouseRun = false;
+
   toggleAutoRun(): void {
     this.autoRun = !this.autoRun;
     this.#apply();
@@ -109,6 +125,11 @@ export class Mover {
     this.#fallStart = this.#host.now();
     this.#jump = { zspeed: -upSpeed, cos, sin, xySpeed: speed };
     this.flags |= MOVE.falling;
+  }
+
+  /** The speed the character moves at now: 0 standing, else the speed of its movement (GetUnitSpeed). */
+  currentSpeed(): number {
+    return this.#groundVelocity().speed;
   }
 
   /** The direction and speed the held keys move in on the ground. */
@@ -145,7 +166,7 @@ export class Mover {
     const held = this.#held;
     // In the air the keys change the flags (and what is sent), not the arc.
     let flags = this.flags & ~(DIRECTIONS | MOVE.turnLeft | MOVE.turnRight);
-    const forward = held.has("forward") || this.autoRun;
+    const forward = held.has("forward") || this.autoRun || this.#mouseRun;
     if (forward && !held.has("backward")) flags |= MOVE.forward;
     if (held.has("backward") && !forward) flags |= MOVE.backward;
     if (held.has("strafeLeft") && !held.has("strafeRight")) flags |= MOVE.strafeLeft;
@@ -180,7 +201,8 @@ export class Mover {
     if (this.flags & MOVE.backward) ahead -= 1;
     if (this.flags & MOVE.strafeLeft) left += 1;
     if (this.flags & MOVE.strafeRight) left -= 1;
-    if (ahead !== 0 || left !== 0) {
+    // Rooted (SMSG_FORCE_MOVE_ROOT): turning only.
+    if ((ahead !== 0 || left !== 0) && !(this.flags & MOVE.root)) {
       const speed = ahead < 0 ? this.speeds.runBack : this.flags & MOVE.walking ? this.speeds.walk : this.speeds.run;
       const length = Math.hypot(ahead, left);
       const step = (speed * seconds) / length;
@@ -240,7 +262,7 @@ export class Mover {
     const [mx, my] = this.#slide(jump.cos * jump.xySpeed * seconds, jump.sin * jump.xySpeed * seconds);
     p.x += mx;
     p.y += my;
-    this.#vz = Math.max(-TERMINAL_VELOCITY, this.#vz - GRAVITY * seconds);
+    this.#vz = Math.max(-((this.flags & MOVE.slowFall) ? SLOW_FALL_VELOCITY : TERMINAL_VELOCITY), this.#vz - GRAVITY * seconds);
     p.z += this.#vz * seconds;
     const ground = this.#host.ground(p.x, p.y, p.z);
     const now = this.#host.now();
@@ -262,6 +284,69 @@ export class Mover {
     const falling = (this.flags & MOVE.falling) !== 0;
     const fallTime = falling || opcode === OPCODES.MSG_MOVE_FALL_LAND ? Math.floor(now - this.#fallStart) : 0;
     this.#host.send(opcode, movementPacket(this.#host.guid, this.flags, Math.floor(now) >>> 0, p, fallTime, falling ? this.#jump : undefined));
+  }
+
+  /**
+   * A knockback (SMSG_MOVE_KNOCK_BACK, Wow.exe 0x7307a0 case 0xef -> 0x72d1b0): direction cos and sin,
+   * horizontal speed and the vertical one as the jump keeps it (down-positive; AzerothCore sends
+   * -speedZ). The character falls along that arc from here, and answers CMSG_MOVE_KNOCK_BACK_ACK
+   * (packed GUID, counter, MovementInfo with the jump; AzerothCore HandleMoveKnockBackAck).
+   */
+  knockBack(cos: number, sin: number, xySpeed: number, zspeed: number, counter: number, ack: number): void {
+    this.#vz = -zspeed;
+    this.#fallStart = this.#host.now();
+    this.#jump = { zspeed, cos, sin, xySpeed };
+    this.flags |= MOVE.falling;
+    this.#acknowledge(ack, counter);
+  }
+
+  /** Rooted or free again (SMSG_FORCE_MOVE_[UN]ROOT, 0x6eed70): the ROOT flag, then the _ACK. */
+  root(on: boolean, counter: number, ack: number): void {
+    if (on) this.flags |= MOVE.root;
+    else this.flags &= ~MOVE.root;
+    this.#acknowledge(ack, counter);
+  }
+
+  /**
+   * A movement state the server sets or clears (Wow.exe 0x7307a0: SMSG_MOVE_WATER_WALK / LAND_WALK ->
+   * 0x6eed70, FEATHER_FALL / NORMAL_FALL -> 0x6eee50, SET_HOVER / UNSET_HOVER -> 0x6eeef0, SET_CAN_FLY /
+   * UNSET_CAN_FLY -> 0x6ef060): the flag, then the _ACK with the counter, MovementInfo and f32 1 or 0
+   * (0x6ed512: fld1 / fldz; 0x7151f0 names the opcodes that carry the float). Not built: what water
+   * walking and hovering do to the character's height.
+   */
+  setState(flag: number, on: boolean, counter: number, ack: number): void {
+    if (on) this.flags = (this.flags | flag) >>> 0;
+    else this.flags = (this.flags & ~flag) >>> 0;
+    this.#acknowledge(ack, counter, (writer) => writer.f32(on ? 1 : 0));
+  }
+
+  /** The collision height (SMSG_MOVE_SET_COLLISION_HGT, a mount's): kept and acknowledged with the height. */
+  collisionHeight = 0;
+  setCollisionHeight(height: number, counter: number, ack: number): void {
+    this.collisionHeight = height;
+    this.#acknowledge(ack, counter, (writer) => writer.f32(height));
+  }
+
+  /** An acknowledgement: packed GUID, u32 counter, MovementInfo (and what follows, for a speed). */
+  #acknowledge(opcode: number, counter: number, tail?: (writer: PacketWriter) => void): void {
+    const p = this.position;
+    const now = this.#host.now();
+    const falling = (this.flags & MOVE.falling) !== 0;
+    const info = movementPacket(this.#host.guid, this.flags, Math.floor(now) >>> 0, p, falling ? Math.floor(now - this.#fallStart) : 0, falling ? this.#jump : undefined);
+    const guid = new PacketWriter().packedGuid(this.#host.guid).toUint8Array();
+    const writer = new PacketWriter().packedGuid(this.#host.guid).u32(counter).bytes(info.subarray(guid.length));
+    tail?.(writer);
+    this.#host.send(opcode, writer.toUint8Array());
+  }
+
+  /**
+   * A speed the server sets (SMSG_FORCE_*_SPEED_CHANGE, Wow.exe 0x732450 -> 0x7307a0): it holds from
+   * now, and the client answers with the counter, its MovementInfo and the speed (AzerothCore
+   * HandleForceSpeedChangeAck: packed GUID, u32 counter, MovementInfo, f32).
+   */
+  forceSpeed(kind: keyof Speeds, speed: number, counter: number, ack: number): void {
+    this.speeds = { ...this.speeds, [kind]: speed };
+    this.#acknowledge(ack, counter, (writer) => writer.f32(speed));
   }
 }
 

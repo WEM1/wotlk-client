@@ -73,7 +73,7 @@ test("bag functions: slots, free slots, item info, ids, the backpack's name, aut
     });
     const casting = new Casting({ session: { on: () => () => {} }, player: { guid: 2n }, spell: () => undefined, emit: () => {}, now: () => 0 });
     installCastApi(ui.runtime, {
-      casting, spells: { nextCastCount: () => 1, records: new Map() } as never, inventory: new Inventory(state),
+      casting, spells: { nextCastCount: () => 1, records: new Map([[8690, { targets: 0 }]]) } as never, inventory: new Inventory(state),
       cache: { get: (entry: number) => templates[entry], byName: () => undefined } as never,
       send: (opcode, payload) => sent.push({ opcode, payload }),
     });
@@ -126,4 +126,35 @@ test("bag functions: slots, free slots, item info, ids, the backpack's name, aut
   } finally {
     ui.runtime.close();
   }
+});
+
+test("an unbound bind-on-equip item asks before it is worn: EQUIP_BIND_CONFIRM, then EquipPendingItem / CancelPendingEquip", () => {
+  const state = world();
+  // A bind-on-equip cloak in the backpack's second slot, not bound (ITEM_FIELD_FLAGS bit 0x1 clear).
+  state.items.set(0x4000000000000030n, new Map([[O.OBJECT_FIELD_ENTRY, 9999], [I.ITEM_FIELD_STACK_COUNT, 1], [I.ITEM_FIELD_FLAGS, 0]]));
+  state.player.fields.set(F.PLAYER_FIELD_INV_SLOT_HEAD + (INVENTORY.backpack + 1) * 2, 0x30);
+  state.player.fields.set(F.PLAYER_FIELD_INV_SLOT_HEAD + (INVENTORY.backpack + 1) * 2 + 1, 0x40000000);
+  const sent: number[][] = [];
+  const events: string[] = [];
+  const cursor = new ItemCursor({
+    session: { send: (_opcode: number, payload: Uint8Array) => { sent.push([...payload]); } }, inventory: new Inventory(state),
+    emit: (event, ...args) => events.push([event, ...args].join(" ")), bonding: (entry) => (entry === 9999 ? 2 : 0),
+  });
+  cursor.pickup({ bag: 0, slot: 2 });
+  cursor.pickup({ inventory: 15 });
+  assert.deepEqual(sent, [], "nothing is sent before the yes");
+  assert.ok(events.includes("EQUIP_BIND_CONFIRM 0"));
+  cursor.resolve(0, true);
+  assert.deepEqual(sent, [[14, INVENTORY.backpack + 1]], "CMSG_SWAP_INV_ITEM onto the back slot (inventory 15)");
+  assert.equal(cursor.held, undefined);
+  // Cancelled: nothing is sent and the cursor is empty; a bound one (flags 0x1) is moved at once.
+  cursor.pickup({ bag: 0, slot: 2 });
+  cursor.pickup({ inventory: 15 });
+  cursor.resolve(0, false);
+  assert.equal(sent.length, 1);
+  assert.equal(cursor.held, undefined);
+  state.items.get(0x4000000000000030n)!.set(I.ITEM_FIELD_FLAGS, 1);
+  cursor.pickup({ bag: 0, slot: 2 });
+  cursor.pickup({ inventory: 15 });
+  assert.equal(sent.length, 2);
 });

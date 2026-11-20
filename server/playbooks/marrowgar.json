@@ -1,0 +1,483 @@
+{
+  "version": 2,
+  "boss": "marrowgar",
+  "title": "Lord Marrowgar",
+  "middle": [
+    -410.8,
+    2211.3
+  ],
+  "entrance": [
+    -331.0,
+    2211.1
+  ],
+  "sources": [
+    "https://www.youtube.com/watch?v=VV0O787IMDk",
+    "https://warcraft.wiki.gg/wiki/Lord_Marrowgar",
+    "https://www.warcrafttavern.com/wotlk/guides/Lord-Marrowgar-10/"
+  ],
+  "hazards": [
+    36672
+  ],
+  "allow": [
+    "avoid aoe"
+  ],
+  "triggers": {
+    "countdown": "The pull timer at a pull start (he cannot be pulled yet)",
+    "pull": "The first seconds of the fight (set the seconds)",
+    "storm-soon": "The seconds before his Bone Storm cast, and the cast (set the seconds)",
+    "storm-cast": "He casts Bone Storm (3 s)",
+    "storm-first": "Bone Storm is on him and his first charge has not arrived",
+    "storm": "Bone Storm is on him",
+    "after-storm": "The 10 seconds after Bone Storm",
+    "spikes": "A Bone Spike stands",
+    "normal": "Always (the fallback, keep it last)"
+  },
+  "slots": [
+    {
+      "id": "mt",
+      "label": "Main tank",
+      "color": "#c79c6e",
+      "who": {
+        "role": "tank",
+        "index": 1
+      }
+    },
+    {
+      "id": "ot",
+      "label": "Off tank",
+      "color": "#a0784a",
+      "who": {
+        "role": "tank",
+        "index": 2
+      }
+    },
+    {
+      "id": "bait1",
+      "label": "Bait 1",
+      "color": "#ff4d6d",
+      "who": {
+        "role": "hunter",
+        "index": 1
+      }
+    },
+    {
+      "id": "bait2",
+      "label": "Bait 2",
+      "color": "#ff9db0",
+      "who": {
+        "role": "ranged",
+        "index": 1
+      }
+    },
+    {
+      "id": "melee",
+      "label": "Melee",
+      "color": "#ff7d0a",
+      "who": {
+        "role": "melee"
+      }
+    },
+    {
+      "id": "ranged",
+      "label": "Ranged",
+      "color": "#69ccf0",
+      "who": {
+        "role": "ranged"
+      }
+    },
+    {
+      "id": "healers",
+      "label": "Healers",
+      "color": "#40e040",
+      "who": {
+        "role": "healer"
+      }
+    },
+    {
+      "id": "hunters",
+      "label": "Hunters",
+      "color": "#abd473",
+      "who": {
+        "role": "hunter"
+      }
+    }
+  ],
+  "phases": [
+    {
+      "id": "countdown",
+      "label": "Before the pull",
+      "when": "countdown",
+      "notes": "The raid waits at the gate while the pull timer runs; the main tank walks to just outside his aggro range and taunts him at 0.",
+      "places": {
+        "mt": {
+          "mode": "pull",
+          "notes": "Walk to just outside his aggro range and taunt him at 0."
+        },
+        "ot": {
+          "mode": "stay",
+          "notes": ""
+        },
+        "bait1": {
+          "mode": "stay",
+          "notes": ""
+        },
+        "bait2": {
+          "mode": "stay",
+          "notes": ""
+        },
+        "melee": {
+          "mode": "stay",
+          "notes": ""
+        },
+        "ranged": {
+          "mode": "stay",
+          "notes": ""
+        },
+        "healers": {
+          "mode": "stay",
+          "notes": "Wait at the gate."
+        },
+        "hunters": {
+          "mode": "stay",
+          "notes": ""
+        }
+      }
+    },
+    {
+      "id": "storm-first-hc",
+      "label": "Bone Storm, first charge (heroic)",
+      "when": "storm-first",
+      "difficulty": "heroic",
+      "notes": "The hunter on the right spot takes the first charge and leaps out of it with Disengage just before he arrives; the off tank follows to that spot and stays there as the bait.",
+      "places": {
+        "mt": {
+          "mode": "fixed",
+          "at": [
+            -398.4,
+            2247
+          ],
+          "notes": "Go to the left bait spot."
+        },
+        "ot": {
+          "mode": "fixed",
+          "at": [
+            -390,
+            2179.3
+          ],
+          "notes": "Run to the right spot now; you bait there for the rest of the storm."
+        },
+        "bait1": {
+          "mode": "fixed",
+          "at": [
+            -390,
+            2179.3
+          ],
+          "notes": "Wait for his charge; Disengage out of it just before he arrives.",
+          "react": "disengage",
+          "reactDistance": 10
+        },
+        "bait2": {
+          "mode": "same",
+          "as": "ranged",
+          "notes": ""
+        },
+        "melee": {
+          "mode": "stay",
+          "notes": "Do not chase him. Only sidestep Coldflame."
+        },
+        "ranged": {
+          "mode": "same",
+          "as": "melee",
+          "notes": ""
+        },
+        "healers": {
+          "mode": "same",
+          "as": "melee",
+          "notes": ""
+        },
+        "hunters": {
+          "mode": "fixed",
+          "at": [
+            -396.8,
+            2211.1
+          ],
+          "notes": "Into the middle early, so his charge does not go to you by accident."
+        }
+      }
+    },
+    {
+      "id": "storm",
+      "label": "Bone Storm",
+      "when": "storm",
+      "notes": "The tanks bait: the off tank on the right spot, the main tank on the left, so he bounces between them. The stack stays where it stood and is healed through; hunters stand in the middle.",
+      "places": {
+        "mt": {
+          "mode": "fixed",
+          "at": [
+            -398.4,
+            2247
+          ],
+          "notes": "Once the storm has started, go to the left bait spot. Take him back to the middle within 10 s after the storm."
+        },
+        "ot": {
+          "mode": "fixed",
+          "at": [
+            -390,
+            2179.3
+          ],
+          "notes": "Stay on the right bait spot."
+        },
+        "bait1": {
+          "mode": "same",
+          "as": "hunters",
+          "notes": ""
+        },
+        "bait2": {
+          "mode": "same",
+          "as": "ranged",
+          "notes": ""
+        },
+        "melee": {
+          "mode": "stay",
+          "notes": "Do not chase him. Only sidestep Coldflame."
+        },
+        "ranged": {
+          "mode": "same",
+          "as": "melee",
+          "notes": ""
+        },
+        "healers": {
+          "mode": "same",
+          "as": "melee",
+          "notes": ""
+        },
+        "hunters": {
+          "mode": "fixed",
+          "at": [
+            -396.8,
+            2211.1
+          ],
+          "notes": "Into the middle early, so his charge does not go to you by accident."
+        }
+      }
+    },
+    {
+      "id": "storm-soon-nh",
+      "label": "Before Bone Storm (normal)",
+      "when": "storm-soon",
+      "difficulty": "normal",
+      "lead": 5,
+      "notes": "Shortly before his cast the off tank runs to the right bait spot; the main tank holds him. Hunters go into the stack.",
+      "places": {
+        "mt": {
+          "mode": "fixed",
+          "at": [
+            -424.4,
+            2211.3
+          ],
+          "notes": "Hold him alone until the storm starts.",
+          "holdBoss": true
+        },
+        "ot": {
+          "mode": "fixed",
+          "at": [
+            -390,
+            2179.3
+          ],
+          "notes": "Run to the right bait spot before his cast."
+        },
+        "bait1": {
+          "mode": "same",
+          "as": "hunters",
+          "notes": ""
+        },
+        "bait2": {
+          "mode": "same",
+          "as": "ranged",
+          "notes": ""
+        },
+        "melee": {
+          "mode": "boss",
+          "distance": 4.6,
+          "angle": 180,
+          "notes": "Stack in his back."
+        },
+        "ranged": {
+          "mode": "same",
+          "as": "melee",
+          "notes": ""
+        },
+        "healers": {
+          "mode": "same",
+          "as": "melee",
+          "notes": ""
+        },
+        "hunters": {
+          "mode": "same",
+          "as": "melee",
+          "notes": "Into the stack now, so his charge does not go to you."
+        }
+      }
+    },
+    {
+      "id": "storm-soon-hc",
+      "label": "Before Bone Storm (heroic)",
+      "when": "storm-soon",
+      "difficulty": "heroic",
+      "lead": 5,
+      "notes": "The first bait is a hunter: it goes to the right bait spot before his cast, so the off tank can stay with the main tank. The other hunters go into the stack.",
+      "places": {
+        "mt": {
+          "mode": "fixed",
+          "at": [
+            -424.4,
+            2211.3
+          ],
+          "notes": "",
+          "holdBoss": true
+        },
+        "ot": {
+          "mode": "same",
+          "as": "mt",
+          "notes": "Stay with the main tank until the storm starts."
+        },
+        "bait1": {
+          "mode": "fixed",
+          "at": [
+            -390,
+            2179.3
+          ],
+          "notes": "Go to the right bait spot before his cast."
+        },
+        "bait2": {
+          "mode": "same",
+          "as": "ranged",
+          "notes": ""
+        },
+        "melee": {
+          "mode": "boss",
+          "distance": 4.6,
+          "angle": 180,
+          "notes": "Stack in his back."
+        },
+        "ranged": {
+          "mode": "same",
+          "as": "melee",
+          "notes": ""
+        },
+        "healers": {
+          "mode": "same",
+          "as": "melee",
+          "notes": ""
+        },
+        "hunters": {
+          "mode": "same",
+          "as": "melee",
+          "notes": "Into the stack now, so his charge does not go to you."
+        }
+      }
+    },
+    {
+      "id": "pull",
+      "label": "Pull",
+      "when": "pull",
+      "lead": 2,
+      "notes": "The main tank has taunted him from the pull spot and lets him come; everyone else goes to their places.",
+      "places": {
+        "mt": {
+          "mode": "stay",
+          "notes": "Stay on the pull spot: he walks to you and stops in reach, near his spot. Then take your tank spot."
+        },
+        "ot": {
+          "mode": "same-phase",
+          "phase": "normal",
+          "notes": ""
+        },
+        "bait1": {
+          "mode": "same-phase",
+          "phase": "normal",
+          "notes": ""
+        },
+        "bait2": {
+          "mode": "same-phase",
+          "phase": "normal",
+          "notes": ""
+        },
+        "melee": {
+          "mode": "same-phase",
+          "phase": "normal",
+          "notes": ""
+        },
+        "ranged": {
+          "mode": "same-phase",
+          "phase": "normal",
+          "notes": ""
+        },
+        "healers": {
+          "mode": "same-phase",
+          "phase": "normal",
+          "notes": ""
+        },
+        "hunters": {
+          "mode": "same-phase",
+          "phase": "normal",
+          "notes": ""
+        }
+      }
+    },
+    {
+      "id": "normal",
+      "label": "Normal",
+      "when": "normal",
+      "notes": "Boss held in the middle of the rune circle, facing away from the raid. Everyone but the tanks and hunters stacks deep in his back, inside his model, where Coldflame cannot reach. Spikes land in the stack and are killed where they stand.",
+      "places": {
+        "mt": {
+          "mode": "fixed",
+          "at": [
+            -424.4,
+            2211.3
+          ],
+          "notes": "Both tanks side by side in front of him, sharing Saber Lash.",
+          "holdBoss": true
+        },
+        "ot": {
+          "mode": "same",
+          "as": "mt",
+          "notes": ""
+        },
+        "bait1": {
+          "mode": "same",
+          "as": "hunters",
+          "notes": ""
+        },
+        "bait2": {
+          "mode": "same",
+          "as": "ranged",
+          "notes": ""
+        },
+        "melee": {
+          "mode": "boss",
+          "distance": 4.6,
+          "angle": 180,
+          "notes": "Stack in his back."
+        },
+        "ranged": {
+          "mode": "same",
+          "as": "melee",
+          "notes": "Casters stand in the stack too."
+        },
+        "healers": {
+          "mode": "same",
+          "as": "melee",
+          "notes": "Heal from the stack."
+        },
+        "hunters": {
+          "mode": "boss",
+          "distance": 37.5,
+          "angle": -164,
+          "notes": "At his side outside his model: Coldflame aims at them and runs away from the stack and the tanks."
+        }
+      }
+    }
+  ]
+}

@@ -13,7 +13,7 @@
 
 import { findSequence } from "./M2Animation.ts";
 import { multiply, type Mat4 } from "./Matrix.ts";
-import { ParticleEmitter, type ParticleDraw, type ParticleRenderer } from "./Particles.ts";
+import { ParticleEmitter, Vertices, type ParticleDraw, type ParticleRenderer } from "./Particles.ts";
 import type { EffectModel, UnitRenderer } from "./UnitRenderer.ts";
 import { WORLD_EFFECT } from "../data/SpellVisualTables.ts";
 import type { ActiveKit, Missile } from "../world/SpellVisuals.ts";
@@ -50,6 +50,8 @@ export interface EffectView {
 export class SpellEffects {
   readonly #units: UnitRenderer;
   readonly #particles: ParticleRenderer;
+  /** The particles' vertices, kept from frame to frame. */
+  readonly #vertices = new Vertices();
   readonly #instances = new WeakMap<ActiveKit, Instance[]>();
   readonly #flights = new WeakMap<Missile, Flight>();
   /** Emitters whose model is gone: their particles play out. */
@@ -63,11 +65,13 @@ export class SpellEffects {
     this.#particles = particles;
   }
 
-  render(kits: readonly ActiveKit[], missiles: readonly Missile[], view: EffectView): void {
+  /** `beforeParticles`: runs once the effect models are queued, before the particles draw (the frame's blended list). */
+  render(kits: readonly ActiveKit[], missiles: readonly Missile[], view: EffectView, beforeParticles?: () => void): void {
     const now = performance.now();
     const dt = Math.min(0.1, Math.max(0, (now - this.#last) / 1000));
     this.#last = now;
-    const vertices: number[] = [];
+    const vertices = this.#vertices;
+    vertices.clear();
     const draws: ParticleDraw[] = [];
     this.drawn = { models: 0, particles: 0 };
     const emit = (emitters: ParticleEmitter[], frames: Mat4[], scale: number) => {
@@ -102,6 +106,7 @@ export class SpellEffects {
       emit(left.emitters, left.frames, 1);
       if (left.emitters.every((emitter) => emitter.particles.length === 0)) this.#leftovers.splice(i, 1);
     }
+    beforeParticles?.();
     this.#particles.render(vertices, draws, view.viewProjection);
   }
 

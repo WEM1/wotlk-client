@@ -166,6 +166,21 @@ export class TextRenderer implements TextMeasure {
     return widest;
   }
 
+  /**
+   * Where the caret stands after `cursor` characters of `text`, wrapped as it draws to `width`
+   * (interface units at scale 1): x along its row, the row, and the row's height (size + spacing).
+   */
+  caret(text: FontString, cursor: number, width: number | undefined): { x: number; row: number; lineHeight: number } {
+    const { height: size } = this.#font(text, 1);
+    const lineHeight = size + (text.font.resolve("spacing") ?? 0);
+    const prefix = [...text.text].slice(0, Math.max(0, cursor)).join("");
+    const rows = this.#rows(parseText(prefix), text, width, 1);
+    const last = rows.at(-1) ?? [];
+    this.#context.font = this.#font(text, 1).css;
+    const x = this.#context.measureText(last.map((run) => run.text).join("")).width;
+    return { x, row: Math.max(0, rows.length - 1), lineHeight };
+  }
+
   height(text: FontString, width: number | undefined): number {
     const { height } = this.#font(text, 1);
     const spacing = text.font.resolve("spacing") ?? 0;

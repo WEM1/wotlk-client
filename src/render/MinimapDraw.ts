@@ -10,8 +10,16 @@
 // Interface\Minimap\ObjectIcons atlas (cell i at column i & 7, row i >> 3), 16 units on the minimap's
 // 140.8 basis, only within 0.8 of the view's radius (benilla-wotlk minimap/blips/dots.rs); quest
 // givers by their status: 9 the gold "!" (available), 10 the gold "?" (reward), 11 the blue "!"
-// (repeatable). Tracked creatures, resources, group members and the corpse are not built yet; nor
-// indoor zooms, the rotating minimap and the compass.
+// (repeatable). Group members (0x57ff70, filled by 0x7f4390 / 0x7f3f40): a dot of the 8 x 4
+// Interface\Minimap\PartyRaidBlips atlas (0x5832f0), class - 1 for the party, class + 15 for the raid's
+// others (those outside the player's subgroup), the same 16 units, drawn under the object blips (the
+// raid's first). A member beyond 0.8 of the radius (0x7f3f40, 0xa34c18) gets an arrow on the edge
+// instead (0x580ec0 / 0x580720): the whole Interface\Minimap\Rotating-MinimapGroupArrow (0x583642),
+// a square of half 0.0225 of the minimap's scale (28.8 on the 140.8 basis, 0x57dd61 / the quad at
+// 0xbf8028) centred at 0.8 of the radius (0xbeba44 = 0.055 of the scale, times 0.8 at 0xa11f84 /
+// 0xa11c4c) in the member's direction (0x4f5130: atan2 of the world y and x offsets), its texture
+// turned by that direction less 3π/4 (0xacec64), clamped. Not built: tracked creatures, resources and
+// the corpse, indoor zooms, the rotating minimap and the compass.
 
 const TILE_YARDS = 1600 / 3;
 const CHUNK_YARDS = TILE_YARDS / 16;
@@ -30,6 +38,14 @@ export interface MinimapView {
   zoom: number;
   /** Units to mark: world position and their ObjectIcons cell. */
   blips?: { x: number; y: number; cell: number }[];
+  /** Group members to mark: world position and their PartyRaidBlips cell. */
+  groupBlips?: { x: number; y: number; cell: number }[];
+}
+
+/** A group member's PartyRaidBlips cell (0x57ff70): class - 1 on the party's list, class + 15 on the raid's. */
+export function groupBlipCell(classId: number, raid: boolean): number | undefined {
+  const cell = classId - 1 + (raid ? 16 : 0);
+  return classId >= 1 && cell < 32 ? cell : undefined;
 }
 
 /** The quest-status blips (ObjectIcons cells) by quest giver status: 8 available, 10 reward, 7 repeatable. */
@@ -38,7 +54,7 @@ export function questBlipCell(status: number | undefined): number | undefined {
 }
 
 /** A blip's quad: (x, y, u, v) triangles at its place on the minimap, or none outside 0.8 of the radius. */
-export function blipTriangles(view: MinimapView, blip: { x: number; y: number; cell: number }, cx: number, cy: number, radius: number): [number, number, number, number][] | undefined {
+export function blipTriangles(view: MinimapView, blip: { x: number; y: number; cell: number }, cx: number, cy: number, radius: number, rows = 2): [number, number, number, number][] | undefined {
   const yards = minimapRadius(view.zoom);
   const dx = blip.x - view.x, dy = blip.y - view.y;
   if (Math.hypot(dx, dy) > yards * 0.8) return undefined;
@@ -46,8 +62,26 @@ export function blipTriangles(view: MinimapView, blip: { x: number; y: number; c
   const sx = cx - dy * scale, sy = cy + dx * scale;
   const h = (radius * 2) * (16 / 140.8) / 2;
   const [c, r] = [blip.cell & 7, blip.cell >> 3];
-  const [u0, u1, v0, v1] = [c / 8, (c + 1) / 8, r / 2, (r + 1) / 2];
+  const [u0, u1, v0, v1] = [c / 8, (c + 1) / 8, r / rows, (r + 1) / rows];
   return [[sx - h, sy + h, u0, v0], [sx - h, sy - h, u0, v1], [sx + h, sy + h, u1, v0], [sx + h, sy + h, u1, v0], [sx - h, sy - h, u0, v1], [sx + h, sy - h, u1, v1]];
+}
+
+/** A group member's edge arrow (0x580ec0): (x, y, u, v) triangles, or none for a member within 0.8 of the radius. */
+export function groupArrowTriangles(view: MinimapView, blip: { x: number; y: number }, cx: number, cy: number, radius: number): [number, number, number, number][] | undefined {
+  const yards = minimapRadius(view.zoom);
+  const dx = blip.x - view.x, dy = blip.y - view.y;
+  if (Math.hypot(dx, dy) <= yards * 0.8) return undefined;
+  const angle = Math.atan2(dy, dx);
+  const ring = radius * 0.8;
+  const sx = cx - Math.sin(angle) * ring, sy = cy + Math.cos(angle) * ring;
+  const h = radius * (28.8 / 70.4);
+  const t = angle - 2.356194496154785;
+  const [s, c] = [Math.sin(t), Math.cos(t)];
+  const v0: [number, number, number, number] = [sx - h, sy - h, 0.5 + s, 0.5 - c];
+  const v1: [number, number, number, number] = [sx + h, sy - h, 0.5 - c, 0.5 - s];
+  const v2: [number, number, number, number] = [sx - h, sy + h, 0.5 + c, 0.5 + s];
+  const v3: [number, number, number, number] = [sx + h, sy + h, 0.5 - s, 0.5 + c];
+  return [v0, v1, v2, v2, v1, v3];
 }
 
 /** The view's radius in yards outdoors at a zoom (0–5). */

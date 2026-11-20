@@ -2,7 +2,8 @@
 // command to the page (src/gateway/AgentBridge.ts, src/browser/Automation.ts) and prints its answer
 // as JSON. Made for scripts and AI agents: no screenshots or pixel coordinates needed.
 //
-// Usage: node tools/agent.ts <command> [arguments] [--json '{…}'] [--timeout ms]
+// Usage: node tools/agent.ts <command> [arguments] [--json '{…}'] [--timeout ms] [--page 2]
+// --page 2: the second page, the one opened with ?autologin=2 (the second test account).
 //   state                                screen, player, cast, focus, open windows, log positions
 //   enter-world                          from login or character select into the world (with ?autologin)
 //   lua "<code>"                         e.g. lua "GetContainerItemCooldown(0, 1)"
@@ -36,7 +37,7 @@ for (let i = 0; i < argv.length; i++) {
   const arg = argv[i]!;
   if (arg.startsWith("--")) {
     const next = argv[i + 1];
-    const takesValue = ["--json", "--timeout", "--hold", "--at", "--yaw", "--pitch", "--distance", "--since", "--match", "--region", "--frame", "--scale", "--event", "--search", "--limit", "--within"].includes(arg);
+    const takesValue = ["--json", "--timeout", "--hold", "--at", "--yaw", "--pitch", "--distance", "--since", "--match", "--region", "--frame", "--scale", "--event", "--search", "--limit", "--within", "--page"].includes(arg);
     flags.set(arg.slice(2), takesValue && next !== undefined ? (i++, next) : true);
   } else words.push(arg);
 }
@@ -99,7 +100,7 @@ async function call(name: string, callArgs: Record<string, unknown>, waitMs = ti
   try {
     response = await fetch(url, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ command: name, args: callArgs, timeoutMs: waitMs + 5000 }),
+      body: JSON.stringify({ command: name, args: callArgs, timeoutMs: waitMs + 5000, page: typeof flags.get("page") === "string" ? flags.get("page") : "1" }),
     });
   } catch {
     console.error(`the gateway is not reachable at ${url} (start it with --agent)`);

@@ -20,8 +20,11 @@ export interface WmoRoot {
   groupCount: number;
   /** MOHD's model-space bounding box, [min x, y, z, max x, y, z]. */
   bounds: [number, number, number, number, number, number];
+  /** MOHD flags (u16 at 0x3c): 0x8 the vertex colours are used as stored (no fixVertexColors). */
+  flags: number;
 }
-export interface WmoBatch { start: number; count: number; material: number }
+/** MOBA: first index, index count, the batch's highest vertex (u16 at 0x14), material. */
+export interface WmoBatch { start: number; count: number; maxIndex: number; material: number }
 export interface WmoGroup {
   flags: number;
   positions: Float32Array;
@@ -35,6 +38,42 @@ export interface WmoGroup {
   triangleFlags: Uint8Array;
   /** The group's bounding box in model space (MOGP 0x0C), [min x, y, z, max x, y, z]. */
   bounds: [number, number, number, number, number, number];
+  /** MOGP 0x28: how many batches come first lit as outdoors ("transitional"). */
+  transitionalBatches: number;
+  /** The collision BSP tree (MOBN nodes, MOBR face lists), or undefined when the group has none. */
+  bsp: WmoBsp | undefined;
+}
+
+/**
+ * MOBN, 16 bytes a node: u16 flags (0, 1, 2 the axis X, Y, Z of the splitting plane; 4 a leaf),
+ * i16 negChild, i16 posChild (-1 none), u16 nFaces, u32 faceStart (into MOBR), f32 planeDist.
+ * MOBR: u16 triangle indices (into MOVI / 3), the leaves' faces.
+ */
+export interface WmoBsp {
+  flags: Uint16Array;
+  neg: Int16Array;
+  pos: Int16Array;
+  count: Uint16Array;
+  start: Uint32Array;
+  dist: Float32Array;
+  faces: Uint16Array;
+}
+
+function readBsp(mobn: Uint8Array, mobr: Uint8Array): WmoBsp | undefined {
+  const n = Math.floor(mobn.byteLength / 16);
+  if (n === 0 || mobr.byteLength < 2) return undefined;
+  const view = new DataView(mobn.buffer, mobn.byteOffset, mobn.byteLength);
+  const bsp: WmoBsp = {
+    flags: new Uint16Array(n), neg: new Int16Array(n), pos: new Int16Array(n), count: new Uint16Array(n),
+    start: new Uint32Array(n), dist: new Float32Array(n),
+    faces: new Uint16Array(mobr.slice(0, mobr.byteLength - (mobr.byteLength % 2)).buffer),
+  };
+  for (let i = 0; i < n; i++) {
+    const at = i * 16;
+    bsp.flags[i] = view.getUint16(at, true); bsp.neg[i] = view.getInt16(at + 2, true); bsp.pos[i] = view.getInt16(at + 4, true);
+    bsp.count[i] = view.getUint16(at + 6, true); bsp.start[i] = view.getUint32(at + 8, true); bsp.dist[i] = view.getFloat32(at + 12, true);
+  }
+  return bsp;
 }
 
 /** MOGP flag 0x8: outdoors (lit by the sun); 0x2000: indoors (lit by its vertex colours). */
@@ -58,6 +97,7 @@ export function parseWmoRoot(bytes: Uint8Array): WmoRoot {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let groupCount = 0;
   let bounds: WmoRoot["bounds"] = [0, 0, 0, 0, 0, 0];
+  let rootFlags = 0;
   let motx: Uint8Array = new Uint8Array();
   const raw: { flags: number; shader: number; blendMode: number; textureOffset: number }[] = [];
   for (const chunk of chunks(bytes, 0, bytes.byteLength)) {
@@ -65,6 +105,7 @@ export function parseWmoRoot(bytes: Uint8Array): WmoRoot {
       groupCount = view.getUint32(chunk.offset + 4, true);
       // nTextures, nGroups, nPortals, nLights, nDoodadNames, nDoodadDefs, nDoodadSets, ambient, id, then the box.
       bounds = [0, 1, 2, 3, 4, 5].map((i) => view.getFloat32(chunk.offset + 0x24 + i * 4, true)) as WmoRoot["bounds"];
+      rootFlags = view.getUint16(chunk.offset + 0x3c, true);
     }
     if (chunk.magic === "MOTX") motx = bytes.slice(chunk.offset, chunk.offset + chunk.size);
     if (chunk.magic === "MOMT") {
@@ -79,7 +120,7 @@ export function parseWmoRoot(bytes: Uint8Array): WmoRoot {
     while (end < motx.byteLength && motx[end] !== 0) end++;
     return end > offset ? new TextDecoder().decode(motx.subarray(offset, end)) : undefined;
   };
-  return { groupCount, bounds, materials: raw.map((each) => ({ flags: each.flags, shader: each.shader, blendMode: each.blendMode, texture: nameAt(each.textureOffset) })) };
+  return { groupCount, bounds, flags: rootFlags, materials: raw.map((each) => ({ flags: each.flags, shader: each.shader, blendMode: each.blendMode, texture: nameAt(each.textureOffset) })) };
 }
 
 export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
@@ -87,9 +128,11 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
   const parts: Record<string, Uint8Array[]> = {};
   let flags = 0;
   let bounds: WmoGroup["bounds"] = [0, 0, 0, 0, 0, 0];
+  let transitionalBatches = 0;
   for (const chunk of chunks(bytes, 0, bytes.byteLength)) {
     if (chunk.magic !== "MOGP" || chunk.size < 68) continue;
     flags = view.getUint32(chunk.offset + 8, true);
+    transitionalBatches = view.getUint16(chunk.offset + 0x28, true);
     bounds = [0, 1, 2, 3, 4, 5].map((i) => view.getFloat32(chunk.offset + 0x0c + i * 4, true)) as WmoGroup["bounds"];
     for (const sub of chunks(bytes, chunk.offset + 68, chunk.offset + chunk.size)) {
       (parts[sub.magic] ??= []).push(bytes.subarray(sub.offset, sub.offset + sub.size));
@@ -129,12 +172,13 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
   const mobaView = new DataView(moba.buffer, moba.byteOffset, moba.byteLength);
   const batches: WmoBatch[] = [];
   for (let at = 0; at + 24 <= moba.byteLength; at += 24) {
-    batches.push({ start: mobaView.getUint32(at + 12, true), count: mobaView.getUint16(at + 16, true), material: moba[at + 23]! });
+    batches.push({ start: mobaView.getUint32(at + 12, true), count: mobaView.getUint16(at + 16, true), maxIndex: mobaView.getUint16(at + 20, true), material: moba[at + 23]! });
   }
   const mopy = join("MOPY");
   const triangleFlags = new Uint8Array(indices.length / 3);
   for (let i = 0; i < triangleFlags.length && i * 2 < mopy.byteLength; i++) triangleFlags[i] = mopy[i * 2]!;
-  return { flags, positions, normals: normals.length === positions.length ? normals : new Float32Array(positions.length), uvs, colors, indices, batches, triangleFlags, bounds };
+  const bsp = readBsp(join("MOBN"), join("MOBR"));
+  return { flags, positions, normals: normals.length === positions.length ? normals : new Float32Array(positions.length), uvs, colors, indices, batches, triangleFlags, bounds, transitionalBatches, bsp };
 }
 
 /** The model matrix of an MDDF/MODF placement (WoWee's order; see the top of this file). */
@@ -154,4 +198,28 @@ export function placementMatrix(position: readonly number[], rotationDeg: readon
   m[8] = r[6]! * scale; m[9] = r[7]! * scale; m[10] = r[8]! * scale;
   m[12] = position[0]!; m[13] = position[1]!; m[14] = position[2]!; m[15] = 1;
   return m;
+}
+
+/**
+ * The vertex colours as the client keeps them (FixColorVertexAlpha, Wow.exe 0x7d7380, unless MOHD flag
+ * 0x8): the vertices of the transitional batches (up to the last one's highest vertex) at half
+ * strength, alpha kept; every other vertex min(255, (c * a / 64 + c) / 2), alpha 255. The shaders
+ * double them again (MapObj.wfx: ColorOp0 Mod2x), so a plain interior vertex shows its colour.
+ */
+export function fixVertexColors(group: WmoGroup): Uint8Array | undefined {
+  const colors = group.colors;
+  if (!colors) return undefined;
+  const fixed = colors.slice();
+  const last = group.transitionalBatches > 0 ? (group.batches[group.transitionalBatches - 1]?.maxIndex ?? -1) + 1 : 0;
+  for (let v = 0; v * 4 < fixed.length; v++) {
+    const at = v * 4;
+    if (v < last) {
+      for (let c = 0; c < 3; c++) fixed[at + c] = fixed[at + c]! >> 1;
+    } else {
+      const a = fixed[at + 3]!;
+      for (let c = 0; c < 3; c++) fixed[at + c] = Math.min(255, (((fixed[at + c]! * a) >> 6) + fixed[at + c]!) >> 1);
+      fixed[at + 3] = 255;
+    }
+  }
+  return fixed;
 }

@@ -2,7 +2,7 @@
 // "target" chains through each unit's UNIT_FIELD_TARGET.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { playerFromCharacter, WorldState } from "../src/world/WorldState.ts";
+import { playerFromCharacter, updateEncounter, WorldState } from "../src/world/WorldState.ts";
 
 const UNIT_FIELD_TARGET = 0x12;
 
@@ -34,4 +34,23 @@ test("tokens: player, target, focus and their target chains", () => {
   assert.equal(state.guidOf("party1"), undefined, "party tokens are not built");
   unit(WOLF, 0n);
   assert.equal(state.guidOf("focustarget"), undefined);
+});
+
+test("tokens: boss1-4 by priority (0x5ed930), party and raid members by name (0x60a630)", () => {
+  const { state, unit } = world();
+  unit(10n, 0n); unit(11n, 2n); unit(12n, 0n);
+  assert.equal(updateEncounter(state.encounter, 0, 10n, 2), true);
+  updateEncounter(state.encounter, 0, 11n, 1);
+  updateEncounter(state.encounter, 0, 12n, 2);
+  assert.deepEqual([state.guidOf("boss1"), state.guidOf("boss2"), state.guidOf("boss3")], [11n, 10n, 12n], "by priority, equal ones as they came");
+  assert.equal(state.guidOf("boss1target"), 2n);
+  updateEncounter(state.encounter, 1, 11n, 0);
+  assert.equal(state.guidOf("boss1"), 10n);
+  assert.equal(updateEncounter(state.encounter, 1, 99n, 0), false, "unknown: nothing changes");
+  state.group = { party: [3n, 0n, 0n, 0n], raid: [], members: [{ guid: 3n, name: "Webzwei" }] };
+  unit(3n, 10n);
+  assert.equal(state.guidOf("Webtest"), 2n);
+  assert.equal(state.guidOf("Webzwei"), 3n);
+  assert.equal(state.guidOf("Webzwei-target"), 10n);
+  assert.equal(state.guidOf("webzwei"), undefined, "names compare exactly");
 });

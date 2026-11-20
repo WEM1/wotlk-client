@@ -36,8 +36,8 @@ function fakeSession() {
 }
 
 const record = (id: number, name: string, lines: { id: number; category: number; name: string }[], attributes = 0, rank = "", attributesEx4 = 0): SpellRecord => ({
-  id, name, rank, icon: `Interface\\Icons\\${name}`, attributes, attributesEx4, school: 1, powerType: 1, manaCost: 0, castTime: 0,
-  minRange: 0, maxRange: 5, shapeshiftForm: 0, visual: 0, speed: 0, auraVision: 0, skillLines: lines,
+  id, name, rank, icon: `Interface\\Icons\\${name}`, attributes, attributesEx4, attributesEx5: 0, school: 1, powerType: 1, manaCost: 0, castTime: 0,
+  minRange: 0, maxRange: 5, reagents: [], attributesEx2: 0, attributesEx6: 0, targets: 0, targetCreatureType: 0, implicitTargets: [], range: undefined, shapeshiftForm: 0, visual: 0, speed: 0, auraVision: 0, skillLines: lines,
   text: { description: "", duration: 0, durationPerLevel: 0, maxDuration: 0, procChance: 0, procCharges: 0, stackAmount: 0, recoveryTime: 0, categoryRecoveryTime: 0, category: 0, startRecoveryCategory: 0, startRecoveryTime: 0, maxTargets: 0, effects: [] },
 });
 const tick = () => new Promise((done) => setImmediate(done));
@@ -114,9 +114,11 @@ test("stats: UnitStat, armor, attack power and ratings from the update fields", 
     };
     const number = (name: string) => { ui.runtime.lua.getGlobal(name); const value = ui.runtime.lua.toNumber(-1); ui.runtime.lua.pop(1); return value; };
     // The off-hand speed only with a weapon in the off hand (the server sends one regardless).
-    assert.deepEqual(table("speed"), [2.9]);
-    assert.deepEqual(table("speed2"), [2.9, 2]);
-    assert.deepEqual(table("result"), [23, 25, 3, -1]);
+    // Milliseconds times the float 0.001 (Wow.exe 0x610a00, 0x9e1134).
+    const ms = (value: number) => value * Math.fround(0.001);
+    assert.deepEqual(table("speed"), [ms(2900)]);
+    assert.deepEqual(table("speed2"), [ms(2900), ms(2000)]);
+    assert.deepEqual(table("result"), [25, 25, 3, -1], "the stat, the stat not under 0, its buffs (0x610300)");
     assert.deepEqual(table("armor"), [42, 42, 42, 0, 0]);
     assert.deepEqual(table("ap"), [29, 5, -2]);
     assert.deepEqual(table("damage").slice(0, 2), [9.5, 11.5]);
@@ -193,4 +195,59 @@ test("casting Attack (6603) toggles the auto attack; it is never sent as a cast"
   assert.equal(sent.length, 0);
   spells.cast(78);
   assert.equal(sent.length, 1);
+});
+
+test("targeting mode (0x80cce0): a ground spell waits for a spot, an item's use for an item; SpellStopTargeting lets go", () => {
+  const { session, sent } = fakeSession();
+  const events: string[] = [];
+  const spells = new Spells({ session, emit: (event) => events.push(event), text: () => undefined, target: () => 0x55n });
+  spells.records.set(10, { ...record(10, "Blizzard", []), targets: 0x40 });
+  spells.cast(10);
+  assert.deepEqual([spells.targeting, sent.length], [{ id: 10, mask: 0x40 }, 0]);
+  spells.castAt([-9083.5, -318, 73.5]);
+  const cast = new PacketReader(sent[0]!.payload);
+  assert.equal(sent[0]!.opcode, OPCODES.CMSG_CAST_SPELL);
+  assert.deepEqual([cast.u8(), cast.u32(), cast.u8(), cast.u32(), cast.u8(), cast.f32(), cast.f32(), cast.f32()], [1, 10, 0, 0x40, 0, -9083.5, -318, 73.5]);
+  assert.equal(spells.targeting, undefined);
+  // The sharpening stone: its use waits for the weapon and goes out as CMSG_USE_ITEM with it.
+  spells.startTargeting(2828, 0x10, { position: [255, 23], guid: 0x4000000000000030n });
+  assert.equal(spells.castOnItem(0x4000000000000012n), true);
+  const use = new PacketReader(sent[1]!.payload);
+  assert.equal(sent[1]!.opcode, OPCODES.CMSG_USE_ITEM);
+  assert.deepEqual([use.u8(), use.u8(), use.u8(), use.u32(), use.u64(), use.u32(), use.u8(), use.u32()], [255, 23, 2, 2828, 0x4000000000000030n, 0, 0, 0x10]);
+  spells.startTargeting(10, 0x40);
+  assert.deepEqual([spells.stopTargeting(), spells.stopTargeting(), spells.targeting], [true, false, undefined]);
+  assert.ok(events.includes("CURRENT_SPELL_CAST_CHANGED"));
+});
+
+test("the cast's own target (0x80c790): the target if the spell takes it, else oneself with autoSelfCast, else an error or aiming", () => {
+  const { session, sent } = fakeSession();
+  const errors: unknown[] = [];
+  let target: bigint | undefined = 0x77n;
+  let selfCast = "1";
+  const hostile = new Set([0x77n]);
+  const spells = new Spells({
+    session, text: (name) => name, emit: (event, ...args) => { if (event === "UI_ERROR_MESSAGE") errors.push(args[0]); },
+    target: () => target, playerGuid: () => 2n, cvar: () => selfCast,
+    friendly: (guid) => !hostile.has(guid),
+    // An enemy spell takes the hostile unit, a friendly one the others.
+    canTarget: (spell, guid) => (spell.implicitTargets[0] === 6 ? hostile.has(guid) : !hostile.has(guid)),
+  });
+  spells.records.set(78, { ...record(78, "Heroic Strike", []), implicitTargets: [6, 0, 0] });
+  spells.records.set(2050, { ...record(2050, "Lesser Heal", []), implicitTargets: [21, 0, 0] });
+  spells.records.set(2457, { ...record(2457, "Battle Stance", []), implicitTargets: [1, 0, 0] });
+  const targetOf = (i: number) => { const r = new PacketReader(sent[i]!.payload); r.u8(); r.u32(); r.u8(); const flags = r.u32(); return flags === 0 ? 0n : r.packedGuid(); };
+  spells.cast(78);
+  spells.cast(2050);
+  spells.cast(2457);
+  assert.deepEqual([0, 1, 2].map(targetOf), [0x77n, 2n, 0n], "the enemy, oneself (the target is hostile), nobody");
+  selfCast = "0";
+  spells.cast(2050);
+  assert.deepEqual([sent.length, spells.targeting], [3, { id: 2050, mask: 0x100 }], "no self-cast: it waits for a friend");
+  spells.stopTargeting();
+  target = undefined;
+  spells.cast(78);
+  hostile.delete(0x77n); target = 0x77n;
+  spells.cast(78);
+  assert.deepEqual(errors, ["SPELL_FAILED_BAD_IMPLICIT_TARGETS", "SPELL_FAILED_BAD_TARGETS"]);
 });

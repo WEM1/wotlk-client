@@ -65,6 +65,8 @@ export interface ItemTemplate {
   bagFamily: number;
   /** Seconds, 0 for none. */
   duration: number;
+  /** The enchanting skill disenchanting it needs; -1 when it cannot be disenchanted. */
+  requiredDisenchantSkill: number;
 }
 
 export function parseItemTemplate(payload: Uint8Array): ItemTemplate | { entry: number; unknown: true } {
@@ -134,7 +136,7 @@ export function parseItemTemplate(payload: Uint8Array): ItemTemplate | { entry: 
   for (let index = 0; index < 3; index++) { reader.u32(); reader.u32(); } // sockets: color, content
   reader.u32(); // socket bonus
   reader.u32(); // gem properties
-  reader.u32(); // required disenchant skill
+  const requiredDisenchantSkill = reader.i32();
   reader.f32(); // armor damage modifier
   const duration = reader.u32();
   reader.u32(); // item limit category
@@ -145,7 +147,7 @@ export function parseItemTemplate(payload: Uint8Array): ItemTemplate | { entry: 
     allowableClass, allowableRace, itemLevel, requiredLevel, requiredSkill, requiredSkillRank, requiredSpell,
     requiredReputationFaction, requiredReputationRank, maxCount, stackable, containerSlots, stats,
     damages: damages.filter((damage) => damage.max > 0), armor, resistances, delay,
-    spells: spells.filter((spell) => spell.id > 0), bonding, description, startQuest, pageText, block, itemSet, maxDurability, bagFamily, duration,
+    spells: spells.filter((spell) => spell.id > 0), bonding, description, startQuest, pageText, block, itemSet, maxDurability, bagFamily, duration, requiredDisenchantSkill,
   };
 }
 

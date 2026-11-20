@@ -12,6 +12,42 @@ export const CAMERA_FOV_Y = (Math.PI / 2) * 0.6;
 export const PITCH_LIMIT = (89 * Math.PI) / 180;
 export const PIVOT_HEIGHT = 1.8;
 
+/** Seconds the camera takes back out after a pull-in (Wow.exe float at 0xa4040c: 2.0). */
+const RETURN_SECONDS = 2;
+/** How far a hit must come inside the arm to start a return (0xa1e354: 1/9 yard). */
+const RETURN_SLACK = 0.1111111119389534;
+/** Where a return starts past the hit (0xa1ea80: 0.1111120656). */
+const RETURN_LEAD = 0.1111120656132698;
+
+/**
+ * The camera's distance after world collision, kept apart from the zoom so the chosen distance
+ * survives an obstruction (the client's camera arm, 0x606f90, stepped at 0x603d30, as
+ * benilla-wotlk's player/camera.rs CollisionArm traced it; its three constants read from Wow.exe):
+ * a hit pulls the camera in at once; once clear it comes back to the zoom over two seconds on the
+ * cosine smoothstep. A hit during the return restarts it, so it runs whole from the frame the arm
+ * comes clear.
+ */
+export class CollisionArm {
+  #length: number | undefined;
+  #return: { from: number; elapsed: number } | undefined;
+
+  /** One frame: `open` is how far the way out is clear, `full` the zoom, `seconds` since the last. */
+  step(open: number, full: number, seconds: number): number {
+    if (this.#return) {
+      this.#return.elapsed += seconds;
+      const s = this.#return.elapsed / RETURN_SECONDS;
+      if (s < 1) this.#length = this.#return.from + (full - this.#return.from) * ((1 - Math.cos(Math.PI * s)) / 2);
+      else { this.#return = undefined; this.#length = full; }
+    } else this.#length = full;
+    const seated = Math.min(open, this.#length);
+    if (this.#length - seated > RETURN_SLACK) {
+      this.#length = seated + RETURN_LEAD;
+      this.#return = { from: this.#length, elapsed: 0 };
+    }
+    return seated;
+  }
+}
+
 export class Camera {
   /** The point the camera looks at (the character's feet; the pivot is above it). */
   target: [number, number, number] = [0, 0, 0];

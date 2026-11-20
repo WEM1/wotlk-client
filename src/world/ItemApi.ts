@@ -6,10 +6,12 @@
 // Item links are the client's 3.3.5a form: |cff<quality>|Hitem:<id>:<enchant>:<gem1>:<gem2>:<gem3>:
 // <gem4>:<suffix>:<unique>:<level>|h[<name>]|h|r.
 
+import { macroIdOf, type Macros } from "./Macros.ts";
 import type { Loot } from "./Loot.ts";
 import type { Merchant } from "./Merchant.ts";
 import type { CharacterTables } from "../data/CharacterTables.ts";
 import { itemQualityColor, type WorldTables } from "../data/WorldTables.ts";
+import { clientBoolean } from "../ui/methods.ts";
 import { LuaType, type Lua } from "../lua/Lua.ts";
 import { setTooltipContent, type TooltipContent } from "../ui/tooltipMethods.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
@@ -20,7 +22,7 @@ import { ACTION_TYPE, type Spells } from "./Spells.ts";
 import type { Items } from "./Items.ts";
 import type { WorldState } from "./WorldState.ts";
 import { BACKPACK, INVENTORY, type Inventory, type InventoryItem } from "./Inventory.ts";
-import { serverPosition, type ItemCursor } from "./ItemCursor.ts";
+import { cursorHoldsAction, placeAction, type ItemLocation, serverPosition, type ItemCursor } from "./ItemCursor.ts";
 import { ITEM_BONDING, OPCODES } from "../generated/protocol.ts";
 import { PacketWriter } from "../net/PacketWriter.ts";
 
@@ -47,6 +49,8 @@ const QUESTION_MARK = "Interface\\Icons\\INV_Misc_QuestionMark";
 const ITEM_FLAG_LOOTABLE = 0x4;
 
 export interface ItemApiHost {
+  /** The macros a held macro action names (Macros.ts). */
+  readonly macros?: Macros;
   readonly world: WorldState;
   readonly items: Items;
   readonly cache: ItemCache;
@@ -110,6 +114,41 @@ export function installItemApi(runtime: UiRuntime, host: ItemApiHost): void {
     vm.pushNumber(template.stackable); vm.pushString(host.inventoryTypes[template.inventoryType] ?? "");
     vm.push(icon(template.entry)); vm.pushNumber(template.sellPrice);
     return 11;
+  });
+  // SpellTargetItem(item id | name | link) (0x8007e0): with a spell aimed at items (mask 0x4010), the first
+  // worn or carried one of that item (0x754a20 by id, 0x754af0 by name) is the target (0x5210d0).
+  fn("SpellTargetItem", (vm) => {
+    let id: number | undefined;
+    if (vm.type(1) === LuaType.Number) id = Math.trunc(vm.toNumber(1)!);
+    else if (vm.type(1) === LuaType.String) { const text = vm.toString(1)!; id = itemIdOf(text) ?? cache.byName(text)?.entry; }
+    else return vm.raise('Usage: SpellTargetItem(itemID|"name"|"itemlink")');
+    const found = id === undefined ? undefined : inventory.find(id);
+    if (found) host.spells.castOnItem(found.guid);
+    return 0;
+  });
+  // GetItemSpell(item) (0x517100): the name and rank of the item's use spell (0x706b90), else nil, nil.
+  fn("GetItemSpell", (vm) => {
+    let id: number | undefined;
+    if (vm.type(1) === LuaType.Number) id = Math.trunc(vm.toNumber(1)!);
+    else if (vm.type(1) === LuaType.String) { const text = vm.toString(1)!; id = itemIdOf(text) ?? cache.byName(text)?.entry; }
+    const spellId = id === undefined ? 0 : cache.get(id)?.spells.find((spell) => spell.id !== 0 && spell.trigger === 0)?.id ?? 0;
+    const record = spellId ? host.spells.records.get(spellId) : undefined;
+    if (spellId && !record) void host.spells.want([spellId]).catch(() => undefined);
+    if (!record) { vm.pushNil(); vm.pushNil(); return 2; }
+    vm.pushString(record.name); vm.pushString(record.rank);
+    return 2;
+  });
+  // GetItemCount(item[, includeBank[, includeCharges]]) (0x51c2e0): an id, a link or a name (0x709de0);
+  // the flags read by 0x815500 become 0x754d00's 8 (the bank: not loaded here) and 0x80 (charges).
+  fn("GetItemCount", (vm) => {
+    let id: number | undefined;
+    if (vm.type(1) === LuaType.Number) id = Math.trunc(vm.toNumber(1)!);
+    else if (vm.type(1) === LuaType.String) {
+      const text = vm.toString(1)!;
+      id = itemIdOf(text) ?? cache.byName(text)?.entry;
+    }
+    vm.pushNumber(id ? inventory.carried(id, clientBoolean(vm, 3, false)) : 0);
+    return 1;
   });
   fn("GetItemIcon", (vm) => { const id = vm.type(1) === LuaType.Number ? vm.toNumber(1) : itemIdOf(vm.toString(1) ?? ""); vm.push(id ? icon(id) : undefined); return 1; });
 
@@ -205,8 +244,23 @@ export function installItemApi(runtime: UiRuntime, host: ItemApiHost): void {
   });
   // ---------------------------------------------------------------- the item cursor (ItemCursor.ts)
   const { cursor } = host;
-  fn("PickupContainerItem", (vm) => { cursor.pickup({ bag: vm.toNumber(1) ?? -99, slot: vm.toNumber(2) ?? 0 }); return 0; });
-  fn("PickupInventoryItem", (vm) => { cursor.pickup({ inventory: vm.toNumber(1) ?? 0 }); return 0; });
+  // With a spell aimed at items the click targets the item instead (0x5e85d0: 0x7fd620 and 0x7fd760, mask
+  // 0x4010, then 0x5210d0).
+  const aimAt = (location: ItemLocation) => {
+    if (((host.spells.targeting?.mask ?? 0) & 0x4010) === 0) return false;
+    const item = cursor.itemAt(location);
+    return item !== undefined && host.spells.castOnItem(item.guid);
+  };
+  fn("PickupContainerItem", (vm) => {
+    const location = { bag: vm.toNumber(1) ?? -99, slot: vm.toNumber(2) ?? 0 };
+    if (!aimAt(location)) cursor.pickup(location);
+    return 0;
+  });
+  fn("PickupInventoryItem", (vm) => {
+    const location = { inventory: vm.toNumber(1) ?? 0 };
+    if (!aimAt(location)) cursor.pickup(location);
+    return 0;
+  });
   fn("SplitContainerItem", (vm) => { cursor.split({ bag: vm.toNumber(1) ?? -99, slot: vm.toNumber(2) ?? 0 }, vm.toNumber(3) ?? 0); return 0; });
   fn("PutItemInBackpack", () => { cursor.store(BACKPACK); return 0; });
   // PutItemInBag(inventory slot 20-23): 1 when the click was used on an occupied bag slot; an empty one
@@ -234,10 +288,74 @@ export function installItemApi(runtime: UiRuntime, host: ItemApiHost): void {
     cursor.clear();
     return 0;
   });
+  // The action bar and the cursor (Wow.exe): PlaceAction(slot) (0x5ab840 -> 0x5ab120) puts what the
+  // cursor holds (a spell, an action bar item, or a bag item as its item action) into the slot and takes
+  // the slot's old action onto the cursor (a spell 0x520960, an item 0x520d30), else empties it.
+  // PickupAction(slot) (0x5ac090 -> 0x5abe70): with nothing on the cursor the slot's action goes onto it
+  // and the slot empties (0x5aaa90); else it is PlaceAction. Slots 121-132 are left alone. Not built:
+  // macros, equipment sets and companions, and the bar lock (0x5191c0).
+  const slotOf = (vm: Lua, name: string): number | undefined => {
+    const value = vm.toNumber(1);
+    if (value === undefined) { vm.raise(`Usage: ${name}(slot)`); return undefined; }
+    const slot = Math.trunc(value);
+    return slot - 1 >= 0x78 && slot - 1 <= 0x83 ? undefined : slot;
+  };
+  const takeOld = (slot: number) => {
+    const old = host.spells.action(slot);
+    // A spell, an item or a macro (type 0x40 / 0x41) comes onto the cursor.
+    if (old && (old.type === ACTION_TYPE.spell || old.type === ACTION_TYPE.item || macroIdOf(old) !== undefined)) cursor.holdAction(old.type, old.id);
+    else cursor.clear();
+  };
+  const place = (slot: number) => placeAction(cursor, host.spells, slot);
+  fn("PlaceAction", (vm) => {
+    const slot = slotOf(vm, "PlaceAction");
+    if (slot !== undefined) place(slot);
+    return 0;
+  });
+  fn("PickupAction", (vm) => {
+    const slot = slotOf(vm, "PickupAction");
+    if (slot === undefined) return 0;
+    if (cursorHoldsAction(cursor)) { place(slot); return 0; }
+    if (!host.spells.action(slot)) return 0;
+    takeOld(slot);
+    host.spells.setAction(slot, 0, 0);
+    return 0;
+  });
+  // EquipPendingItem(index) / CancelPendingEquip(index) (0x51a530 / 0x51a5c0 -> 0x6e01a0), with their usage errors.
+  fn("EquipPendingItem", (vm) => {
+    if (vm.toNumber(1) === undefined) return vm.raise("Usage: EquipPendingItem(index)");
+    cursor.resolve(Math.round(vm.toNumber(1)!), true);
+    return 0;
+  });
+  fn("CancelPendingEquip", (vm) => {
+    if (vm.toNumber(1) === undefined) return vm.raise("Usage: CancelPendingEquip(index)");
+    cursor.resolve(Math.round(vm.toNumber(1)!), false);
+    return 0;
+  });
   fn("ClearCursor", () => { cursor.clear(); return 0; });
-  fn("CursorHasItem", (vm) => { vm.push(cursor.held ? 1 : undefined); return 1; });
+  fn("CursorHasItem", (vm) => { vm.push(cursor.held || cursor.action?.type === ACTION_TYPE.item ? 1 : undefined); return 1; });
+  fn("CursorHasSpell", (vm) => { vm.push(cursor.action?.type === ACTION_TYPE.spell ? 1 : undefined); return 1; });
   // "item", item id, link
   fn("GetCursorInfo", (vm) => {
+    // 0x515200: a spell is "spell", its spellbook index, "spell"; an action bar item "item", id, link.
+    const action = cursor.action;
+    // A macro: "macro" and its place.
+    const macroId = macroIdOf(action);
+    if (macroId !== undefined) {
+      vm.pushString("macro");
+      vm.pushNumber(host.macros?.placeOf(host.macros.byId(macroId)) ?? 0);
+      return 2;
+    }
+    if (action?.type === ACTION_TYPE.spell) {
+      const index = host.spells.indexOf(action.id);
+      vm.pushString("spell"); vm.pushNumber(index ?? 0); vm.pushString("spell");
+      return 3;
+    }
+    if (action?.type === ACTION_TYPE.item) {
+      const template = cache.get(action.id);
+      vm.pushString("item"); vm.pushNumber(action.id); vm.push(template ? link(template, 0) : undefined);
+      return 3;
+    }
     const held = cursor.held;
     if (!held) return 0;
     const template = cache.get(held.item.entry);

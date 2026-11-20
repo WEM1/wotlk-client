@@ -18,7 +18,7 @@ server.listen(config.port, config.host, () => {
   console.log(`gateway listening on http://${config.host}:${config.port} (client ${config.clientDirectory})`);
   console.log(`  /v1/auth  → ${config.auth.host}:${config.auth.port}`);
   console.log(`  /v1/world → ${config.world.host}:${config.world.port}`);
-  if (testLogin) console.log("  /v1/dev/test-login → the test account from .env (--test-login)");
+  if (testLogin) console.log(`  /v1/dev/test-login → the test accounts from .env (--test-login, slots ${[...testLogin.keys()].join(", ")})`);
   if (agent) console.log("  /v1/dev/agent/…    → automation commands for the page (--agent, tools/agent.ts)");
 });
 

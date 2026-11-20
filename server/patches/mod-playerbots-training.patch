@@ -1,0 +1,316 @@
+diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
+index fb58255..5b09d1b 100644
+--- a/src/Ai/Base/Actions/MovementActions.cpp
++++ b/src/Ai/Base/Actions/MovementActions.cpp
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "MovementActions.h"
++#include "WotlkTraining.h"
+ #include "Corpse.h"
+ #include "Event.h"
+ #include "FleeManager.h"
+@@ -914,6 +915,9 @@ bool MovementAction::IsWaitingForLastMove(MovementPriority priority)
+ 
+ bool MovementAction::IsMovingAllowed()
+ {
++    // wotlk-web training (server/patches): during a run only the playbook moves the bot.
++    if (!WotlkTraining::MayMove(bot, getName()))
++        return false;
+     return botAI->CanMove();
+ }
+ 
+diff --git a/src/Ai/Training/WotlkTraining.cpp b/src/Ai/Training/WotlkTraining.cpp
+new file mode 100644
+index 0000000..760ee7a
+--- /dev/null
++++ b/src/Ai/Training/WotlkTraining.cpp
+@@ -0,0 +1,103 @@
++/*
++ * wotlk-web boss training (server/patches): see WotlkTraining.h.
++ */
++
++#include "WotlkTraining.h"
++
++#include "AttackAction.h"
++#include "GenericSpellActions.h"
++#include "SpellInfo.h"
++#include "SpellMgr.h"
++#include "MageActions.h"
++#include "Playerbots.h"
++
++namespace WotlkTraining
++{
++    std::function<bool(Player*)> owns;
++    std::function<bool(Player*, Position&, float&)> place;
++    std::function<bool(Player*, std::string const&)> allows;
++
++    bool MayMove(Player* bot, std::string const& action)
++    {
++        if (!owns || !owns(bot))
++            return true;
++        return action == "wotlk training move" || (allows && allows(bot, action));
++    }
++}
++
++bool WotlkTrainingPlaceTrigger::IsActive()
++{
++    if (!WotlkTraining::owns || !WotlkTraining::place || !WotlkTraining::owns(bot) || bot->GetVehicle())
++        return false;
++    Position spot;
++    float leash = 0.0f;
++    if (!WotlkTraining::place(bot, spot, leash))
++        return false;
++    return bot->GetExactDist2d(spot.GetPositionX(), spot.GetPositionY()) > leash;
++}
++
++bool WotlkTrainingMoveAction::Execute(Event /*event*/)
++{
++    Position spot;
++    float leash = 0.0f;
++    if (!WotlkTraining::place || !WotlkTraining::place(bot, spot, leash))
++        return false;
++    return MoveTo(bot->GetMapId(), spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ(), false, false, false,
++                  false, MovementPriority::MOVEMENT_COMBAT);
++}
++
++// A spell that moves its caster: charge, leap or jump (Charge, Intercept, Intervene, Blink, ...).
++static bool MovesCaster(SpellInfo const* info)
++{
++    if (!info)
++        return false;
++    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
++        switch (info->Effects[i].Effect)
++        {
++            case SPELL_EFFECT_CHARGE:
++            case SPELL_EFFECT_CHARGE_DEST:
++            case SPELL_EFFECT_JUMP:
++            case SPELL_EFFECT_JUMP_DEST:
++            case SPELL_EFFECT_LEAP:
++            case SPELL_EFFECT_LEAP_BACK:
++                return true;
++            default:
++                break;
++        }
++    return false;
++}
++
++// While a run owns the bot only the training places it. A movement action the playbook does not allow
++// is not chosen at all (it would only fail at the gate, MayMove), unless it is an attack action: those
++// also pick targets and mark (the raid strategies' are all AttackAction), so they still run and only
++// their walking is refused. Spells that move the caster wait too (a warrior tank's Charge took it off
++// its spot every 15 s). Fighting, healing and targeting are untouched.
++float WotlkTrainingMultiplier::GetValue(Action* action)
++{
++    if (!WotlkTraining::owns || !WotlkTraining::owns(bot))
++        return 1.0f;
++    if (dynamic_cast<MovementAction*>(action) && !dynamic_cast<AttackAction*>(action) &&
++        !WotlkTraining::MayMove(bot, action->getName()))
++        return 0.0f;
++    if (dynamic_cast<CastBlinkBackAction*>(action))
++        return 0.0f;
++    if (CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action))
++    {
++        uint32 const id = AI_VALUE2(uint32, "spell id", cast->getSpell());
++        if (id && MovesCaster(sSpellMgr->GetSpellInfo(id)))
++            return 0.0f;
++    }
++    return 1.0f;
++}
++
++void WotlkTrainingStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
++{
++    // Above the raid strategies' own positioning (ACTION_RAID + 5), below avoiding ground effects
++    // (ACTION_EMERGENCY).
++    triggers.push_back(new TriggerNode("wotlk training place", { NextAction("wotlk training move", ACTION_RAID + 10) }));
++}
++
++void WotlkTrainingStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
++{
++    multipliers.push_back(new WotlkTrainingMultiplier(botAI));
++}
+diff --git a/src/Ai/Training/WotlkTraining.h b/src/Ai/Training/WotlkTraining.h
+new file mode 100644
+index 0000000..8bfd024
+--- /dev/null
++++ b/src/Ai/Training/WotlkTraining.h
+@@ -0,0 +1,96 @@
++/*
++ * wotlk-web boss training (server/patches): while a training run owns a bot, only the training module
++ * (server/mod-wotlk-training, the owner's playbook per boss) moves it. Everything else is denied by
++ * default: MovementAction::IsMovingAllowed refuses every movement action but the training's own and
++ * the ones the playbook allows by name (e.g. "avoid aoe"), so an action that also picks targets or
++ * marks (the raid strategies' attack actions) still does that but cannot walk. Spells that move their
++ * caster (Charge, Blink) wait too. The bot still fights and heals as it does.
++ *
++ * The module fills the hooks at start-up; without them (or outside a run) nothing changes.
++ */
++
++#ifndef PLAYERBOTS_WOTLKTRAINING_H
++#define PLAYERBOTS_WOTLKTRAINING_H
++
++#include "Action.h"
++#include "MovementActions.h"
++#include "Multiplier.h"
++#include "NamedObjectContext.h"
++#include "Strategy.h"
++#include "Trigger.h"
++#include <functional>
++
++class Player;
++
++namespace WotlkTraining
++{
++    // Whether a training run owns this bot's movement now.
++    extern std::function<bool(Player* bot)> owns;
++    // Where the bot should stand now and how far off it may be (yards); false when it has no place
++    // to go (it holds where it is).
++    extern std::function<bool(Player* bot, Position& spot, float& leash)> place;
++    // Whether the playbook lets this movement action of mod-playerbots move the bot (by its name).
++    extern std::function<bool(Player* bot, std::string const& action)> allows;
++
++    // The gate: whether a movement action may move this bot now.
++    bool MayMove(Player* bot, std::string const& action);
++}
++
++class WotlkTrainingPlaceTrigger : public Trigger
++{
++public:
++    WotlkTrainingPlaceTrigger(PlayerbotAI* botAI) : Trigger(botAI, "wotlk training place") {}
++    bool IsActive() override;
++};
++
++class WotlkTrainingMoveAction : public MovementAction
++{
++public:
++    WotlkTrainingMoveAction(PlayerbotAI* botAI) : MovementAction(botAI, "wotlk training move") {}
++    bool Execute(Event event) override;
++};
++
++class WotlkTrainingMultiplier : public Multiplier
++{
++public:
++    WotlkTrainingMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "wotlk training") {}
++    float GetValue(Action* action) override;
++};
++
++class WotlkTrainingStrategy : public Strategy
++{
++public:
++    WotlkTrainingStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
++    std::string const getName() override { return "wotlk training"; }
++    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
++    void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
++};
++
++class WotlkTrainingStrategyContext : public NamedObjectContext<Strategy>
++{
++public:
++    WotlkTrainingStrategyContext() { creators["wotlk training"] = &WotlkTrainingStrategyContext::training; }
++
++private:
++    static Strategy* training(PlayerbotAI* botAI) { return new WotlkTrainingStrategy(botAI); }
++};
++
++class WotlkTrainingTriggerContext : public NamedObjectContext<Trigger>
++{
++public:
++    WotlkTrainingTriggerContext() { creators["wotlk training place"] = &WotlkTrainingTriggerContext::place; }
++
++private:
++    static Trigger* place(PlayerbotAI* botAI) { return new WotlkTrainingPlaceTrigger(botAI); }
++};
++
++class WotlkTrainingActionContext : public NamedObjectContext<Action>
++{
++public:
++    WotlkTrainingActionContext() { creators["wotlk training move"] = &WotlkTrainingActionContext::move; }
++
++private:
++    static Action* move(PlayerbotAI* botAI) { return new WotlkTrainingMoveAction(botAI); }
++};
++
++#endif
+diff --git a/src/Bot/Engine/BuildSharedActionContexts.cpp b/src/Bot/Engine/BuildSharedActionContexts.cpp
+index 5532c7d..ca7a69a 100644
+--- a/src/Bot/Engine/BuildSharedActionContexts.cpp
++++ b/src/Bot/Engine/BuildSharedActionContexts.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "ActionContext.h"
+ #include "AiObjectContext.h"
++#include "WotlkTraining.h"
+ #include "Aq20ActionContext.h"
+ #include "BTActionContext.h"
+ #include "BWLActionContext.h"
+@@ -76,4 +77,5 @@ void AiObjectContext::BuildSharedActionContexts(
+     actionContexts.Add(new WotlkDungeonFoSActionContext());
+     actionContexts.Add(new WotlkDungeonPoSActionContext());
+     actionContexts.Add(new WotlkDungeonToCActionContext());
++    actionContexts.Add(new WotlkTrainingActionContext()); // wotlk-web training
+ }
+diff --git a/src/Bot/Engine/BuildSharedStrategyContexts.cpp b/src/Bot/Engine/BuildSharedStrategyContexts.cpp
+index d1d4b23..b30148a 100644
+--- a/src/Bot/Engine/BuildSharedStrategyContexts.cpp
++++ b/src/Bot/Engine/BuildSharedStrategyContexts.cpp
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "AiObjectContext.h"
++#include "WotlkTraining.h"
+ #include "DungeonStrategyContext.h"
+ #include "RaidStrategyContext.h"
+ #include "StrategyContext.h"
+@@ -17,4 +18,5 @@ void AiObjectContext::BuildSharedStrategyContexts(SharedNamedObjectContextList<S
+     strategyContexts.Add(new QuestStrategyContext());
+     strategyContexts.Add(new DungeonStrategyContext());
+     strategyContexts.Add(new RaidStrategyContext());
++    strategyContexts.Add(new WotlkTrainingStrategyContext()); // wotlk-web training
+ }
+diff --git a/src/Bot/Engine/BuildSharedTriggerContexts.cpp b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
+index 1d37656..ec51c55 100644
+--- a/src/Bot/Engine/BuildSharedTriggerContexts.cpp
++++ b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "AiObjectContext.h"
++#include "WotlkTraining.h"
+ #include "Aq20TriggerContext.h"
+ #include "BTTriggerContext.h"
+ #include "BWLTriggerContext.h"
+@@ -76,4 +77,5 @@ void AiObjectContext::BuildSharedTriggerContexts(
+     triggerContexts.Add(new WotlkDungeonFoSTriggerContext());
+     triggerContexts.Add(new WotlkDungeonPoSTriggerContext());
+     triggerContexts.Add(new WotlkDungeonToCTriggerContext());
++    triggerContexts.Add(new WotlkTrainingTriggerContext()); // wotlk-web training
+ }
+diff --git a/src/Bot/Engine/Engine.cpp b/src/Bot/Engine/Engine.cpp
+index 368994d..9beab14 100644
+--- a/src/Bot/Engine/Engine.cpp
++++ b/src/Bot/Engine/Engine.cpp
+@@ -225,6 +225,9 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
+ 
+                 if (actionExecuted)
+                 {
++                    // wotlk-web training: the last action that ran, for the run log
++                    lastExecuted = action->getName();
++                    lastExecutedMs = getMSTime();
+                     LogAction("A:%s - OK", action->getName().c_str());
+                     MultiplyAndPush(actionNode->getContinuers(), relevance, false, event, "cont");
+                     lastRelevance = relevance;
+diff --git a/src/Bot/Engine/Engine.h b/src/Bot/Engine/Engine.h
+index 36d26ca..1a2cc6a 100644
+--- a/src/Bot/Engine/Engine.h
++++ b/src/Bot/Engine/Engine.h
+@@ -64,6 +64,10 @@ class Engine : public PlayerbotAIAware
+ public:
+     Engine(PlayerbotAI* botAI, AiObjectContext* factory);
+ 
++    // wotlk-web training: the last action this engine ran and when (getMSTime), for the run log
++    std::string lastExecuted;
++    uint32 lastExecutedMs = 0;
++
+     virtual void Init();
+     void addStrategy(std::string const name, bool init = true);
+     void addStrategies(std::string first, ...);

@@ -6,54 +6,24 @@ Every Lua function and widget method Wow.exe 3.3.5a (12340) registers, from its 
 (built, and the function's address is cited in src/), **built**, **stub** (a placeholder body),
 **missing**, **unchecked** (the page was not on that screen).
 
-Total 2976: traced 51, built 1286, stub 211, missing 1418, unchecked 10.
+Total 2976: traced 375, built 1242, stub 116, missing 1233, unchecked 10.
 
 ## Audit queue: built or stub, not traced, by call sites in the interface
 
 | Name | Kind | Wow.exe | Status | Uses |
 | --- | --- | --- | --- | --- |
-| SetText | SimpleHTML | 0x9750d0 | built | 1392 |
-| SetText | EditBox | 0x975e80 | built | 1392 |
-| SetText | Button | 0x977960 | built | 1392 |
-| PlaySound | global | 0x9858b0 | built | 495 |
-| SetTextColor | FontString | 0x48d970 | built | 271 |
-| SetTextColor | Font | 0x4a4500 | built | 271 |
-| SetTextColor | ScrollingMessageFrame | 0x9729e0 | built | 271 |
-| SetTextColor | MessageFrame | 0x973f00 | built | 271 |
-| SetTextColor | SimpleHTML | 0x974b90 | built | 271 |
-| SetTextColor | EditBox | 0x975490 | built | 271 |
-| Hide | Texture | 0x48c570 | built | 238 |
-| Hide | FontString | 0x48d200 | built | 238 |
-| Hide | Frame | 0x49fdd0 | built | 238 |
 | SetScript | Animation | 0x4a5cc0 | built | 203 |
 | SetScript | AnimationGroup | 0x4a7650 | built | 203 |
 | GetText | EditBox | 0x975f10 | built | 193 |
 | GetName | Font | 0x4a4220 | built | 182 |
 | GetName | AnimationGroup | 0x4a8340 | built | 182 |
-| SetFormattedText | FontString | 0x48d800 | built | 161 |
-| SetFormattedText | Button | 0x9779b0 | built | 161 |
-| Show | Texture | 0x48c530 | built | 160 |
-| Show | FontString | 0x48d1c0 | built | 160 |
-| Show | Frame | 0x49fd70 | built | 160 |
 | GetChecked | CheckButton | 0x976b90 | built | 132 |
 | GetParent | AnimationGroup | 0x4a83a0 | built | 120 |
-| AddMessage | ScrollingMessageFrame | 0x972f20 | built | 108 |
-| AddMessage | MessageFrame | 0x9747c0 | built | 108 |
-| RegisterForClicks | Button | 0x9781d0 | built | 95 |
-| CreateFrame | global | 0x81bb20 | built | 91 |
-| UnlockHighlight | Button | 0x978320 | built | 87 |
-| SetPoint | Region | 0x49db10 | built | 81 |
-| SetBackdropBorderColor | Frame | 0x4a1bd0 | built | 77 |
-| SetFocus | EditBox | 0x976410 | built | 68 |
-| LockHighlight | Button | 0x9782e0 | built | 68 |
-| SetFontObject | FontString | 0x48d380 | built | 64 |
 | SetFontObject | Font | 0x4a4280 | built | 64 |
 | SetFontObject | ScrollingMessageFrame | 0x972860 | built | 64 |
 | SetFontObject | MessageFrame | 0x973d70 | built | 64 |
 | SetFontObject | SimpleHTML | 0x974a10 | built | 64 |
 | SetFontObject | EditBox | 0x975310 | built | 64 |
-| GetNumRaidMembers | global | 0x572b40 | stub | 61 |
-| IsMouseOver | Region | 0x49e100 | built | 57 |
 | ClearFocus | EditBox | 0x976450 | built | 55 |
 | SetWidth | Region | 0x49d480 | built | 53 |
 | GetHeight | Region | 0x49d550 | built | 53 |
@@ -66,7 +36,6 @@ Total 2976: traced 51, built 1286, stub 211, missing 1418, unchecked 10.
 | IsShown | Texture | 0x48c610 | built | 47 |
 | IsShown | FontString | 0x48d2a0 | built | 47 |
 | IsShown | Frame | 0x49fe90 | built | 47 |
-| GetNumPartyMembers | global | 0x52c110 | stub | 47 |
 | GetTextWidth | Button | 0x9780d0 | built | 44 |
 | SetStatusBarColor | StatusBar | 0x971910 | built | 42 |
 | Click | Button | 0x978260 | built | 42 |
@@ -74,7 +43,6 @@ Total 2976: traced 51, built 1286, stub 211, missing 1418, unchecked 10.
 | GetNormalTexture | Button | 0x977c90 | built | 40 |
 | SetButtonState | Button | 0x977280 | built | 39 |
 | SetHeight | Region | 0x49d620 | built | 36 |
-| RegisterForDrag | Frame | 0x4a0e20 | built | 36 |
 | SetPortraitTexture | global | 0x6113e0 | built | 36 |
 | GetTop | Region | 0x49d230 | built | 33 |
 | GetBottom | Region | 0x49d2f0 | built | 32 |
@@ -82,7 +50,6 @@ Total 2976: traced 51, built 1286, stub 211, missing 1418, unchecked 10.
 | UnitExists | global | 0x60c2a0 | built | 29 |
 | GetAlpha | FontString | 0x48cfc0 | built | 28 |
 | GetAlpha | Font | 0x4a4490 | built | 28 |
-| ResetCursor | global | 0x510920 | stub | 28 |
 | GetMinMaxValues | StatusBar | 0x971360 | built | 27 |
 | GetMinMaxValues | Slider | 0x971d90 | built | 27 |
 | IsEnabled | Slider | 0x972050 | built | 27 |
@@ -97,9 +64,7 @@ Total 2976: traced 51, built 1286, stub 211, missing 1418, unchecked 10.
 | GetButtonState | Button | 0x9771d0 | built | 23 |
 | GetHighlightTexture | Button | 0x977ee0 | built | 23 |
 | GetLeft | Region | 0x49d0b0 | built | 22 |
-| StartMoving | Frame | 0x4a0a40 | built | 22 |
-| StopMovingOrSizing | Frame | 0x4a0c20 | built | 22 |
-| GetCombatRating | global | 0x60ddb0 | stub | 22 |
+| GetCombatRating | global | 0x60ddb0 | built | 22 |
 | IsShiftKeyDown | global | 0x4dbe10 | built | 21 |
 | IsShiftKeyDown | global | 0x514580 | built | 21 |
 | SetNumber | EditBox | 0x975f80 | built | 20 |
@@ -108,11 +73,9 @@ Total 2976: traced 51, built 1286, stub 211, missing 1418, unchecked 10.
 | GetScreenWidth | global | 0x4dcc20 | built | 18 |
 | IsVoiceChatEnabled | global | 0x4fcbf0 | stub | 18 |
 | GetScreenWidth | global | 0x51aef0 | built | 18 |
-| IsPartyLeader | global | 0x52ccd0 | stub | 18 |
 | SetRotation | PlayerModel | 0x597a10 | built | 18 |
 | UnitFactionGroup | global | 0x60d0a0 | built | 18 |
-| GetCombatRatingBonus | global | 0x60de70 | stub | 18 |
-| UnitHasVehicleUI | global | 0x613740 | stub | 18 |
+| GetCombatRatingBonus | global | 0x60de70 | built | 18 |
 | EnableMouse | Frame | 0x4a0fd0 | built | 17 |
 | ClearCursor | global | 0x51a3b0 | built | 17 |
 | HasLFGRestrictions | global | 0x52c350 | stub | 17 |
@@ -128,7 +91,7 @@ Total 2976: traced 51, built 1286, stub 211, missing 1418, unchecked 10.
 | SetVerticalScroll | ScrollFrame | 0x972560 | built | 16 |
 | SetFrameStrata | Frame | 0x49e880 | built | 15 |
 | StatusDialogClick | global | 0x4dc500 | built | 15 |
-| GetCurrentMapContinent | global | 0x544d40 | stub | 15 |
+| GetCurrentMapContinent | global | 0x544d40 | built | 15 |
 | GetBindingKey | global | 0x55e9b0 | built | 15 |
 | GetActiveTalentGroup | global | 0x5c5810 | built | 15 |
 | HighlightText | EditBox | 0x976080 | built | 15 |
@@ -137,14 +100,11 @@ Total 2976: traced 51, built 1286, stub 211, missing 1418, unchecked 10.
 | Play | AnimationGroup | 0x4a6ea0 | built | 14 |
 | CursorHasItem | global | 0x515100 | built | 14 |
 | IsInInstance | global | 0x5156a0 | built | 14 |
-| GetLootMethod | global | 0x52cd90 | built | 14 |
-| IsRaidOfficer | global | 0x573b00 | stub | 14 |
 | GetCVarDefault | global | 0x4dde10 | built | 13 |
 | GetCVarDefault | global | 0x510150 | built | 13 |
 | GetBindingAction | global | 0x562550 | built | 13 |
 | GetGuildRosterSelection | global | 0x5cafd0 | stub | 13 |
 | GetQuestLogTitle | global | 0x5e5cc0 | built | 13 |
-| SetMinimumWidth | GameTooltip | 0x61d040 | built | 13 |
 | SetJustifyH | FontString | 0x48e360 | built | 12 |
 | SetJustifyH | Font | 0x4a4ab0 | built | 12 |
 | GetScreenHeight | global | 0x4dcc70 | built | 12 |
@@ -161,7 +121,47 @@ Total 2976: traced 51, built 1286, stub 211, missing 1418, unchecked 10.
 | SetShadowOffset | Font | 0x4a4680 | built | 11 |
 | LaunchURL | global | 0x4dc1c0 | built | 11 |
 | SendChatMessage | global | 0x50d170 | built | 11 |
-| SetCursor | global | 0x5104a0 | stub | 11 |
+| GetCompanionInfo | global | 0x53e2c0 | stub | 11 |
+| GetCurrentMapDungeonLevel | global | 0x544fc0 | stub | 11 |
+| CloseGossip | global | 0x58aa40 | built | 11 |
+| GetOwner | GameTooltip | 0x61d350 | built | 11 |
+| SetUnitDebuff | GameTooltip | 0x626350 | built | 11 |
+| SetShadowOffset | ScrollingMessageFrame | 0x972b60 | built | 11 |
+| SetShadowOffset | MessageFrame | 0x974080 | built | 11 |
+| SetShadowOffset | SimpleHTML | 0x974d10 | built | 11 |
+| SetShadowOffset | EditBox | 0x975610 | built | 11 |
+| SetPushedTexture | Button | 0x977cb0 | built | 11 |
+| GetFont | FontString | 0x48d510 | built | 10 |
+| GetFont | Font | 0x4a43f0 | built | 10 |
+| TargetUnit | global | 0x525a30 | built | 10 |
+| GetNumShapeshiftForms | global | 0x53c0b0 | built | 10 |
+| GetInventoryItemTexture | global | 0x5e9bc0 | built | 10 |
+| UnitCanAttack | global | 0x60d730 | built | 10 |
+| UnitIsDead | global | 0x60f480 | built | 10 |
+| SetInventoryItem | GameTooltip | 0x62e050 | built | 10 |
+| GetFont | ScrollingMessageFrame | 0x972980 | built | 10 |
+| GetFont | MessageFrame | 0x973ea0 | built | 10 |
+| GetFont | SimpleHTML | 0x974b30 | built | 10 |
+| GetFont | EditBox | 0x975430 | built | 10 |
+| GetScript | Frame | 0x49eb70 | built | 9 |
+| EnableMouseWheel | Frame | 0x4a10d0 | built | 9 |
+| GetScript | Animation | 0x4a5bb0 | built | 9 |
+| GetScript | AnimationGroup | 0x4a7540 | built | 9 |
+| GetNumCompanions | global | 0x53c2a0 | stub | 9 |
+| SetMapZoom | global | 0x5469e0 | built | 9 |
+| SetBinding | global | 0x563520 | built | 9 |
+| GetNumTalentGroups | global | 0x5c5df0 | built | 9 |
+| GuildRoster | global | 0x5cb810 | built | 9 |
+| GetNumQuestLogEntries | global | 0x5df010 | built | 9 |
+| UnitIsPlayer | global | 0x60c4b0 | built | 9 |
+| AddTexture | GameTooltip | 0x61d810 | built | 9 |
+| GetScrollChild | ScrollFrame | 0x972410 | built | 9 |
+| GetStringWidth | FontString | 0x48de90 | built | 8 |
+| SetSize | Region | 0x49d7a0 | built | 8 |
+| GetCursorPosition | global | 0x4dcb60 | built | 8 |
+| JoinPermanentChannel | global | 0x50dac0 | built | 8 |
+| GetCursorPosition | global | 0x510a10 | built | 8 |
+| IsAddOnLoaded | global | 0x511b30 | built | 8 |
 
 ## 0xa443a8: globals, 30
 
@@ -331,7 +331,7 @@ traced 0, built 6, stub 0, missing 0, unchecked 0
 
 ## 0xac1028: Texture methods, 29
 
-traced 6, built 17, stub 0, missing 6, unchecked 0
+traced 8, built 15, stub 0, missing 6, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -347,8 +347,8 @@ traced 6, built 17, stub 0, missing 6, unchecked 0
 | SetGradientAlpha | 0x48c310 | built |  |
 | SetAlpha | 0x48c3e0 | traced | 18 |
 | GetAlpha | 0x48c4c0 | traced | 28 |
-| Show | 0x48c530 | built | 160 |
-| Hide | 0x48c570 | built | 238 |
+| Show | 0x48c530 | traced | 160 |
+| Hide | 0x48c570 | traced | 238 |
 | IsVisible | 0x48c5b0 | built | 1 |
 | IsShown | 0x48c610 | built | 47 |
 | GetTexture | 0x48c670 | built | 2 |
@@ -367,7 +367,7 @@ traced 6, built 17, stub 0, missing 6, unchecked 0
 
 ## 0xac1118: FontString methods, 41
 
-traced 5, built 33, stub 0, missing 3, unchecked 0
+traced 11, built 28, stub 0, missing 2, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -379,20 +379,20 @@ traced 5, built 33, stub 0, missing 3, unchecked 0
 | GetAlpha | 0x48cfc0 | built | 28 |
 | SetAlpha | 0x48d030 | traced | 18 |
 | SetAlphaGradient | 0x48d0f0 | built | 3 |
-| Show | 0x48d1c0 | built | 160 |
-| Hide | 0x48d200 | built | 238 |
+| Show | 0x48d1c0 | traced | 160 |
+| Hide | 0x48d200 | traced | 238 |
 | IsVisible | 0x48d240 | built | 1 |
 | IsShown | 0x48d2a0 | built | 47 |
 | GetFontObject | 0x48d300 | built | 6 |
-| SetFontObject | 0x48d380 | built | 64 |
+| SetFontObject | 0x48d380 | traced | 64 |
 | GetFont | 0x48d510 | built | 10 |
 | SetFont | 0x48d5b0 | built | 5 |
 | GetText | 0x48d730 | traced | 193 |
-| GetFieldSize | 0x48bc70 | missing | 1 |
+| GetFieldSize | 0x48bc70 | traced | 1 |
 | SetText | 0x48d780 | traced | 1392 |
-| SetFormattedText | 0x48d800 | built | 161 |
+| SetFormattedText | 0x48d800 | traced | 161 |
 | GetTextColor | 0x48d890 | traced | 6 |
-| SetTextColor | 0x48d970 | built | 271 |
+| SetTextColor | 0x48d970 | traced | 271 |
 | GetShadowColor | 0x48d9e0 | built |  |
 | SetShadowColor | 0x48dab0 | built |  |
 | GetShadowOffset | 0x48db20 | built |  |
@@ -415,7 +415,7 @@ traced 5, built 33, stub 0, missing 3, unchecked 0
 
 ## 0xac1480: Region methods, 25
 
-traced 0, built 24, stub 0, missing 1, unchecked 0
+traced 2, built 22, stub 0, missing 1, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -436,18 +436,18 @@ traced 0, built 24, stub 0, missing 1, unchecked 0
 | GetSize | 0x49d6f0 | built |  |
 | GetNumPoints | 0x49d8b0 | built |  |
 | GetPoint | 0x49d950 | built | 2 |
-| SetPoint | 0x49db10 | built | 81 |
+| SetPoint | 0x49db10 | traced | 81 |
 | SetAllPoints | 0x49de40 | built | 1 |
 | ClearAllPoints | 0x49e010 | built | 31 |
 | CreateAnimationGroup | 0x49e350 | built |  |
 | GetAnimationGroups | 0x49e260 | built |  |
 | StopAnimating | 0x49e070 | built | 2 |
 | IsDragging | 0x49e0b0 | missing |  |
-| IsMouseOver | 0x49e100 | built | 57 |
+| IsMouseOver | 0x49e100 | traced | 57 |
 
 ## 0xac1550: Frame methods, 85
 
-traced 7, built 58, stub 0, missing 20, unchecked 0
+traced 23, built 47, stub 0, missing 15, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -473,7 +473,7 @@ traced 7, built 58, stub 0, missing 20, unchecked 0
 | RegisterAllEvents | 0x49f0e0 | built | 1 |
 | UnregisterAllEvents | 0x49f120 | built | 2 |
 | IsEventRegistered | 0x49f160 | built | 1 |
-| AllowAttributeChanges | 0x49f210 | missing | 1 |
+| AllowAttributeChanges | 0x49f210 | traced | 1 |
 | CanChangeAttribute | 0x49f260 | missing |  |
 | GetAttribute | 0x49f2d0 | traced |  |
 | SetAttribute | 0x49f610 | built |  |
@@ -489,8 +489,8 @@ traced 7, built 58, stub 0, missing 20, unchecked 0
 | IsToplevel | 0x49fc30 | built |  |
 | EnableDrawLayer | 0x49fc90 | missing |  |
 | DisableDrawLayer | 0x49fd00 | missing |  |
-| Show | 0x49fd70 | built | 160 |
-| Hide | 0x49fdd0 | built | 238 |
+| Show | 0x49fd70 | traced | 160 |
+| Hide | 0x49fdd0 | traced | 238 |
 | IsVisible | 0x49fe30 | built | 1 |
 | IsShown | 0x49fe90 | built | 47 |
 | Raise | 0x49fef0 | built | 6 |
@@ -499,24 +499,24 @@ traced 7, built 58, stub 0, missing 20, unchecked 0
 | SetHitRectInsets | 0x4a0090 | built | 5 |
 | GetClampRectInsets | 0x4a0230 | built |  |
 | SetClampRectInsets | 0x4a0310 | built | 5 |
-| GetMinResize | 0x4a0480 | missing |  |
-| SetMinResize | 0x4a0520 | built | 2 |
-| GetMaxResize | 0x4a0640 | missing |  |
-| SetMaxResize | 0x4a06e0 | built |  |
+| GetMinResize | 0x4a0480 | traced |  |
+| SetMinResize | 0x4a0520 | traced | 2 |
+| GetMaxResize | 0x4a0640 | traced |  |
+| SetMaxResize | 0x4a06e0 | traced |  |
 | SetMovable | 0x4a0800 | built | 4 |
 | IsMovable | 0x4a0850 | built |  |
 | SetDontSavePosition | 0x4a08c0 | missing |  |
 | GetDontSavePosition | 0x4a0910 | missing |  |
-| SetResizable | 0x4a0980 | built | 2 |
-| IsResizable | 0x4a09d0 | missing |  |
-| StartMoving | 0x4a0a40 | built | 22 |
-| StartSizing | 0x4a0b10 | missing | 1 |
-| StopMovingOrSizing | 0x4a0c20 | built | 22 |
-| SetUserPlaced | 0x4a0c70 | built | 7 |
-| IsUserPlaced | 0x4a0d00 | built | 9 |
+| SetResizable | 0x4a0980 | traced | 2 |
+| IsResizable | 0x4a09d0 | traced |  |
+| StartMoving | 0x4a0a40 | traced | 22 |
+| StartSizing | 0x4a0b10 | traced | 1 |
+| StopMovingOrSizing | 0x4a0c20 | traced | 22 |
+| SetUserPlaced | 0x4a0c70 | traced | 7 |
+| IsUserPlaced | 0x4a0d00 | traced | 9 |
 | SetClampedToScreen | 0x4a0d70 | built |  |
 | IsClampedToScreen | 0x4a0dc0 | built |  |
-| RegisterForDrag | 0x4a0e20 | built | 36 |
+| RegisterForDrag | 0x4a0e20 | traced | 36 |
 | EnableKeyboard | 0x4a0ec0 | built | 4 |
 | IsKeyboardEnabled | 0x4a0f60 | built |  |
 | EnableMouse | 0x4a0fd0 | built | 17 |
@@ -530,7 +530,7 @@ traced 7, built 58, stub 0, missing 20, unchecked 0
 | GetBackdropColor | 0x4a19a0 | built |  |
 | SetBackdropColor | 0x4a1a80 | built | 49 |
 | GetBackdropBorderColor | 0x4a1af0 | built |  |
-| SetBackdropBorderColor | 0x4a1bd0 | built | 77 |
+| SetBackdropBorderColor | 0x4a1bd0 | traced | 77 |
 | SetDepth | 0x4a1c40 | missing |  |
 | GetDepth | 0x4a1cc0 | missing |  |
 | GetEffectiveDepth | 0x4a1d20 | missing |  |
@@ -539,7 +539,7 @@ traced 7, built 58, stub 0, missing 20, unchecked 0
 
 ## 0xac1818: Font methods, 24
 
-traced 0, built 22, stub 0, missing 2, unchecked 0
+traced 1, built 21, stub 0, missing 2, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -553,7 +553,7 @@ traced 0, built 22, stub 0, missing 2, unchecked 0
 | GetFont | 0x4a43f0 | built | 10 |
 | SetAlpha | 0x4a4440 | built | 18 |
 | GetAlpha | 0x4a4490 | built | 28 |
-| SetTextColor | 0x4a4500 | built | 271 |
+| SetTextColor | 0x4a4500 | traced | 271 |
 | GetTextColor | 0x4a4590 | built | 6 |
 | SetShadowColor | 0x4a45e0 | built |  |
 | GetShadowColor | 0x4a4630 | built |  |
@@ -830,77 +830,77 @@ traced 0, built 1, stub 0, missing 13, unchecked 0
 
 ## 0xac4228: globals (GlueXML), 32
 
-traced 0, built 2, stub 0, missing 30, unchecked 0
+traced 26, built 0, stub 0, missing 6, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| SetCharCustomizeFrame | 0x4e05b0 | built | 1 |
-| SetCharCustomizeBackground | 0x4e0620 | built | 1 |
-| ResetCharCustomize | 0x4e2460 | missing | 1 |
-| GetNameForRace | 0x4e0670 | missing | 2 |
-| GetFactionForRace | 0x4e06f0 | missing | 5 |
-| GetAvailableRaces | 0x4e1880 | missing | 2 |
-| GetAvailableClasses | 0x4e0830 | missing | 3 |
-| GetClassesForRace | 0x4e19a0 | missing |  |
-| GetHairCustomization | 0x4e0900 | missing | 1 |
-| GetFacialHairCustomization | 0x4e0970 | missing |  |
-| GetSelectedRace | 0x4e09f0 | missing | 5 |
-| GetSelectedSex | 0x4e0a30 | missing | 8 |
-| GetSelectedClass | 0x4e0a60 | missing | 6 |
-| SetSelectedRace | 0x4e2470 | missing | 1 |
-| SetSelectedSex | 0x4e1a60 | missing | 2 |
-| SetSelectedClass | 0x4e1ac0 | missing | 1 |
-| UpdateCustomizationBackground | 0x4e24e0 | missing |  |
-| UpdateCustomizationScene | 0x4dfc90 | missing | 1 |
-| CycleCharCustomization | 0x4e0b50 | missing | 2 |
-| RandomizeCharCustomization | 0x4e1b60 | missing | 1 |
-| GetCharacterCreateFacing | 0x4e0be0 | missing | 4 |
-| SetCharacterCreateFacing | 0x4e0c10 | missing | 5 |
+| SetCharCustomizeFrame | 0x4e05b0 | traced | 1 |
+| SetCharCustomizeBackground | 0x4e0620 | traced | 1 |
+| ResetCharCustomize | 0x4e2460 | traced | 1 |
+| GetNameForRace | 0x4e0670 | traced | 2 |
+| GetFactionForRace | 0x4e06f0 | traced | 5 |
+| GetAvailableRaces | 0x4e1880 | traced | 2 |
+| GetAvailableClasses | 0x4e0830 | traced | 3 |
+| GetClassesForRace | 0x4e19a0 | traced |  |
+| GetHairCustomization | 0x4e0900 | traced | 1 |
+| GetFacialHairCustomization | 0x4e0970 | traced |  |
+| GetSelectedRace | 0x4e09f0 | traced | 5 |
+| GetSelectedSex | 0x4e0a30 | traced | 8 |
+| GetSelectedClass | 0x4e0a60 | traced | 6 |
+| SetSelectedRace | 0x4e2470 | traced | 1 |
+| SetSelectedSex | 0x4e1a60 | traced | 2 |
+| SetSelectedClass | 0x4e1ac0 | traced | 1 |
+| UpdateCustomizationBackground | 0x4e24e0 | traced |  |
+| UpdateCustomizationScene | 0x4dfc90 | traced | 1 |
+| CycleCharCustomization | 0x4e0b50 | traced | 2 |
+| RandomizeCharCustomization | 0x4e1b60 | traced | 1 |
+| GetCharacterCreateFacing | 0x4e0be0 | traced | 4 |
+| SetCharacterCreateFacing | 0x4e0c10 | traced | 5 |
 | GetRandomName | 0x4dfca0 | missing | 1 |
-| CreateCharacter | 0x4e0c60 | missing | 2 |
+| CreateCharacter | 0x4e0c60 | traced | 2 |
 | CustomizeExistingCharacter | 0x4e2500 | missing | 1 |
 | PaidChange_GetPreviousRaceIndex | 0x608560 | missing |  |
 | PaidChange_GetCurrentRaceIndex | 0x4e0ca0 | missing | 4 |
 | PaidChange_GetCurrentClassIndex | 0x4e0cd0 | missing | 2 |
 | PaidChange_GetName | 0x4e1b70 | missing | 1 |
-| IsRaceClassValid | 0x4e0d00 | missing | 4 |
-| IsRaceClassRestricted | 0x4dfa70 | missing |  |
-| GetCreateBackgroundModel | 0x4e0dd0 | missing | 1 |
+| IsRaceClassValid | 0x4e0d00 | traced | 4 |
+| IsRaceClassRestricted | 0x4dfa70 | traced |  |
+| GetCreateBackgroundModel | 0x4e0dd0 | traced | 1 |
 
 ## 0xac4378: globals (GlueXML), 13
 
-traced 0, built 10, stub 0, missing 3, unchecked 0
+traced 5, built 6, stub 0, missing 2, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| SetCharSelectModelFrame | 0x4e2f60 | built | 1 |
-| SetCharSelectBackground | 0x4e44e0 | built | 1 |
+| SetCharSelectModelFrame | 0x4e2f60 | traced | 1 |
+| SetCharSelectBackground | 0x4e44e0 | traced | 1 |
 | GetCharacterListUpdate | 0x4e4530 | built | 1 |
 | GetNumCharacters | 0x4e3140 | built | 5 |
 | GetCharacterInfo | 0x4e3170 | built | 6 |
-| SelectCharacter | 0x4e4580 | built | 1 |
-| DeleteCharacter | 0x4e33a0 | missing | 2 |
+| SelectCharacter | 0x4e4580 | traced | 1 |
+| DeleteCharacter | 0x4e33a0 | traced | 2 |
 | RenameCharacter | 0x4e3410 | missing | 2 |
 | DeclineCharacter | 0x4e3530 | missing |  |
 | UpdateSelectionCustomizationScene | 0x4e2fd0 | built | 1 |
 | GetCharacterSelectFacing | 0x4e3000 | built | 4 |
-| SetCharacterSelectFacing | 0x4e3030 | built | 3 |
+| SetCharacterSelectFacing | 0x4e3030 | traced | 3 |
 | GetSelectBackgroundModel | 0x4e3620 | built | 1 |
 
-## 0xac465c: globals (GlueXML), 4
+## 0xac465c: ModelFFX methods, 4
 
-traced 0, built 1, stub 0, missing 3, unchecked 0
+traced 4, built 0, stub 0, missing 0, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| ResetLights | 0x4e6be0 | built |  |
-| AddLight | 0x4e6c60 | missing |  |
-| AddCharacterLight | 0x4e6d60 | missing |  |
-| AddPetLight | 0x4e6e60 | missing |  |
+| ResetLights | 0x4e6be0 | traced | 1 |
+| AddLight | 0x4e6c60 | traced |  |
+| AddCharacterLight | 0x4e6d60 | traced |  |
+| AddPetLight | 0x4e6e60 | traced |  |
 
 ## 0xac7a58: globals, 89
 
-traced 0, built 34, stub 9, missing 46, unchecked 0
+traced 6, built 33, stub 7, missing 43, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -910,7 +910,7 @@ traced 0, built 34, stub 9, missing 46, unchecked 0
 | GetNumLanguages | 0x500760 | built | 1 |
 | GetLanguageByIndex | 0x500810 | built | 3 |
 | GetDefaultLanguage | 0x500910 | built | 4 |
-| DoEmote | 0x500980 | built | 4 |
+| DoEmote | 0x500980 | traced | 4 |
 | LoggingChat | 0x4fbd00 | missing | 3 |
 | LoggingCombat | 0x4fbd20 | missing | 3 |
 | JoinChannelByName | 0x50daa0 | built |  |
@@ -960,10 +960,10 @@ traced 0, built 34, stub 9, missing 46, unchecked 0
 | SetChatWindowSavedPosition | 0x4fc890 | built | 1 |
 | SetChatWindowSavedDimensions | 0x4fc9a0 | built | 1 |
 | EnumerateServerChannels | 0x4ff200 | missing |  |
-| RequestRaidInfo | 0x500be0 | stub | 3 |
-| GetNumSavedInstances | 0x4fca50 | stub | 5 |
-| GetSavedInstanceInfo | 0x4ff2c0 | missing | 2 |
-| SetSavedInstanceExtend | 0x50dc10 | missing | 1 |
+| RequestRaidInfo | 0x500be0 | traced | 3 |
+| GetNumSavedInstances | 0x4fca50 | traced | 5 |
+| GetSavedInstanceInfo | 0x4ff2c0 | traced | 2 |
+| SetSavedInstanceExtend | 0x50dc10 | traced | 1 |
 | ResetChatWindows | 0x501f00 | built | 1 |
 | CanComplainChat | 0x500c80 | missing | 1 |
 | ComplainChat | 0x50ed00 | missing | 1 |
@@ -987,7 +987,7 @@ traced 0, built 34, stub 9, missing 46, unchecked 0
 | IsVoiceChatAllowed | 0x4fcc60 | stub |  |
 | IsVoiceChatAllowedByServer | 0x4fccb0 | stub | 3 |
 | IsSilenced | 0x4ffb50 | missing | 2 |
-| GetMuteStatus | 0x4fcdf0 | missing | 3 |
+| GetMuteStatus | 0x4fcdf0 | traced | 3 |
 | UnitIsSilenced | 0x4fccf0 | missing | 7 |
 | SetChannelWatch | 0x4ffc30 | missing |  |
 | ClearChannelWatch | 0x4ffc50 | missing |  |
@@ -996,7 +996,7 @@ traced 0, built 34, stub 9, missing 46, unchecked 0
 
 ## 0xac80b0: globals, 310
 
-traced 9, built 101, stub 15, missing 185, unchecked 0
+traced 46, built 98, stub 12, missing 154, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -1016,12 +1016,12 @@ traced 9, built 101, stub 15, missing 185, unchecked 0
 | IsLeftAltKeyDown | 0x514760 | built |  |
 | IsRightAltKeyDown | 0x5147c0 | built |  |
 | IsAltKeyDown | 0x514820 | built | 6 |
-| IsMouseButtonDown | 0x5148b0 | missing | 2 |
+| IsMouseButtonDown | 0x5148b0 | traced | 2 |
 | GetMouseButtonName | 0x514ba0 | missing |  |
 | GetMouseButtonClicked | 0x50f950 | missing |  |
 | SetConsoleKey | 0x50f990 | missing |  |
 | Screenshot | 0x5150e0 | built | 16 |
-| GetFramerate | 0x510470 | missing | 2 |
+| GetFramerate | 0x510470 | traced | 2 |
 | TogglePerformanceDisplay | 0x8e5250 | missing |  |
 | TogglePerformancePause | 0x8e5250 | missing |  |
 | TogglePerformanceValues | 0x8e5250 | missing |  |
@@ -1054,18 +1054,18 @@ traced 9, built 101, stub 15, missing 185, unchecked 0
 | Stuck | 0x510410 | missing | 1 |
 | Logout | 0x510430 | built | 2 |
 | Quit | 0x510450 | built | 2 |
-| SetCursor | 0x5104a0 | stub | 11 |
-| ResetCursor | 0x510920 | stub | 28 |
+| SetCursor | 0x5104a0 | traced | 11 |
+| ResetCursor | 0x510920 | traced | 28 |
 | ClearCursor | 0x51a3b0 | built | 17 |
 | CursorHasItem | 0x515100 | built | 14 |
-| CursorHasSpell | 0x515140 | missing |  |
-| CursorHasMacro | 0x515180 | missing |  |
+| CursorHasSpell | 0x515140 | built |  |
+| CursorHasMacro | 0x515180 | traced |  |
 | CursorHasMoney | 0x5151c0 | missing |  |
-| GetCursorInfo | 0x515200 | built |  |
+| GetCursorInfo | 0x515200 | traced |  |
 | EquipCursorItem | 0x51a3d0 | built |  |
 | DeleteCursorItem | 0x522320 | missing | 3 |
-| EquipPendingItem | 0x51a530 | missing | 2 |
-| CancelPendingEquip | 0x51a5c0 | missing | 4 |
+| EquipPendingItem | 0x51a530 | traced | 2 |
+| CancelPendingEquip | 0x51a5c0 | traced | 4 |
 | TargetUnit | 0x525a30 | built | 10 |
 | TargetNearest | 0x525a90 | traced |  |
 | TargetNearestEnemy | 0x525ad0 | built | 1 |
@@ -1086,7 +1086,7 @@ traced 9, built 101, stub 15, missing 185, unchecked 0
 | FollowUnit | 0x5224c0 | missing | 2 |
 | InteractUnit | 0x527f00 | traced |  |
 | ClearTarget | 0x525fc0 | built | 3 |
-| ClearFocus | 0x5225e0 | stub | 3 |
+| ClearFocus | 0x5225e0 | traced | 3 |
 | AutoEquipCursorItem | 0x51a680 | built | 2 |
 | ToggleSheath | 0x51a6b0 | built |  |
 | GetZoneText | 0x515570 | built | 2 |
@@ -1096,8 +1096,8 @@ traced 9, built 101, stub 15, missing 185, unchecked 0
 | InitiateTrade | 0x522600 | missing | 2 |
 | CanInspect | 0x522710 | missing | 2 |
 | NotifyInspect | 0x522870 | missing | 2 |
-| InviteUnit | 0x51a6e0 | missing | 11 |
-| UninviteUnit | 0x51a7a0 | missing | 5 |
+| InviteUnit | 0x51a6e0 | traced | 11 |
+| UninviteUnit | 0x51a7a0 | traced | 5 |
 | RequestTimePlayed | 0x515880 | missing | 1 |
 | RepopMe | 0x51aa90 | built | 3 |
 | AcceptResurrect | 0x51aac0 | built | 3 |
@@ -1107,8 +1107,8 @@ traced 9, built 101, stub 15, missing 185, unchecked 0
 | ResurrectHasTimer | 0x515a00 | built | 1 |
 | BeginTrade | 0x5109d0 | missing | 1 |
 | CancelTrade | 0x5109e0 | built | 1 |
-| AcceptGroup | 0x51ab20 | missing | 1 |
-| DeclineGroup | 0x51aba0 | missing | 2 |
+| AcceptGroup | 0x51ab20 | traced | 1 |
+| DeclineGroup | 0x51aba0 | traced | 2 |
 | AcceptGuild | 0x51abd0 | missing | 1 |
 | DeclineGuild | 0x51ac00 | missing | 1 |
 | AcceptArenaTeam | 0x51ac30 | missing | 1 |
@@ -1141,21 +1141,21 @@ traced 9, built 101, stub 15, missing 185, unchecked 0
 | GetDamageBonusStat | 0x51afb0 | missing |  |
 | GetReleaseTimeRemaining | 0x516210 | built | 3 |
 | GetCorpseRecoveryDelay | 0x516280 | built | 3 |
-| GetInstanceBootTimeRemaining | 0x5162e0 | missing | 1 |
-| GetInstanceLockTimeRemaining | 0x516340 | missing | 2 |
+| GetInstanceBootTimeRemaining | 0x5162e0 | traced | 1 |
+| GetInstanceLockTimeRemaining | 0x516340 | traced | 2 |
 | GetInstanceLockTimeRemainingEncounter | 0x516410 | missing | 1 |
-| GetSummonConfirmTimeLeft | 0x5164b0 | missing | 1 |
-| GetSummonConfirmSummoner | 0x516510 | missing | 2 |
-| GetSummonConfirmAreaName | 0x516580 | missing | 2 |
-| ConfirmSummon | 0x51b050 | missing | 1 |
-| CancelSummon | 0x51b110 | missing | 1 |
+| GetSummonConfirmTimeLeft | 0x5164b0 | traced | 1 |
+| GetSummonConfirmSummoner | 0x516510 | traced | 2 |
+| GetSummonConfirmAreaName | 0x516580 | traced | 2 |
+| ConfirmSummon | 0x51b050 | traced | 1 |
+| CancelSummon | 0x51b110 | traced | 1 |
 | GetCursorPosition | 0x510a10 | built | 8 |
 | GetNetStats | 0x510ac0 | built | 2 |
 | SitStandOrDescendStart | 0x51b1d0 | built |  |
 | StopCinematic | 0x524980 | missing | 1 |
 | RunScript | 0x510b30 | built | 1 |
-| CheckInteractDistance | 0x51b240 | missing | 1 |
-| RandomRoll | 0x516610 | missing | 3 |
+| CheckInteractDistance | 0x51b240 | traced | 1 |
+| RandomRoll | 0x516610 | traced | 3 |
 | OpeningCinematic | 0x5166f0 | missing |  |
 | InCinematic | 0x516760 | stub | 1 |
 | IsWindowsClient | 0x4dce40 | built | 1 |
@@ -1185,7 +1185,7 @@ traced 9, built 101, stub 15, missing 185, unchecked 0
 | GetPVPTimer | 0x51bd00 | built | 2 |
 | IsPVPTimerRunning | 0x51bd60 | stub | 2 |
 | ConfirmBindOnUse | 0x510db0 | missing | 1 |
-| SetPortraitToTexture | 0x516970 | missing | 7 |
+| SetPortraitToTexture | 0x516970 | traced | 7 |
 | GetLocale | 0x4dbfd0 | built | 2 |
 | GetGMTicketCategories | 0x516aa0 | missing |  |
 | DropItemOnUnit | 0x51bdd0 | missing | 1 |
@@ -1196,10 +1196,10 @@ traced 9, built 101, stub 15, missing 185, unchecked 0
 | GetBindLocation | 0x516b20 | missing |  |
 | ConfirmTalentWipe | 0x51bf50 | missing | 1 |
 | ConfirmBinder | 0x51bf90 | missing | 1 |
-| ShowingHelm | 0x51bfd0 | missing | 3 |
-| ShowingCloak | 0x51c040 | missing | 3 |
-| ShowHelm | 0x51c0b0 | missing | 1 |
-| ShowCloak | 0x51c100 | missing | 1 |
+| ShowingHelm | 0x51bfd0 | traced | 3 |
+| ShowingCloak | 0x51c040 | traced | 3 |
+| ShowHelm | 0x51c0b0 | traced | 1 |
+| ShowCloak | 0x51c100 | traced | 1 |
 | SetEuropeanNumbers | 0x510de0 | built | 1 |
 | GetAreaSpiritHealerTime | 0x516b90 | missing | 1 |
 | AcceptAreaSpiritHeal | 0x5262d0 | missing | 1 |
@@ -1212,8 +1212,8 @@ traced 9, built 101, stub 15, missing 185, unchecked 0
 | GetExtendedItemInfo | 0x8e5250 | missing |  |
 | GetItemIcon | 0x517020 | built |  |
 | GetItemFamily | 0x510f20 | missing |  |
-| GetItemCount | 0x51c2e0 | missing |  |
-| GetItemSpell | 0x517100 | missing | 5 |
+| GetItemCount | 0x51c2e0 | traced |  |
+| GetItemSpell | 0x517100 | traced | 5 |
 | GetItemCooldown | 0x510fc0 | built |  |
 | PickupItem | 0x522fb0 | missing | 1 |
 | IsCurrentItem | 0x5110d0 | missing |  |
@@ -1250,16 +1250,16 @@ traced 9, built 101, stub 15, missing 185, unchecked 0
 | LoadAddOn | 0x528920 | built | 2 |
 | PartialPlayTime | 0x51cb30 | stub | 4 |
 | NoPlayTime | 0x51cba0 | stub | 4 |
-| GetBillingTimeRested | 0x511c40 | missing | 6 |
+| GetBillingTimeRested | 0x511c40 | stub | 6 |
 | CanShowResetInstances | 0x51a880 | missing |  |
-| ResetInstances | 0x515630 | missing | 1 |
+| ResetInstances | 0x515630 | traced | 1 |
 | IsInInstance | 0x5156a0 | built | 14 |
-| GetInstanceDifficulty | 0x515750 | missing |  |
-| GetInstanceInfo | 0x51a8c0 | built | 4 |
-| GetDungeonDifficulty | 0x515790 | built | 2 |
-| SetDungeonDifficulty | 0x526050 | missing | 1 |
-| GetRaidDifficulty | 0x515810 | built | 2 |
-| SetRaidDifficulty | 0x5261a0 | missing | 1 |
+| GetInstanceDifficulty | 0x515750 | traced |  |
+| GetInstanceInfo | 0x51a8c0 | traced | 4 |
+| GetDungeonDifficulty | 0x515790 | traced | 2 |
+| SetDungeonDifficulty | 0x526050 | traced | 1 |
+| GetRaidDifficulty | 0x515810 | traced | 2 |
+| SetRaidDifficulty | 0x5261a0 | traced | 1 |
 | ReportBug | 0x510930 | missing |  |
 | ReportSuggestion | 0x510980 | missing |  |
 | GetMirrorTimerInfo | 0x51cc10 | built | 1 |
@@ -1280,7 +1280,7 @@ traced 9, built 101, stub 15, missing 185, unchecked 0
 | Dismount | 0x51d170 | missing | 1 |
 | VoicePushToTalkStart | 0x511d20 | missing |  |
 | VoicePushToTalkStop | 0x511d20 | missing |  |
-| SetUIVisibility | 0x517c20 | stub | 3 |
+| SetUIVisibility | 0x517c20 | traced | 3 |
 | IsReferAFriendLinked | 0x51d1b0 | stub | 3 |
 | CanGrantLevel | 0x51d230 | missing | 1 |
 | GrantLevel | 0x523160 | missing | 1 |
@@ -1313,28 +1313,28 @@ traced 9, built 101, stub 15, missing 185, unchecked 0
 
 ## 0xacc6d0: globals, 22
 
-traced 0, built 2, stub 8, missing 12, unchecked 0
+traced 14, built 1, stub 2, missing 5, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| GetNumPartyMembers | 0x52c110 | stub | 47 |
-| GetRealNumPartyMembers | 0x52c190 | stub | 4 |
-| GetPartyMember | 0x52c1d0 | stub | 5 |
-| GetPartyLeaderIndex | 0x52c270 | stub | 1 |
-| IsPartyLeader | 0x52ccd0 | stub | 18 |
+| GetNumPartyMembers | 0x52c110 | traced | 47 |
+| GetRealNumPartyMembers | 0x52c190 | traced | 4 |
+| GetPartyMember | 0x52c1d0 | traced | 5 |
+| GetPartyLeaderIndex | 0x52c270 | traced | 1 |
+| IsPartyLeader | 0x52ccd0 | traced | 18 |
 | IsRealPartyLeader | 0x52cd30 | missing |  |
-| LeaveParty | 0x52d990 | missing | 1 |
-| GetLootMethod | 0x52cd90 | built | 14 |
-| SetLootMethod | 0x52dc20 | missing | 11 |
-| GetLootThreshold | 0x52c2a0 | built | 1 |
-| SetLootThreshold | 0x52de60 | missing | 7 |
-| SetPartyAssignment | 0x52e1b0 | missing | 6 |
-| ClearPartyAssignment | 0x52e400 | missing | 8 |
-| GetPartyAssignment | 0x52cf60 | missing | 7 |
+| LeaveParty | 0x52d990 | traced | 1 |
+| GetLootMethod | 0x52cd90 | traced | 14 |
+| SetLootMethod | 0x52dc20 | traced | 11 |
+| GetLootThreshold | 0x52c2a0 | traced | 1 |
+| SetLootThreshold | 0x52de60 | traced | 7 |
+| SetPartyAssignment | 0x52e1b0 | traced | 6 |
+| ClearPartyAssignment | 0x52e400 | built | 8 |
+| GetPartyAssignment | 0x52cf60 | traced | 7 |
 | SilenceMember | 0x52d9c0 | missing |  |
 | UnSilenceMember | 0x52daf0 | missing |  |
-| SetOptOutOfLoot | 0x52cf00 | missing | 2 |
-| GetOptOutOfLoot | 0x52c2d0 | stub | 3 |
+| SetOptOutOfLoot | 0x52cf00 | traced | 2 |
+| GetOptOutOfLoot | 0x52c2d0 | traced | 3 |
 | CanChangePlayerDifficulty | 0x52d000 | missing | 2 |
 | ChangePlayerDifficulty | 0x52e420 | missing |  |
 | IsPartyLFG | 0x52c310 | stub | 3 |
@@ -1437,12 +1437,12 @@ traced 0, built 1, stub 8, missing 48, unchecked 0
 
 ## 0xaccce0: globals, 45
 
-traced 0, built 23, stub 9, missing 13, unchecked 0
+traced 3, built 27, stub 4, missing 11, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| GetNumSpellTabs | 0x53b5c0 | stub | 1 |
-| GetSpellTabInfo | 0x53be70 | stub | 2 |
+| GetNumSpellTabs | 0x53b5c0 | built | 1 |
+| GetSpellTabInfo | 0x53be70 | built | 2 |
 | GetSpellName | 0x5407f0 | built | 2 |
 | GetSpellLink | 0x5408e0 | built | 6 |
 | GetSpellInfo | 0x540a30 | built | 6 |
@@ -1453,7 +1453,7 @@ traced 0, built 23, stub 9, missing 13, unchecked 0
 | ToggleSpellAutocast | 0x5410e0 | missing | 2 |
 | EnableSpellAutocast | 0x541140 | missing | 1 |
 | DisableSpellAutocast | 0x5411a0 | missing | 1 |
-| PickupSpell | 0x541200 | missing | 3 |
+| PickupSpell | 0x541200 | traced | 3 |
 | CastSpell | 0x541250 | built | 2 |
 | IsSelectedSpell | 0x5412c0 | built | 1 |
 | IsPassiveSpell | 0x541340 | built | 2 |
@@ -1465,13 +1465,13 @@ traced 0, built 23, stub 9, missing 13, unchecked 0
 | IsHarmfulSpell | 0x5418f0 | missing |  |
 | IsConsumableSpell | 0x5419f0 | missing |  |
 | SpellHasRange | 0x541af0 | built |  |
-| IsSpellInRange | 0x541c60 | built |  |
+| IsSpellInRange | 0x541c60 | traced |  |
 | UpdateSpells | 0x53dd10 | stub | 6 |
 | HasPetSpells | 0x53dd30 | stub | 3 |
-| GetNumShapeshiftForms | 0x53c0b0 | stub | 10 |
-| GetShapeshiftForm | 0x53de10 | stub |  |
-| CancelShapeshiftForm | 0x53de60 | missing | 1 |
-| GetShapeshiftFormInfo | 0x53de90 | stub | 1 |
+| GetNumShapeshiftForms | 0x53c0b0 | built | 10 |
+| GetShapeshiftForm | 0x53de10 | built |  |
+| CancelShapeshiftForm | 0x53de60 | traced | 1 |
+| GetShapeshiftFormInfo | 0x53de90 | built | 1 |
 | CastShapeshiftForm | 0x53c0f0 | built | 1 |
 | GetShapeshiftFormCooldown | 0x53c180 | built | 1 |
 | CastSpellByName | 0x540310 | built | 4 |
@@ -1489,22 +1489,22 @@ traced 0, built 23, stub 9, missing 13, unchecked 0
 
 ## 0xaccf18: globals, 40
 
-traced 0, built 19, stub 17, missing 4, unchecked 0
+traced 0, built 25, stub 11, missing 4, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| GetMapContinents | 0x544b20 | stub | 1 |
-| GetMapZones | 0x544b90 | stub | 1 |
+| GetMapContinents | 0x544b20 | built | 1 |
+| GetMapZones | 0x544b90 | built | 1 |
 | SetMapZoom | 0x5469e0 | built | 9 |
 | ZoomOut | 0x546a90 | built | 2 |
 | SetDungeonMapLevel | 0x547b80 | built | 5 |
 | GetNumDungeonMapLevels | 0x546290 | stub | 2 |
 | DungeonUsesTerrainMap | 0x544c40 | stub | 2 |
 | SetMapToCurrentZone | 0x547c10 | built | 7 |
-| GetMapInfo | 0x544ca0 | stub | 4 |
-| GetCurrentMapContinent | 0x544d40 | stub | 15 |
+| GetMapInfo | 0x544ca0 | built | 4 |
+| GetCurrentMapContinent | 0x544d40 | built | 15 |
 | GetCurrentMapAreaID | 0x544e10 | built | 2 |
-| GetCurrentMapZone | 0x544e80 | stub | 7 |
+| GetCurrentMapZone | 0x544e80 | built | 7 |
 | GetCurrentMapDungeonLevel | 0x544fc0 | stub | 11 |
 | SetMapByID | 0x546c50 | built | 2 |
 | IsZoomOutAvailable | 0x545050 | stub | 1 |
@@ -1515,7 +1515,7 @@ traced 0, built 19, stub 17, missing 4, unchecked 0
 | GetDeathReleasePosition | 0x5459c0 | built | 1 |
 | GetNumMapLandmarks | 0x543020 | stub | 3 |
 | GetMapLandmarkInfo | 0x545a30 | built | 3 |
-| GetNumMapOverlays | 0x543060 | stub | 2 |
+| GetNumMapOverlays | 0x543060 | built | 2 |
 | GetMapOverlayInfo | 0x545c80 | built | 2 |
 | CreateWorldMapArrowFrame | 0x545e60 | built | 1 |
 | InitWorldMapPing | 0x545ff0 | stub | 1 |
@@ -1536,14 +1536,14 @@ traced 0, built 19, stub 17, missing 4, unchecked 0
 
 ## 0xacd178: globals, 51
 
-traced 0, built 10, stub 6, missing 35, unchecked 0
+traced 2, built 11, stub 5, missing 33, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
 | GetNumBattlefields | 0x54baa0 | missing | 1 |
-| GetBattlefieldInfo | 0x54d770 | missing | 5 |
+| GetBattlefieldInfo | 0x54d770 | traced | 5 |
 | GetBattlefieldInstanceInfo | 0x54d8f0 | missing | 1 |
-| IsBattlefieldArena | 0x54bae0 | missing | 2 |
+| IsBattlefieldArena | 0x54bae0 | traced | 2 |
 | IsActiveBattlefieldArena | 0x549ad0 | stub | 8 |
 | JoinBattlefield | 0x54d990 | missing | 6 |
 | SetSelectedBattlefield | 0x54bb40 | missing | 2 |
@@ -1566,7 +1566,7 @@ traced 0, built 10, stub 6, missing 35, unchecked 0
 | GetBattlefieldStatInfo | 0x54c170 | missing | 1 |
 | GetBattlefieldStatData | 0x549f60 | missing | 1 |
 | RequestBattlefieldPositions | 0x54dcb0 | stub | 2 |
-| GetNumBattlefieldPositions | 0x54a040 | stub | 2 |
+| GetNumBattlefieldPositions | 0x54a040 | built | 2 |
 | GetBattlefieldPosition | 0x54c2e0 | built | 2 |
 | GetNumBattlefieldFlagPositions | 0x54a0e0 | built | 2 |
 | GetBattlefieldFlagPosition | 0x54dcc0 | built | 2 |
@@ -1663,7 +1663,7 @@ traced 0, built 0, stub 0, missing 22, unchecked 0
 
 ## 0xacd668: globals, 67
 
-traced 0, built 2, stub 10, missing 55, unchecked 0
+traced 3, built 2, stub 10, missing 52, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -1673,7 +1673,7 @@ traced 0, built 2, stub 10, missing 55, unchecked 0
 | GetLFGInfoLocal | 0x552e90 | missing |  |
 | GetLFGInfoServer | 0x552f30 | stub | 2 |
 | GetLFGQueuedList | 0x557520 | stub | 1 |
-| SetLFGComment | 0x553f50 | missing | 3 |
+| SetLFGComment | 0x553f50 | traced | 3 |
 | LFGTeleport | 0x556bc0 | missing | 2 |
 | JoinLFG | 0x557660 | missing | 3 |
 | LeaveLFG | 0x554160 | missing | 4 |
@@ -1714,9 +1714,9 @@ traced 0, built 2, stub 10, missing 55, unchecked 0
 | GetPartyLFGBackfillInfo | 0x5556d0 | missing | 1 |
 | PartyLFGStartBackfill | 0x55a0c0 | missing | 2 |
 | GetLFGRandomCooldownExpiration | 0x558060 | stub | 1 |
-| UnitHasLFGRandomCooldown | 0x555760 | missing | 1 |
+| UnitHasLFGRandomCooldown | 0x555760 | traced | 1 |
 | GetLFGDeserterExpiration | 0x5580e0 | stub | 1 |
-| UnitHasLFGDeserter | 0x555840 | missing | 1 |
+| UnitHasLFGDeserter | 0x555840 | traced | 1 |
 | GetAvailableRoles | 0x5548f0 | built | 1 |
 | GetLFDChoiceOrder | 0x554be0 | missing | 1 |
 | GetLFDChoiceInfo | 0x5551e0 | missing | 1 |
@@ -1737,7 +1737,7 @@ traced 0, built 2, stub 10, missing 55, unchecked 0
 
 ## 0xacde38: globals, 26
 
-traced 1, built 14, stub 0, missing 11, unchecked 0
+traced 4, built 11, stub 0, missing 11, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -1758,9 +1758,9 @@ traced 1, built 14, stub 0, missing 11, unchecked 0
 | GetBindingAction | 0x562550 | built | 13 |
 | GetBindingByKey | 0x5625f0 | built | 2 |
 | RunBinding | 0x55fad0 | built | 16 |
-| GetCurrentBindingSet | 0x55dc30 | built | 7 |
-| LoadBindings | 0x564070 | built | 5 |
-| SaveBindings | 0x5640c0 | built | 5 |
+| GetCurrentBindingSet | 0x55dc30 | traced | 7 |
+| LoadBindings | 0x564070 | traced | 5 |
+| SaveBindings | 0x5640c0 | traced | 5 |
 | GetNumModifiedClickActions | 0x55dc60 | built |  |
 | GetModifiedClickAction | 0x55ea70 | built |  |
 | SetModifiedClick | 0x55fb90 | built | 3 |
@@ -1770,32 +1770,32 @@ traced 1, built 14, stub 0, missing 11, unchecked 0
 
 ## 0xace1f0: globals, 22
 
-traced 0, built 1, stub 0, missing 21, unchecked 0
+traced 14, built 6, stub 0, missing 2, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
 | SecureCmdOptionParse | 0x564ae0 | built | 51 |
-| RunMacro | 0x566e80 | missing | 1 |
-| RunMacroText | 0x566400 | missing | 1 |
-| StopMacro | 0x564b90 | missing | 1 |
-| CreateMacro | 0x568160 | missing | 1 |
-| GetNumMacros | 0x564bb0 | missing | 5 |
-| GetMacroInfo | 0x566eb0 | missing | 2 |
-| GetMacroBody | 0x566f40 | missing |  |
-| DeleteMacro | 0x566f70 | missing | 1 |
-| EditMacro | 0x566fa0 | missing | 2 |
+| RunMacro | 0x566e80 | traced | 1 |
+| RunMacroText | 0x566400 | traced | 1 |
+| StopMacro | 0x564b90 | traced | 1 |
+| CreateMacro | 0x568160 | traced | 1 |
+| GetNumMacros | 0x564bb0 | traced | 5 |
+| GetMacroInfo | 0x566eb0 | traced | 2 |
+| GetMacroBody | 0x566f40 | built |  |
+| DeleteMacro | 0x566f70 | traced | 1 |
+| EditMacro | 0x566fa0 | traced | 2 |
 | SetMacroItem | 0x5670d0 | missing |  |
-| GetMacroItem | 0x567200 | missing |  |
+| GetMacroItem | 0x567200 | built |  |
 | SetMacroSpell | 0x567320 | missing |  |
-| GetMacroSpell | 0x567450 | missing |  |
-| GetNumMacroIcons | 0x566490 | missing | 3 |
-| GetNumMacroItemIcons | 0x5664e0 | missing | 1 |
-| GetMacroIconInfo | 0x564e90 | missing | 3 |
-| GetMacroItemIconInfo | 0x564f60 | missing | 2 |
-| PickupMacro | 0x5674f0 | missing | 3 |
-| GetMacroIndexByName | 0x5666a0 | missing |  |
-| GetRunningMacro | 0x564c10 | missing |  |
-| GetRunningMacroButton | 0x564c70 | missing |  |
+| GetMacroSpell | 0x567450 | built |  |
+| GetNumMacroIcons | 0x566490 | built | 3 |
+| GetNumMacroItemIcons | 0x5664e0 | built | 1 |
+| GetMacroIconInfo | 0x564e90 | traced | 3 |
+| GetMacroItemIconInfo | 0x564f60 | traced | 2 |
+| PickupMacro | 0x5674f0 | traced | 3 |
+| GetMacroIndexByName | 0x5666a0 | traced |  |
+| GetRunningMacro | 0x564c10 | traced |  |
+| GetRunningMacroButton | 0x564c70 | traced |  |
 
 ## 0xace370: globals, 35
 
@@ -1886,30 +1886,30 @@ traced 0, built 0, stub 1, missing 37, unchecked 0
 
 ## 0xace790: globals, 20
 
-traced 0, built 1, stub 7, missing 12, unchecked 0
+traced 19, built 0, stub 0, missing 1, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| GetNumRaidMembers | 0x572b40 | stub | 61 |
-| GetRealNumRaidMembers | 0x572b80 | stub | 7 |
-| GetRaidRosterInfo | 0x573690 | stub | 10 |
-| SetRaidRosterSelection | 0x572bc0 | missing | 2 |
-| GetRaidRosterSelection | 0x572c50 | missing |  |
-| IsRaidLeader | 0x573a60 | stub | 10 |
+| GetNumRaidMembers | 0x572b40 | traced | 61 |
+| GetRealNumRaidMembers | 0x572b80 | traced | 7 |
+| GetRaidRosterInfo | 0x573690 | traced | 10 |
+| SetRaidRosterSelection | 0x572bc0 | traced | 2 |
+| GetRaidRosterSelection | 0x572c50 | traced |  |
+| IsRaidLeader | 0x573a60 | traced | 10 |
 | IsRealRaidLeader | 0x573ab0 | missing |  |
-| IsRaidOfficer | 0x573b00 | stub | 14 |
-| SetRaidSubgroup | 0x573b50 | missing | 1 |
-| SwapRaidSubgroup | 0x573c90 | missing | 1 |
-| ConvertToRaid | 0x574a00 | built | 3 |
-| PromoteToLeader | 0x573e10 | missing | 3 |
-| PromoteToAssistant | 0x573ef0 | missing | 1 |
-| DemoteAssistant | 0x573fd0 | missing | 1 |
-| SetRaidTarget | 0x574ab0 | missing | 2 |
-| GetRaidTargetIndex | 0x572ab0 | stub | 5 |
-| DoReadyCheck | 0x5740b0 | missing | 2 |
-| ConfirmReadyCheck | 0x5740c0 | missing | 2 |
-| GetReadyCheckTimeLeft | 0x572c80 | missing |  |
-| GetReadyCheckStatus | 0x574180 | stub | 4 |
+| IsRaidOfficer | 0x573b00 | traced | 14 |
+| SetRaidSubgroup | 0x573b50 | traced | 1 |
+| SwapRaidSubgroup | 0x573c90 | traced | 1 |
+| ConvertToRaid | 0x574a00 | traced | 3 |
+| PromoteToLeader | 0x573e10 | traced | 3 |
+| PromoteToAssistant | 0x573ef0 | traced | 1 |
+| DemoteAssistant | 0x573fd0 | traced | 1 |
+| SetRaidTarget | 0x574ab0 | traced | 2 |
+| GetRaidTargetIndex | 0x572ab0 | traced | 5 |
+| DoReadyCheck | 0x5740b0 | traced | 2 |
+| ConfirmReadyCheck | 0x5740c0 | traced | 2 |
+| GetReadyCheckTimeLeft | 0x572c80 | traced |  |
+| GetReadyCheckStatus | 0x574180 | traced | 4 |
 
 ## 0xaceb7c: globals, 5
 
@@ -1951,7 +1951,7 @@ traced 0, built 14, stub 0, missing 5, unchecked 0
 
 ## 0xaced00: globals, 21
 
-traced 0, built 20, stub 1, missing 0, unchecked 0
+traced 0, built 21, stub 0, missing 0, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -1972,7 +1972,7 @@ traced 0, built 20, stub 1, missing 0, unchecked 0
 | ShowBuybackSellCursor | 0x585890 | built | 1 |
 | ShowRepairCursor | 0x584a60 | built | 1 |
 | HideRepairCursor | 0x584390 | built | 1 |
-| InRepairMode | 0x5843b0 | stub | 4 |
+| InRepairMode | 0x5843b0 | built | 4 |
 | GetRepairAllCost | 0x585990 | built | 6 |
 | RepairAllItems | 0x585c90 | built | 4 |
 | GetNumBuybackItems | 0x5843f0 | built | 5 |
@@ -2000,7 +2000,7 @@ traced 0, built 1, stub 2, missing 11, unchecked 0
 
 ## 0xacee28: globals, 17
 
-traced 0, built 9, stub 1, missing 7, unchecked 0
+traced 7, built 9, stub 0, missing 1, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -2014,13 +2014,13 @@ traced 0, built 9, stub 1, missing 7, unchecked 0
 | ConfirmLootSlot | 0x589590 | built | 1 |
 | CloseLoot | 0x5888b0 | built | 2 |
 | IsFishingLoot | 0x5888e0 | built | 1 |
-| GetMasterLootCandidate | 0x588920 | stub | 3 |
-| GiveMasterLoot | 0x589600 | missing | 2 |
-| GetLootRollItemInfo | 0x5889d0 | missing | 3 |
-| GetLootRollItemLink | 0x588c00 | missing | 1 |
-| GetLootRollTimeLeft | 0x588cc0 | missing | 1 |
-| RollOnLoot | 0x588d60 | missing | 2 |
-| ConfirmLootRoll | 0x588dd0 | missing | 1 |
+| GetMasterLootCandidate | 0x588920 | traced | 3 |
+| GiveMasterLoot | 0x589600 | traced | 2 |
+| GetLootRollItemInfo | 0x5889d0 | traced | 3 |
+| GetLootRollItemLink | 0x588c00 | traced | 1 |
+| GetLootRollTimeLeft | 0x588cc0 | traced | 1 |
+| RollOnLoot | 0x588d60 | traced | 2 |
+| ConfirmLootRoll | 0x588dd0 | traced | 1 |
 
 ## 0xaceec0: globals, 9
 
@@ -2362,35 +2362,35 @@ traced 0, built 2, stub 0, missing 27, unchecked 0
 
 ## 0xacf9e0: globals, 28
 
-traced 0, built 4, stub 20, missing 4, unchecked 0
+traced 17, built 6, stub 3, missing 2, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| GetActionInfo | 0x5a8f10 | stub | 2 |
-| GetActionTexture | 0x5a9b30 | stub | 1 |
-| GetActionCount | 0x5a7d10 | stub | 1 |
+| GetActionInfo | 0x5a8f10 | traced | 2 |
+| GetActionTexture | 0x5a9b30 | built | 1 |
+| GetActionCount | 0x5a7d10 | traced | 1 |
 | GetActionCooldown | 0x5a91c0 | built | 1 |
 | GetActionAutocast | 0x5a9290 | missing |  |
-| GetActionText | 0x5a7d90 | stub | 1 |
-| HasAction | 0x5a8220 | stub | 2 |
-| UseAction | 0x5ac000 | built | 1 |
-| PickupAction | 0x5ac090 | missing | 2 |
-| PlaceAction | 0x5ab840 | missing | 1 |
-| IsAttackAction | 0x5a9ba0 | stub | 4 |
-| IsCurrentAction | 0x5aad40 | stub | 2 |
-| IsAutoRepeatAction | 0x5a9c10 | stub | 3 |
-| IsUsableAction | 0x5a7e60 | stub | 1 |
-| IsConsumableAction | 0x5a9c80 | stub | 2 |
-| IsStackableAction | 0x5a8720 | stub | 2 |
-| IsEquippedAction | 0x5a8bc0 | stub | 1 |
+| GetActionText | 0x5a7d90 | traced | 1 |
+| HasAction | 0x5a8220 | built | 2 |
+| UseAction | 0x5ac000 | traced | 1 |
+| PickupAction | 0x5ac090 | traced | 2 |
+| PlaceAction | 0x5ab840 | traced | 1 |
+| IsAttackAction | 0x5a9ba0 | built | 4 |
+| IsCurrentAction | 0x5aad40 | traced | 2 |
+| IsAutoRepeatAction | 0x5a9c10 | traced | 3 |
+| IsUsableAction | 0x5a7e60 | built | 1 |
+| IsConsumableAction | 0x5a9c80 | traced | 2 |
+| IsStackableAction | 0x5a8720 | traced | 2 |
+| IsEquippedAction | 0x5a8bc0 | traced | 1 |
 | ActionHasRange | 0x5a9cf0 | built |  |
-| IsActionInRange | 0x5a9d50 | stub | 1 |
-| GetBonusBarOffset | 0x5a7f20 | stub | 9 |
+| IsActionInRange | 0x5a9d50 | traced | 1 |
+| GetBonusBarOffset | 0x5a7f20 | traced | 9 |
 | GetMultiCastBarOffset | 0x5b71e0 | stub | 1 |
-| ChangeActionBarPage | 0x5a7f60 | stub | 8 |
-| GetActionBarPage | 0x5a7fd0 | built | 8 |
-| GetActionBarToggles | 0x5a8790 | stub | 4 |
-| SetActionBarToggles | 0x5a8290 | stub | 1 |
+| ChangeActionBarPage | 0x5a7f60 | traced | 8 |
+| GetActionBarPage | 0x5a7fd0 | traced | 8 |
+| GetActionBarToggles | 0x5a8790 | traced | 4 |
+| SetActionBarToggles | 0x5a8290 | traced | 1 |
 | IsPossessBarVisible | 0x5a8820 | stub | 2 |
 | GetMultiCastTotemSpells | 0x5a8330 | stub | 2 |
 | SetMultiCastSpell | 0x5ab8a0 | missing | 2 |
@@ -2785,41 +2785,41 @@ traced 0, built 0, stub 0, missing 15, unchecked 0
 
 ## 0xad0c30: globals, 31
 
-traced 0, built 1, stub 10, missing 20, unchecked 0
+traced 23, built 3, stub 3, missing 2, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| PetHasActionBar | 0x5d3720 | stub | 5 |
-| GetPetActionInfo | 0x5d4ec0 | stub | 2 |
-| GetPetActionCooldown | 0x5d5280 | built | 1 |
-| GetPetActionsUsable | 0x5d53c0 | stub |  |
-| GetPetActionSlotUsable | 0x5d5400 | missing | 1 |
-| IsPetAttackActive | 0x5d3160 | missing |  |
+| PetHasActionBar | 0x5d3720 | traced | 5 |
+| GetPetActionInfo | 0x5d4ec0 | traced | 2 |
+| GetPetActionCooldown | 0x5d5280 | traced | 1 |
+| GetPetActionsUsable | 0x5d53c0 | built |  |
+| GetPetActionSlotUsable | 0x5d5400 | traced | 1 |
+| IsPetAttackActive | 0x5d3160 | built |  |
 | PickupPetAction | 0x5d65c0 | missing | 4 |
-| TogglePetAutocast | 0x5d66f0 | missing | 1 |
-| CastPetAction | 0x5d67b0 | missing | 3 |
-| PetPassiveMode | 0x5d54c0 | missing | 1 |
-| PetDefensiveMode | 0x5d54f0 | missing | 1 |
-| PetAggressiveMode | 0x5d5520 | missing | 1 |
-| PetWait | 0x5d5550 | missing | 1 |
-| PetFollow | 0x5d5580 | missing | 1 |
-| PetAttack | 0x5d55b0 | missing | 1 |
-| PetStopAttack | 0x5d5640 | missing |  |
-| PetAbandon | 0x5d5650 | missing | 1 |
-| PetDismiss | 0x5d5660 | missing | 1 |
+| TogglePetAutocast | 0x5d66f0 | traced | 1 |
+| CastPetAction | 0x5d67b0 | traced | 3 |
+| PetPassiveMode | 0x5d54c0 | traced | 1 |
+| PetDefensiveMode | 0x5d54f0 | traced | 1 |
+| PetAggressiveMode | 0x5d5520 | traced | 1 |
+| PetWait | 0x5d5550 | traced | 1 |
+| PetFollow | 0x5d5580 | traced | 1 |
+| PetAttack | 0x5d55b0 | traced | 1 |
+| PetStopAttack | 0x5d5640 | traced |  |
+| PetAbandon | 0x5d5650 | traced | 1 |
+| PetDismiss | 0x5d5660 | traced | 1 |
 | PetRename | 0x5d5670 | missing | 1 |
-| PetCanBeAbandoned | 0x5d3780 | missing | 4 |
-| PetCanBeDismissed | 0x5d3820 | missing | 1 |
-| PetCanBeRenamed | 0x5d38c0 | missing | 1 |
-| GetPetTimeRemaining | 0x5d3180 | missing |  |
-| HasPetUI | 0x5d3960 | stub | 8 |
-| GetPetExperience | 0x5d3a20 | missing | 1 |
-| GetPetHappiness | 0x5d3b00 | stub | 1 |
+| PetCanBeAbandoned | 0x5d3780 | traced | 4 |
+| PetCanBeDismissed | 0x5d3820 | traced | 1 |
+| PetCanBeRenamed | 0x5d38c0 | traced | 1 |
+| GetPetTimeRemaining | 0x5d3180 | traced |  |
+| HasPetUI | 0x5d3960 | traced | 8 |
+| GetPetExperience | 0x5d3a20 | traced | 1 |
+| GetPetHappiness | 0x5d3b00 | traced | 1 |
 | GetPetFoodTypes | 0x5d3bd0 | stub | 3 |
-| GetPetIcon | 0x5d3ce0 | stub | 3 |
+| GetPetIcon | 0x5d3ce0 | traced | 3 |
 | GetPetTalentTree | 0x5d3d80 | stub | 2 |
 | GetPossessInfo | 0x5d5820 | stub | 2 |
-| IsPetAttackAction | 0x5d5a10 | stub | 2 |
+| IsPetAttackAction | 0x5d5a10 | built | 2 |
 
 ## 0xad0d50: globals, 22
 
@@ -2895,15 +2895,15 @@ traced 0, built 0, stub 0, missing 36, unchecked 0
 
 ## 0xad1020: globals, 67
 
-traced 0, built 52, stub 7, missing 8, unchecked 0
+traced 0, built 56, stub 3, missing 8, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
 | GetNumQuestLogEntries | 0x5df010 | built | 9 |
 | GetQuestLogTitle | 0x5e5cc0 | built | 13 |
-| SelectQuestLogEntry | 0x5e02f0 | stub | 4 |
-| GetQuestLogSelection | 0x5df0a0 | stub | 8 |
-| SetAbandonQuest | 0x5df0d0 | stub | 3 |
+| SelectQuestLogEntry | 0x5e02f0 | built | 4 |
+| GetQuestLogSelection | 0x5df0a0 | built | 8 |
+| SetAbandonQuest | 0x5df0d0 | built | 3 |
 | GetAbandonQuestName | 0x5df0e0 | built | 5 |
 | GetAbandonQuestItems | 0x5e3d60 | built | 2 |
 | AbandonQuest | 0x5e4060 | built | 2 |
@@ -2934,7 +2934,7 @@ traced 0, built 52, stub 7, missing 8, unchecked 0
 | CollapseQuestHeader | 0x5e5100 | built | 1 |
 | ExpandQuestHeader | 0x5e5150 | built | 4 |
 | GetQuestGreenRange | 0x5e51a0 | built | 1 |
-| GetNumQuestWatches | 0x5df5d0 | stub | 5 |
+| GetNumQuestWatches | 0x5df5d0 | built | 5 |
 | IsQuestWatched | 0x5df610 | built | 4 |
 | AddQuestWatch | 0x5e67c0 | built | 4 |
 | RemoveQuestWatch | 0x5df700 | built | 3 |
@@ -2969,7 +2969,7 @@ traced 0, built 52, stub 7, missing 8, unchecked 0
 
 ## 0xad1270: globals, 33
 
-traced 0, built 16, stub 4, missing 13, unchecked 0
+traced 3, built 16, stub 1, missing 13, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -2996,15 +2996,15 @@ traced 0, built 16, stub 4, missing 13, unchecked 0
 | ShowInventorySellCursor | 0x5ea930 | missing |  |
 | SetInventoryPortraitTexture | 0x5ea9b0 | missing |  |
 | GetGuildInfo | 0x5eaaf0 | stub | 5 |
-| GetInventoryAlertStatus | 0x5e7fa0 | stub | 1 |
+| GetInventoryAlertStatus | 0x5e7fa0 | traced | 1 |
 | UpdateInventoryAlertStatus | 0x5eac00 | missing |  |
-| OffhandHasWeapon | 0x5eac10 | stub | 1 |
+| OffhandHasWeapon | 0x5eac10 | traced | 1 |
 | HasInspectHonorData | 0x5e7780 | missing | 1 |
 | RequestInspectHonorData | 0x5eac90 | missing | 1 |
 | GetInspectHonorData | 0x5e77c0 | missing | 1 |
 | GetInspectArenaTeamData | 0x5e8030 | missing | 3 |
 | ClearInspectPlayer | 0x5e7890 | missing | 1 |
-| GetWeaponEnchantInfo | 0x5eaca0 | stub | 1 |
+| GetWeaponEnchantInfo | 0x5eaca0 | traced | 1 |
 | HasWandEquipped | 0x5eae90 | missing | 1 |
 
 ## 0xad13a4: Cooldown methods, 5
@@ -3021,7 +3021,7 @@ traced 1, built 4, stub 0, missing 0, unchecked 0
 
 ## 0xad1938: globals, 52
 
-traced 0, built 25, stub 2, missing 25, unchecked 0
+traced 5, built 25, stub 0, missing 22, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -3056,7 +3056,7 @@ traced 0, built 25, stub 2, missing 25, unchecked 0
 | MouselookStart | 0x5fcc10 | missing |  |
 | MouselookStop | 0x5fc890 | missing |  |
 | IsMouselooking | 0x5f9dd0 | missing |  |
-| VehicleExit | 0x5fb660 | stub | 5 |
+| VehicleExit | 0x5fb660 | traced | 5 |
 | VehiclePrevSeat | 0x5fb6d0 | missing |  |
 | VehicleNextSeat | 0x5fb720 | missing |  |
 | VehicleAimUpStart | 0x5fc8e0 | built | 1 |
@@ -3067,15 +3067,15 @@ traced 0, built 25, stub 2, missing 25, unchecked 0
 | VehicleAimDecrement | 0x5fb7d0 | missing |  |
 | VehicleAimRequestAngle | 0x5fb820 | missing |  |
 | VehicleAimGetAngle | 0x5f9e10 | missing |  |
-| VehicleAimRequestNormAngle | 0x5fb8c0 | missing | 1 |
+| VehicleAimRequestNormAngle | 0x5fb8c0 | traced | 1 |
 | VehicleAimGetNormAngle | 0x5f9e60 | missing |  |
 | VehicleAimSetNormPower | 0x5f9f10 | missing |  |
 | VehicleAimGetNormPower | 0x5f9550 | missing |  |
 | IsUsingVehicleControls | 0x5fb970 | missing |  |
-| CanExitVehicle | 0x5fb9c0 | stub | 3 |
+| CanExitVehicle | 0x5fb9c0 | traced | 3 |
 | CanSwitchVehicleSeats | 0x5fba10 | missing |  |
-| IsVehicleAimAngleAdjustable | 0x5f9f70 | missing | 1 |
-| IsVehicleAimPowerAdjustable | 0x5f9fe0 | missing |  |
+| IsVehicleAimAngleAdjustable | 0x5f9f70 | traced | 1 |
+| IsVehicleAimPowerAdjustable | 0x5f9fe0 | traced |  |
 | DetectWowMouse | 0x5fa050 | missing | 1 |
 
 ## 0xad2060: globals, 22
@@ -3109,7 +3109,7 @@ traced 6, built 2, stub 0, missing 14, unchecked 0
 
 ## 0xad2184: globals, 7
 
-traced 0, built 2, stub 0, missing 5, unchecked 0
+traced 0, built 3, stub 0, missing 4, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -3119,11 +3119,11 @@ traced 0, built 2, stub 0, missing 5, unchecked 0
 | ReadFile | 0x510bb0 | missing |  |
 | DeleteFile | 0x510bb0 | missing |  |
 | AppendToFile | 0x510bb0 | missing |  |
-| GetAccountExpansionLevel | 0x4ddc20 | missing | 1 |
+| GetAccountExpansionLevel | 0x4ddc20 | built | 1 |
 
 ## 0xad21d8: globals, 169
 
-traced 6, built 77, stub 39, missing 47, unchecked 0
+traced 58, built 75, stub 10, missing 26, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -3132,20 +3132,20 @@ traced 6, built 77, stub 39, missing 47, unchecked 0
 | UnitIsUnit | 0x60c3d0 | built | 24 |
 | UnitIsPlayer | 0x60c4b0 | built | 9 |
 | UnitIsInMyGuild | 0x60c550 | missing | 1 |
-| UnitIsCorpse | 0x60c6f0 | stub | 1 |
-| UnitIsPartyLeader | 0x60c770 | stub | 4 |
+| UnitIsCorpse | 0x60c6f0 | traced | 1 |
+| UnitIsPartyLeader | 0x60c770 | traced | 4 |
 | UnitGroupRolesAssigned | 0x60c810 | built | 2 |
-| UnitIsRaidOfficer | 0x60c8a0 | stub | 5 |
-| UnitInParty | 0x60c920 | built | 5 |
-| UnitPlayerOrPetInParty | 0x60c9a0 | missing | 1 |
-| UnitInRaid | 0x60ca20 | stub | 7 |
-| UnitPlayerOrPetInRaid | 0x60cb20 | missing | 1 |
+| UnitIsRaidOfficer | 0x60c8a0 | traced | 5 |
+| UnitInParty | 0x60c920 | traced | 5 |
+| UnitPlayerOrPetInParty | 0x60c9a0 | built | 1 |
+| UnitInRaid | 0x60ca20 | traced | 7 |
+| UnitPlayerOrPetInRaid | 0x60cb20 | built | 1 |
 | UnitPlayerControlled | 0x60cba0 | built | 3 |
-| UnitIsAFK | 0x60cc30 | stub | 3 |
-| UnitIsDND | 0x60cd50 | stub | 3 |
+| UnitIsAFK | 0x60cc30 | traced | 3 |
+| UnitIsDND | 0x60cd50 | traced | 3 |
 | UnitIsPVP | 0x60ce20 | built | 4 |
-| UnitIsPVPSanctuary | 0x60cf20 | stub |  |
-| UnitIsPVPFreeForAll | 0x60cfb0 | stub | 3 |
+| UnitIsPVPSanctuary | 0x60cf20 | traced |  |
+| UnitIsPVPFreeForAll | 0x60cfb0 | traced | 3 |
 | UnitFactionGroup | 0x60d0a0 | built | 18 |
 | UnitReaction | 0x60d280 | built | 1 |
 | UnitIsEnemy | 0x60d330 | built | 1 |
@@ -3153,8 +3153,8 @@ traced 6, built 77, stub 39, missing 47, unchecked 0
 | UnitCanCooperate | 0x60d530 | built | 6 |
 | UnitCanAssist | 0x60d690 | built | 4 |
 | UnitCanAttack | 0x60d730 | built | 10 |
-| UnitIsCharmed | 0x60d7d0 | stub | 1 |
-| UnitIsPossessed | 0x60d860 | stub | 2 |
+| UnitIsCharmed | 0x60d7d0 | traced | 1 |
+| UnitIsPossessed | 0x60d860 | traced | 2 |
 | PlayerCanTeleport | 0x60d8f0 | missing | 1 |
 | UnitClassification | 0x60d970 | traced | 1 |
 | UnitSelectionColor | 0x60da00 | built | 2 |
@@ -3170,8 +3170,8 @@ traced 6, built 77, stub 39, missing 47, unchecked 0
 | UnitPower | 0x60ed40 | built | 6 |
 | UnitPowerMax | 0x60ef40 | built | 6 |
 | UnitPowerType | 0x60f100 | built | 4 |
-| UnitOnTaxi | 0x60f350 | stub | 1 |
-| UnitIsFeignDeath | 0x60f3d0 | missing |  |
+| UnitOnTaxi | 0x60f350 | traced | 1 |
+| UnitIsFeignDeath | 0x60f3d0 | traced |  |
 | UnitIsDead | 0x60f480 | built | 10 |
 | UnitIsGhost | 0x60f580 | built | 4 |
 | UnitIsDeadOrGhost | 0x60f680 | built | 6 |
@@ -3184,37 +3184,37 @@ traced 6, built 77, stub 39, missing 47, unchecked 0
 | GetArenaCurrency | 0x60fcc0 | stub | 2 |
 | UnitRace | 0x60fd40 | built | 5 |
 | UnitClass | 0x60fec0 | built | 23 |
-| UnitClassBase | 0x610040 | missing | 1 |
-| UnitResistance | 0x6101a0 | built | 2 |
-| UnitStat | 0x610300 | built | 2 |
+| UnitClassBase | 0x610040 | traced | 1 |
+| UnitResistance | 0x6101a0 | traced | 2 |
+| UnitStat | 0x610300 | traced | 2 |
 | UnitAttackBothHands | 0x610450 | missing | 1 |
-| UnitDamage | 0x610860 | built | 1 |
-| UnitRangedDamage | 0x610550 | built | 2 |
+| UnitDamage | 0x610860 | traced | 1 |
+| UnitRangedDamage | 0x610550 | traced | 2 |
 | UnitRangedAttack | 0x6107d0 | missing | 1 |
-| UnitAttackSpeed | 0x610a00 | built | 4 |
-| UnitAttackPower | 0x610b60 | built | 1 |
-| UnitRangedAttackPower | 0x610ca0 | built | 1 |
+| UnitAttackSpeed | 0x610a00 | traced | 4 |
+| UnitAttackPower | 0x610b60 | traced | 1 |
+| UnitRangedAttackPower | 0x610ca0 | traced | 1 |
 | UnitDefense | 0x610de0 | missing | 2 |
-| UnitArmor | 0x610ec0 | built | 1 |
+| UnitArmor | 0x610ec0 | traced | 1 |
 | UnitCharacterPoints | 0x610fb0 | built | 5 |
 | UnitBuff | 0x614ca0 | built | 3 |
 | UnitDebuff | 0x614cf0 | built | 3 |
 | UnitAura | 0x614d40 | built | 1 |
-| UnitIsTapped | 0x611130 | stub | 1 |
-| UnitIsTappedByPlayer | 0x6111b0 | stub | 1 |
-| UnitIsTappedByAllThreatList | 0x611230 | stub | 1 |
-| UnitIsTrivial | 0x6112b0 | stub |  |
+| UnitIsTapped | 0x611130 | traced | 1 |
+| UnitIsTappedByPlayer | 0x6111b0 | traced | 1 |
+| UnitIsTappedByAllThreatList | 0x611230 | traced | 1 |
+| UnitIsTrivial | 0x6112b0 | traced |  |
 | UnitHasRelicSlot | 0x611330 | built | 8 |
 | SetPortraitTexture | 0x6113e0 | built | 36 |
-| HasFullControl | 0x611600 | missing | 2 |
-| GetComboPoints | 0x611670 | stub | 2 |
+| HasFullControl | 0x611600 | traced | 2 |
+| GetComboPoints | 0x611670 | traced | 2 |
 | IsInGuild | 0x60db20 | stub | 8 |
 | IsGuildLeader | 0x60db80 | missing | 10 |
 | IsArenaTeamCaptain | 0x60dc70 | missing | 4 |
 | IsInArenaTeam | 0x60dbf0 | missing | 2 |
 | IsResting | 0x60dd40 | built | 2 |
-| GetCombatRating | 0x60ddb0 | stub | 22 |
-| GetCombatRatingBonus | 0x60de70 | stub | 18 |
+| GetCombatRating | 0x60ddb0 | built | 22 |
+| GetCombatRatingBonus | 0x60de70 | built | 18 |
 | GetMaxCombatRatingBonus | 0x6082c0 | missing | 1 |
 | GetDodgeChance | 0x60df30 | built | 1 |
 | GetBlockChance | 0x60df90 | built | 1 |
@@ -3222,17 +3222,17 @@ traced 6, built 77, stub 39, missing 47, unchecked 0
 | GetParryChance | 0x60e070 | built | 1 |
 | GetCritChanceFromAgility | 0x60e130 | stub | 3 |
 | GetSpellCritChanceFromIntellect | 0x60e1b0 | stub | 3 |
-| GetCritChance | 0x60e0d0 | stub | 1 |
-| GetRangedCritChance | 0x60e230 | stub | 1 |
-| GetSpellCritChance | 0x60e290 | stub | 4 |
+| GetCritChance | 0x60e0d0 | built | 1 |
+| GetRangedCritChance | 0x60e230 | built | 1 |
+| GetSpellCritChance | 0x60e290 | built | 4 |
 | GetSpellBonusDamage | 0x60e310 | built | 2 |
 | GetSpellBonusHealing | 0x60e3b0 | built | 1 |
-| GetPetSpellBonusDamage | 0x60e410 | missing | 1 |
-| GetSpellPenetration | 0x60e470 | missing | 2 |
-| GetArmorPenetration | 0x60e4e0 | stub | 2 |
+| GetPetSpellBonusDamage | 0x60e410 | traced | 1 |
+| GetSpellPenetration | 0x60e470 | traced | 2 |
+| GetArmorPenetration | 0x60e4e0 | built | 2 |
 | GetAttackPowerForStat | 0x60e560 | stub | 2 |
 | UnitCreatureType | 0x611780 | built |  |
-| UnitCreatureFamily | 0x611820 | stub | 6 |
+| UnitCreatureFamily | 0x611820 | traced | 6 |
 | GetResSicknessDuration | 0x6118c0 | built | 1 |
 | GetPVPSessionStats | 0x611a20 | built | 2 |
 | GetPVPYesterdayStats | 0x611ad0 | built | 2 |
@@ -3253,11 +3253,11 @@ traced 6, built 77, stub 39, missing 47, unchecked 0
 | IsMounted | 0x6125a0 | built |  |
 | IsStealthed | 0x612610 | built |  |
 | UnitIsSameServer | 0x612670 | missing | 2 |
-| GetUnitHealthModifier | 0x6127f0 | missing | 2 |
-| GetUnitMaxHealthModifier | 0x612870 | built | 2 |
-| GetUnitPowerModifier | 0x612900 | missing | 1 |
-| GetUnitHealthRegenRateFromSpirit | 0x612980 | stub | 2 |
-| GetUnitManaRegenRateFromSpirit | 0x612a00 | missing | 2 |
+| GetUnitHealthModifier | 0x6127f0 | traced | 2 |
+| GetUnitMaxHealthModifier | 0x612870 | traced | 2 |
+| GetUnitPowerModifier | 0x612900 | traced | 1 |
+| GetUnitHealthRegenRateFromSpirit | 0x612980 | traced | 2 |
+| GetUnitManaRegenRateFromSpirit | 0x612a00 | traced | 2 |
 | GetManaRegen | 0x612a90 | built | 1 |
 | GetPowerRegen | 0x612b40 | missing |  |
 | GetRuneCooldown | 0x613020 | built | 1 |
@@ -3268,28 +3268,28 @@ traced 6, built 77, stub 39, missing 47, unchecked 0
 | GetExpertise | 0x612bf0 | built | 1 |
 | GetExpertisePercent | 0x612cb0 | built | 1 |
 | UnitInBattleground | 0x60caa0 | stub | 4 |
-| UnitInRange | 0x612f10 | missing | 1 |
-| GetUnitSpeed | 0x613290 | missing |  |
+| UnitInRange | 0x612f10 | traced | 1 |
+| GetUnitSpeed | 0x613290 | traced |  |
 | GetUnitPitch | 0x613330 | missing |  |
-| UnitInVehicle | 0x6133d0 | stub | 1 |
-| UnitUsingVehicle | 0x6134a0 | stub | 1 |
-| UnitControllingVehicle | 0x613570 | stub | 1 |
-| UnitInVehicleControlSeat | 0x613700 | missing |  |
-| UnitHasVehicleUI | 0x613740 | stub | 18 |
-| UnitTargetsVehicleInRaidUI | 0x613780 | missing | 1 |
-| UnitVehicleSkin | 0x6137d0 | stub | 3 |
-| UnitVehicleSeatCount | 0x613830 | missing |  |
+| UnitInVehicle | 0x6133d0 | traced | 1 |
+| UnitUsingVehicle | 0x6134a0 | traced | 1 |
+| UnitControllingVehicle | 0x613570 | traced | 1 |
+| UnitInVehicleControlSeat | 0x613700 | traced |  |
+| UnitHasVehicleUI | 0x613740 | traced | 18 |
+| UnitTargetsVehicleInRaidUI | 0x613780 | traced | 1 |
+| UnitVehicleSkin | 0x6137d0 | traced | 3 |
+| UnitVehicleSeatCount | 0x613830 | traced |  |
 | UnitVehicleSeatInfo | 0x6138c0 | missing | 2 |
-| UnitSwitchToVehicleSeat | 0x6139b0 | missing | 1 |
-| CanSwitchVehicleSeat | 0x608580 | missing | 1 |
-| GetVehicleUIIndicator | 0x614e60 | missing | 1 |
-| GetVehicleUIIndicatorSeat | 0x614ef0 | missing | 1 |
+| UnitSwitchToVehicleSeat | 0x6139b0 | traced | 1 |
+| CanSwitchVehicleSeat | 0x608580 | traced | 1 |
+| GetVehicleUIIndicator | 0x614e60 | traced | 1 |
+| GetVehicleUIIndicatorSeat | 0x614ef0 | traced | 1 |
 | UnitThreatSituation | 0x613a60 | traced | 2 |
 | UnitDetailedThreatSituation | 0x613b40 | traced | 1 |
-| UnitIsControlling | 0x613c90 | missing | 3 |
+| UnitIsControlling | 0x613c90 | traced | 3 |
 | EjectPassengerFromSeat | 0x613e10 | missing | 1 |
 | CanEjectPassengerFromSeat | 0x613d20 | missing | 1 |
-| RespondInstanceLock | 0x613ed0 | missing | 2 |
+| RespondInstanceLock | 0x613ed0 | traced | 2 |
 | GetPlayerFacing | 0x60a490 | traced |  |
 | GetPlayerInfoByGUID | 0x613f90 | missing | 1 |
 | GetItemStats | 0x608690 | missing |  |
@@ -3299,20 +3299,20 @@ traced 6, built 77, stub 39, missing 47, unchecked 0
 
 ## 0xad2ae0: GameTooltip methods, 69
 
-traced 4, built 60, stub 0, missing 5, unchecked 0
+traced 7, built 59, stub 0, missing 3, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
 | AddFontStrings | 0x6201f0 | built |  |
-| SetMinimumWidth | 0x61d040 | built | 13 |
-| GetMinimumWidth | 0x61d0d0 | missing | 1 |
+| SetMinimumWidth | 0x61d040 | traced | 13 |
+| GetMinimumWidth | 0x61d0d0 | traced | 1 |
 | SetPadding | 0x61d150 | built | 1 |
 | GetPadding | 0x61d1c0 | missing |  |
 | IsOwned | 0x61d210 | built | 41 |
 | GetOwner | 0x61d350 | built | 11 |
 | SetOwner | 0x61eb40 | traced | 295 |
 | GetAnchorType | 0x61d650 | built | 4 |
-| SetAnchorType | 0x61d3d0 | missing | 2 |
+| SetAnchorType | 0x61d3d0 | traced | 2 |
 | ClearLines | 0x61d7d0 | built | 3 |
 | AddLine | 0x620340 | traced | 182 |
 | AddDoubleLine | 0x6203f0 | traced | 29 |
@@ -3431,7 +3431,7 @@ traced 0, built 10, stub 1, missing 0, unchecked 0
 
 ## 0xaf29c0: globals, 15
 
-traced 0, built 0, stub 5, missing 10, unchecked 0
+traced 1, built 0, stub 5, missing 9, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -3441,7 +3441,7 @@ traced 0, built 0, stub 5, missing 10, unchecked 0
 | VoiceSelectCaptureDevice | 0x7dae40 | missing | 1 |
 | VoiceGetCurrentOutputDevice | 0x7daf90 | missing |  |
 | VoiceGetCurrentCaptureDevice | 0x7dafe0 | missing |  |
-| GetVoiceStatus | 0x7db8d0 | missing | 10 |
+| GetVoiceStatus | 0x7db8d0 | traced | 10 |
 | GetNumVoiceSessions | 0x7db030 | stub | 6 |
 | GetVoiceSessionInfo | 0x7db0b0 | stub | 5 |
 | GetVoiceCurrentSessionID | 0x7db1f0 | stub | 3 |
@@ -3453,25 +3453,25 @@ traced 0, built 0, stub 5, missing 10, unchecked 0
 
 ## 0xaf51c8: globals, 11
 
-traced 0, built 5, stub 1, missing 5, unchecked 0
+traced 7, built 3, stub 0, missing 1, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| SpellIsTargeting | 0x7fdcd0 | built | 5 |
-| SpellCanTargetItem | 0x7fdd10 | built | 2 |
-| SpellTargetItem | 0x8007e0 | missing | 1 |
-| SpellCanTargetUnit | 0x804190 | missing |  |
-| SpellTargetUnit | 0x80dc00 | missing | 1 |
+| SpellIsTargeting | 0x7fdcd0 | traced | 5 |
+| SpellCanTargetItem | 0x7fdd10 | traced | 2 |
+| SpellTargetItem | 0x8007e0 | traced | 1 |
+| SpellCanTargetUnit | 0x804190 | traced |  |
+| SpellTargetUnit | 0x80dc00 | traced | 1 |
 | SpellCanTargetGlyph | 0x7fdd60 | missing |  |
-| SpellStopTargeting | 0x809e30 | stub | 3 |
+| SpellStopTargeting | 0x809e30 | traced | 3 |
 | SpellStopCasting | 0x809ea0 | built | 2 |
 | CancelUnitBuff | 0x804220 | built | 5 |
-| CancelItemTempEnchantment | 0x8021d0 | missing | 2 |
+| CancelItemTempEnchantment | 0x8021d0 | traced | 2 |
 | CannotBeResurrected | 0x802270 | built | 2 |
 
 ## 0xaf5848: globals, 7
 
-traced 0, built 2, stub 0, missing 5, unchecked 0
+traced 1, built 1, stub 0, missing 5, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -3479,39 +3479,39 @@ traced 0, built 2, stub 0, missing 5, unchecked 0
 | GetNumFrames | 0x81bab0 | missing |  |
 | EnumerateFrames | 0x81b9c0 | missing |  |
 | CreateFont | 0x81b7b0 | built |  |
-| CreateFrame | 0x81bb20 | built | 91 |
+| CreateFrame | 0x81bb20 | traced | 91 |
 | GetFramesRegisteredForEvent | 0x81be70 | missing |  |
 | GetCurrentKeyBoardFocus | 0x81b820 | missing |  |
 
 ## 0xb2cb10: Model methods, 24
 
-traced 0, built 19, stub 0, missing 5, unchecked 0
+traced 8, built 11, stub 0, missing 5, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| SetModel | 0x960530 | built | 4 |
+| SetModel | 0x960530 | traced | 4 |
 | GetModel | 0x9605d0 | missing |  |
 | ClearModel | 0x960620 | built |  |
 | SetPosition | 0x960660 | built |  |
 | SetFacing | 0x9606e0 | built |  |
 | SetModelScale | 0x960760 | built | 1 |
-| SetSequence | 0x9607e0 | built | 10 |
+| SetSequence | 0x9607e0 | traced | 10 |
 | SetSequenceTime | 0x9608b0 | built | 1 |
-| SetCamera | 0x960970 | built | 7 |
-| SetLight | 0x960d20 | built |  |
+| SetCamera | 0x960970 | traced | 7 |
+| SetLight | 0x960d20 | traced |  |
 | GetLight | 0x960dd0 | missing |  |
 | GetPosition | 0x960fc0 | built |  |
 | GetFacing | 0x961040 | built |  |
 | GetModelScale | 0x961090 | built |  |
 | AdvanceTime | 0x9610e0 | built | 2 |
 | ReplaceIconTexture | 0x961120 | built | 1 |
-| SetFogColor | 0x9611a0 | built | 1 |
+| SetFogColor | 0x9611a0 | traced | 1 |
 | GetFogColor | 0x961200 | missing |  |
-| SetFogNear | 0x9612d0 | built | 1 |
+| SetFogNear | 0x9612d0 | traced | 1 |
 | GetFogNear | 0x961350 | missing |  |
-| SetFogFar | 0x9613a0 | built | 1 |
+| SetFogFar | 0x9613a0 | traced | 1 |
 | GetFogFar | 0x961420 | missing |  |
-| ClearFog | 0x961470 | built | 1 |
+| ClearFog | 0x961470 | traced | 1 |
 | SetGlow | 0x9614b0 | built | 2 |
 
 ## 0xb2cd30: MovieFrame methods, 3
@@ -3526,22 +3526,22 @@ traced 0, built 3, stub 0, missing 0, unchecked 0
 
 ## 0xb2cd50: ColorSelect methods, 12
 
-traced 0, built 0, stub 0, missing 12, unchecked 0
+traced 5, built 7, stub 0, missing 0, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| GetColorWheelTexture | 0x970830 | missing |  |
-| SetColorWheelTexture | 0x9708b0 | missing |  |
-| GetColorWheelThumbTexture | 0x9709e0 | missing |  |
-| SetColorWheelThumbTexture | 0x970a60 | missing |  |
-| GetColorValueTexture | 0x970bc0 | missing |  |
-| SetColorValueTexture | 0x970c40 | missing |  |
-| GetColorValueThumbTexture | 0x970d70 | missing |  |
-| SetColorValueThumbTexture | 0x970df0 | missing |  |
-| SetColorHSV | 0x970f50 | missing |  |
-| GetColorHSV | 0x970fd0 | missing |  |
-| SetColorRGB | 0x971050 | missing | 2 |
-| GetColorRGB | 0x9710d0 | missing | 14 |
+| GetColorWheelTexture | 0x970830 | built |  |
+| SetColorWheelTexture | 0x9708b0 | traced |  |
+| GetColorWheelThumbTexture | 0x9709e0 | built |  |
+| SetColorWheelThumbTexture | 0x970a60 | built |  |
+| GetColorValueTexture | 0x970bc0 | built |  |
+| SetColorValueTexture | 0x970c40 | built |  |
+| GetColorValueThumbTexture | 0x970d70 | built |  |
+| SetColorValueThumbTexture | 0x970df0 | built |  |
+| SetColorHSV | 0x970f50 | traced |  |
+| GetColorHSV | 0x970fd0 | traced |  |
+| SetColorRGB | 0x971050 | traced | 2 |
+| GetColorRGB | 0x9710d0 | traced | 14 |
 
 ## 0xb2cdb8: StatusBar methods, 12
 
@@ -3600,7 +3600,7 @@ traced 0, built 9, stub 0, missing 0, unchecked 0
 
 ## 0xb2cee0: ScrollingMessageFrame methods, 48
 
-traced 0, built 46, stub 0, missing 2, unchecked 0
+traced 4, built 44, stub 0, missing 0, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -3608,7 +3608,7 @@ traced 0, built 46, stub 0, missing 2, unchecked 0
 | GetFontObject | 0x9728c0 | built | 6 |
 | SetFont | 0x972920 | built | 5 |
 | GetFont | 0x972980 | built | 10 |
-| SetTextColor | 0x9729e0 | built | 271 |
+| SetTextColor | 0x9729e0 | traced | 271 |
 | GetTextColor | 0x972a40 | built | 6 |
 | SetShadowColor | 0x972aa0 | built |  |
 | GetShadowColor | 0x972b00 | built |  |
@@ -3620,9 +3620,9 @@ traced 0, built 46, stub 0, missing 2, unchecked 0
 | GetJustifyH | 0x972d40 | built |  |
 | SetJustifyV | 0x972da0 | built |  |
 | GetJustifyV | 0x972e00 | built |  |
-| AddMessage | 0x972f20 | built | 108 |
-| GetMessageInfo | 0x973150 | missing | 2 |
-| RemoveMessagesByAccessID | 0x973270 | missing | 2 |
+| AddMessage | 0x972f20 | traced | 108 |
+| GetMessageInfo | 0x973150 | traced | 2 |
+| RemoveMessagesByAccessID | 0x973270 | traced | 2 |
 | ScrollUp | 0x9732f0 | built | 5 |
 | ScrollDown | 0x973330 | built | 5 |
 | PageUp | 0x973370 | built | 1 |
@@ -3655,7 +3655,7 @@ traced 0, built 46, stub 0, missing 2, unchecked 0
 
 ## 0xb2d068: MessageFrame methods, 28
 
-traced 0, built 28, stub 0, missing 0, unchecked 0
+traced 2, built 26, stub 0, missing 0, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -3663,7 +3663,7 @@ traced 0, built 28, stub 0, missing 0, unchecked 0
 | GetFontObject | 0x973dd0 | built | 6 |
 | SetFont | 0x973e30 | built | 5 |
 | GetFont | 0x973ea0 | built | 10 |
-| SetTextColor | 0x973f00 | built | 271 |
+| SetTextColor | 0x973f00 | traced | 271 |
 | GetTextColor | 0x973f60 | built | 6 |
 | SetShadowColor | 0x973fc0 | built |  |
 | GetShadowColor | 0x974020 | built |  |
@@ -3685,12 +3685,12 @@ traced 0, built 28, stub 0, missing 0, unchecked 0
 | GetTimeVisible | 0x9746a0 | built |  |
 | SetFadeDuration | 0x9746f0 | built |  |
 | GetFadeDuration | 0x974770 | built |  |
-| AddMessage | 0x9747c0 | built | 108 |
+| AddMessage | 0x9747c0 | traced | 108 |
 | Clear | 0x974890 | built | 7 |
 
 ## 0xb2d150: SimpleHTML methods, 23
 
-traced 0, built 19, stub 0, missing 4, unchecked 0
+traced 2, built 17, stub 0, missing 4, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -3698,7 +3698,7 @@ traced 0, built 19, stub 0, missing 4, unchecked 0
 | GetFontObject | 0x974a70 | built | 6 |
 | SetFont | 0x974ad0 | built | 5 |
 | GetFont | 0x974b30 | built | 10 |
-| SetTextColor | 0x974b90 | built | 271 |
+| SetTextColor | 0x974b90 | traced | 271 |
 | GetTextColor | 0x974bf0 | built | 6 |
 | SetShadowColor | 0x974c50 | built |  |
 | GetShadowColor | 0x974cb0 | built |  |
@@ -3712,7 +3712,7 @@ traced 0, built 19, stub 0, missing 4, unchecked 0
 | GetJustifyV | 0x974fb0 | built |  |
 | SetIndentedWordWrap | 0x975010 | missing |  |
 | GetIndentedWordWrap | 0x975070 | missing |  |
-| SetText | 0x9750d0 | built | 1392 |
+| SetText | 0x9750d0 | traced | 1392 |
 | SetHyperlinkFormat | 0x975120 | built |  |
 | GetHyperlinkFormat | 0x9751a0 | built |  |
 | SetHyperlinksEnabled | 0x9751e0 | missing | 3 |
@@ -3720,7 +3720,7 @@ traced 0, built 19, stub 0, missing 4, unchecked 0
 
 ## 0xb2d210: EditBox methods, 58
 
-traced 0, built 52, stub 0, missing 6, unchecked 0
+traced 12, built 41, stub 0, missing 5, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -3728,7 +3728,7 @@ traced 0, built 52, stub 0, missing 6, unchecked 0
 | GetFontObject | 0x975370 | built | 6 |
 | SetFont | 0x9753d0 | built | 5 |
 | GetFont | 0x975430 | built | 10 |
-| SetTextColor | 0x975490 | built | 271 |
+| SetTextColor | 0x975490 | traced | 271 |
 | GetTextColor | 0x9754f0 | built | 6 |
 | SetShadowColor | 0x975550 | built |  |
 | GetShadowColor | 0x9755b0 | built |  |
@@ -3754,29 +3754,29 @@ traced 0, built 52, stub 0, missing 6, unchecked 0
 | IsPassword | 0x975ce0 | built |  |
 | SetBlinkSpeed | 0x975d40 | built |  |
 | GetBlinkSpeed | 0x975dc0 | built |  |
-| Insert | 0x975e10 | built | 7 |
-| SetText | 0x975e80 | built | 1392 |
+| Insert | 0x975e10 | traced | 7 |
+| SetText | 0x975e80 | traced | 1392 |
 | GetText | 0x975f10 | built | 193 |
 | SetNumber | 0x975f80 | built | 20 |
 | GetNumber | 0x976010 | built | 25 |
 | HighlightText | 0x976080 | built | 15 |
-| AddHistoryLine | 0x976110 | built | 6 |
-| ClearHistory | 0x9761a0 | missing | 2 |
+| AddHistoryLine | 0x976110 | traced | 6 |
+| ClearHistory | 0x9761a0 | traced | 2 |
 | SetTextInsets | 0x9761e0 | built | 4 |
 | GetTextInsets | 0x976330 | built |  |
-| SetFocus | 0x976410 | built | 68 |
+| SetFocus | 0x976410 | traced | 68 |
 | ClearFocus | 0x976450 | built | 55 |
 | HasFocus | 0x976490 | built | 5 |
-| SetMaxBytes | 0x9764e0 | built | 3 |
-| GetMaxBytes | 0x976580 | built |  |
-| SetMaxLetters | 0x9765d0 | built | 5 |
+| SetMaxBytes | 0x9764e0 | traced | 3 |
+| GetMaxBytes | 0x976580 | traced |  |
+| SetMaxLetters | 0x9765d0 | traced | 5 |
 | GetMaxLetters | 0x976650 | built |  |
 | GetNumLetters | 0x9766a0 | built | 1 |
-| GetHistoryLines | 0x976720 | built |  |
-| SetHistoryLines | 0x976770 | built |  |
+| GetHistoryLines | 0x976720 | traced |  |
+| SetHistoryLines | 0x976770 | traced |  |
 | GetInputLanguage | 0x976800 | built | 1 |
 | ToggleInputLanguage | 0x976850 | built | 1 |
-| SetAltArrowKeyMode | 0x976890 | built |  |
+| SetAltArrowKeyMode | 0x976890 | traced |  |
 | GetAltArrowKeyMode | 0x9768e0 | built |  |
 | IsInIMECompositionMode | 0x976940 | missing |  |
 | SetCursorPosition | 0x9769a0 | built | 7 |
@@ -3785,11 +3785,11 @@ traced 0, built 52, stub 0, missing 6, unchecked 0
 
 ## 0xb2d3e4: CheckButton methods, 6
 
-traced 0, built 6, stub 0, missing 0, unchecked 0
+traced 1, built 5, stub 0, missing 0, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| SetChecked | 0x976b40 | built |  |
+| SetChecked | 0x976b40 | traced |  |
 | GetChecked | 0x976b90 | built | 132 |
 | GetCheckedTexture | 0x976bf0 | built | 8 |
 | SetCheckedTexture | 0x976c70 | built | 6 |
@@ -3798,7 +3798,7 @@ traced 0, built 6, stub 0, missing 0, unchecked 0
 
 ## 0xb2d418: Button methods, 34
 
-traced 1, built 32, stub 0, missing 1, unchecked 0
+traced 6, built 27, stub 0, missing 1, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -3815,8 +3815,8 @@ traced 1, built 32, stub 0, missing 1, unchecked 0
 | GetHighlightFontObject | 0x977750 | built |  |
 | SetFontString | 0x9777c0 | built |  |
 | GetFontString | 0x9778e0 | built | 12 |
-| SetText | 0x977960 | built | 1392 |
-| SetFormattedText | 0x9779b0 | built | 161 |
+| SetText | 0x977960 | traced | 1392 |
+| SetFormattedText | 0x9779b0 | traced | 161 |
 | GetText | 0x977a10 | traced | 193 |
 | SetNormalTexture | 0x977c70 | built | 52 |
 | GetNormalTexture | 0x977c90 | built | 40 |
@@ -3830,22 +3830,22 @@ traced 1, built 32, stub 0, missing 1, unchecked 0
 | GetPushedTextOffset | 0x978040 | built |  |
 | GetTextWidth | 0x9780d0 | built | 44 |
 | GetTextHeight | 0x978150 | built | 4 |
-| RegisterForClicks | 0x9781d0 | built | 95 |
+| RegisterForClicks | 0x9781d0 | traced | 95 |
 | Click | 0x978260 | built | 42 |
-| LockHighlight | 0x9782e0 | built | 68 |
-| UnlockHighlight | 0x978320 | built | 87 |
+| LockHighlight | 0x9782e0 | traced | 68 |
+| UnlockHighlight | 0x978320 | traced | 87 |
 | GetMotionScriptsWhileDisabled | 0x978360 | missing |  |
 | SetMotionScriptsWhileDisabled | 0x9783b0 | built |  |
 
 ## 0xb2d928: globals, 23
 
-traced 0, built 6, stub 3, missing 14, unchecked 0
+traced 3, built 3, stub 3, missing 14, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
-| PlaySound | 0x9858b0 | built | 495 |
-| PlayMusic | 0x985950 | built |  |
-| PlaySoundFile | 0x9859b0 | built | 1 |
+| PlaySound | 0x9858b0 | traced | 495 |
+| PlayMusic | 0x985950 | traced |  |
+| PlaySoundFile | 0x9859b0 | traced | 1 |
 | StopMusic | 0x985a10 | built |  |
 | Sound_GameSystem_GetNumInputDrivers | 0x985bb0 | missing |  |
 | Sound_GameSystem_GetInputDriverNameByIndex | 0x985be0 | missing |  |

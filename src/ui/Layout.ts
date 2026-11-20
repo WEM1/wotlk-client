@@ -82,7 +82,7 @@ export class Layout {
         anchor.relativeName = undefined;
       } else return undefined;
     }
-    if (!target) return region.parent ? this.rect(region.parent) : this.screen;
+    if (!target) return region.parent && !anchor.relativeToScreen ? this.rect(region.parent) : this.screen;
     return this.rect(target);
   }
 

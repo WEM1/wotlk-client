@@ -11,7 +11,12 @@ import { parseSimpleHtml } from "./SimpleHtml.ts";
 import { installTooltipMethods } from "./tooltipMethods.ts";
 import { installAnimationMethods } from "./animations.ts";
 import { installMessageFrameMethods } from "./messageFrames.ts";
+import { setClicks } from "./clicks.ts";
 import { installCooldownMethods } from "./cooldowns.ts";
+import { addLight, modelState, readLight, setModelFile, type LightSet } from "./modelFrames.ts";
+import { addHistoryLine, clearHistory, setHistoryLines } from "./editHistory.ts";
+import { installColorSelectMethods } from "./colorSelect.ts";
+import { startMoving, stopMoving } from "./frameMoving.ts";
 import type { UiRuntime } from "./UiRuntime.ts";
 
 /** Answers a region's computed rectangle once layout exists (stage 3); `undefined` before that. */
@@ -48,7 +53,32 @@ const alphaByte = (v: number) => nearestEven(clamp01(v) * 255);
 const byteOf = (v: number) => Math.round(clamp01(v) * 255);
 const COLOR_SCALE = Math.fround(0.003921560011804104);
 const REGION_ALPHA_SCALE = Math.fround(0.003921568859368563);
-function readColor(vm: Lua, from: number, alphaDefault = 1): Color {
+/**
+ * A flag argument as the client reads it (Wow.exe 0x815500, behind SetChecked and 182 other
+ * callers): nil false; a boolean itself; a number true unless it truncates to 0 (SetChecked(0)
+ * unchecks); a string by 0x815400 (first letter 0 F N f n false, 1-9 T Y t y true, else "off" and
+ * "disabled" false, "on" and "enabled" true); no argument or any other type `otherwise`.
+ */
+export function clientBoolean(vm: Lua, index: number, otherwise: boolean): boolean {
+  switch (vm.type(index)) {
+    case LuaType.Nil: return false;
+    case LuaType.Boolean: return vm.toBoolean(index);
+    case LuaType.Number: return Math.trunc(vm.toNumber(index) ?? 0) !== 0;
+    case LuaType.String: {
+      const text = vm.toString(index) ?? "";
+      const first = text[0] ?? "";
+      if ("0FNfn".includes(first) && first) return false;
+      if ("123456789TYty".includes(first) && first) return true;
+      const lower = text.toLowerCase();
+      if (lower === "off" || lower === "disabled") return false;
+      if (lower === "on" || lower === "enabled") return true;
+      return otherwise;
+    }
+    default: return otherwise;
+  }
+}
+
+export function readColor(vm: Lua, from: number, alphaDefault = 1): Color {
   const at = (index: number, otherwise: number) => colorByte(vm.toNumber(index) ?? otherwise) / 255;
   return { r: at(from, 0), g: at(from + 1, 0), b: at(from + 2, 0), a: at(from + 3, alphaDefault) };
 }
@@ -86,6 +116,7 @@ function luaFormat(vm: Lua, from: number): string {
 
 function setTextureFromArgs(runtime: UiRuntime, texture: Texture, vm: Lua, from: number): void {
   texture.portrait = undefined;
+  texture.round = false;
   if (vm.type(from) === LuaType.Number) {
     texture.solid = readColor(vm, from);
     texture.file = undefined;
@@ -170,6 +201,9 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
 
   // ---------------------------------------------------------------- Region
   def<Region>("Region", "GetParent", (self) => { runtime.pushObject(self.parent); return 1; });
+  // Show and Hide (Texture 0x48c530 / 0x48c570, FontString 0x48d1c0 / 0x48d200, Frame 0x49fd70 /
+  // 0x49fdd0). A frame's are refused (ADDON_ACTION_BLOCKED, 0x488540) for a protected frame when the
+  // calling code is tainted in combat; the interface here runs untainted, so they always act.
   def<Region>("Region", "Show", (self) => { runtime.setShown(self, true); return none; });
   def<Region>("Region", "Hide", (self) => { runtime.setShown(self, false); return none; });
   def<Region>("Region", "IsShown", (self, vm) => { vm.pushBoolean(self.shown); return 1; });
@@ -222,24 +256,56 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   edge("GetCenter", (r) => [r.left + r.width / 2, r.bottom + r.height / 2]);
   edge("GetRect", (r) => [r.left, r.bottom, r.width, r.height]);
   def<Region>("Region", "ClearAllPoints", (self) => { self.anchors = []; return none; });
-  def<Region>("Region", "SetPoint", (self, vm) => {
-    const at = point(vm.argString(2)) ?? vm.raise(`SetPoint: unknown point "${vm.toString(2)}"`);
-    let relativeTo: Region | undefined = self.parent;
-    let relativePoint = at;
-    let next = 3;
-    if (vm.type(3) !== LuaType.Number && vm.type(3) !== LuaType.None) {
-      if (!vm.isNoneOrNil(3)) {
-        const resolved = runtime.resolveObject(3);
-        relativeTo = resolved instanceof Region ? resolved : undefined;
-      } else relativeTo = undefined;
-      next = 4;
-      if (vm.type(4) === LuaType.String) {
-        relativePoint = point(vm.toString(4)) ?? at;
-        next = 5;
-      }
+  // SetPoint("point"[, region or name or nil][, "relativePoint"][, x, y]) (Wow.exe 0x49db10): without a
+  // region the parent, nil the screen; a name must name a region. The relative point defaults to the
+  // point; the offsets count only as a pair. A region may not anchor to itself or to one whose anchors
+  // lead back to it (0x4891d0).
+  const nameOf = (region: Region) => region.name ?? "<unnamed>";
+  const dependsOn = (region: Region, on: Region, seen = new Set<Region>()): boolean => {
+    if (seen.has(region)) return false;
+    seen.add(region);
+    return region.anchors.some((anchor) => anchor.relativeTo === on || (anchor.relativeTo !== undefined && dependsOn(anchor.relativeTo, on, seen)));
+  };
+  // A region by name for SetPoint (0x4884d0, 0x48b540): a leading "$parent" (any case) is the name of
+  // the region's nearest named ancestor.
+  const regionNamed = (self: Region, name: string): UiObject | undefined => {
+    let expanded = name;
+    if (name.toLowerCase().startsWith("$parent")) {
+      let named: Frame | undefined = self.parent;
+      while (named && !named.name) named = named.parent;
+      expanded = (named?.name ?? "") + name.slice("$parent".length);
     }
-    const x = vm.toNumber(next) ?? 0;
-    const y = vm.toNumber(next + 1) ?? 0;
+    runtime.lua.getGlobal(expanded);
+    const object = runtime.objectAt(-1);
+    runtime.lua.pop(1);
+    return object;
+  };
+  def<Region>("Region", "SetPoint", (self, vm) => {
+    const isText = (index: number) => vm.type(index) === LuaType.String || vm.type(index) === LuaType.Number;
+    if (!isText(2)) return vm.raise(`Usage: ${nameOf(self)}:SetPoint("point" [, region or nil] [, "relativePoint"] [, offsetX, offsetY])`);
+    const at = point(vm.toString(2)) ?? vm.raise(`${nameOf(self)}:SetPoint(): Unknown region point`);
+    let relativeTo: Region | undefined = self.parent;
+    let next = 3;
+    const third = vm.type(3);
+    if (third === LuaType.String || third === LuaType.Table) {
+      const resolved = third === LuaType.String ? regionNamed(self, vm.toString(3) ?? "") : runtime.objectAt(3);
+      if (!(resolved instanceof Region)) return vm.raise(`${nameOf(self)}:SetPoint(): Couldn't find region named '${vm.toString(3) ?? "(null)"}'`);
+      relativeTo = resolved;
+      next = 4;
+    } else if (third === LuaType.Nil) {
+      relativeTo = undefined;
+      next = 4;
+    }
+    if (relativeTo === self) return vm.raise(`${nameOf(self)}:SetPoint(): trying to anchor to itself`);
+    if (relativeTo && dependsOn(relativeTo, self)) return vm.raise(`${nameOf(self)}:SetPoint(): ${nameOf(relativeTo)} is dependent on this`);
+    let relativePoint = at;
+    if (vm.type(next) === LuaType.String) {
+      relativePoint = point(vm.toString(next)) ?? vm.raise(`${nameOf(self)}:SetPoint(): Unknown region point`);
+      next++;
+    }
+    const pair = vm.type(next) === LuaType.Number && vm.type(next + 1) === LuaType.Number;
+    const x = pair ? vm.toNumber(next)! : 0;
+    const y = pair ? vm.toNumber(next + 1)! : 0;
     self.anchors = self.anchors.filter((anchor) => anchor.point !== at);
     self.anchors.push({ point: at, relativeTo, relativePoint, x, y });
     return none;
@@ -266,7 +332,21 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   });
   def<Region>("Region", "IsProtected", (_self, vm) => { vm.pushBoolean(false); return 1; });
   def<Region>("Region", "CanChangeProtectedState", (_self, vm) => { vm.pushBoolean(true); return 1; });
-  def<Region>("Region", "IsMouseOver", (_self, vm) => { vm.pushBoolean(false); return 1; });
+  // IsMouseOver([top, bottom, left, right]) (Wow.exe 0x49e100, 0x488570): whether the pointer is
+  // inside the region's rectangle with each edge moved by its offset (default 0), strictly inside;
+  // false for a region not placed. The pointer is taken in the region's scale (cursor / effective
+  // scale, as GetLeft and the rest answer).
+  def<Region>("Region", "IsMouseOver", (self, vm) => {
+    const offset = (index: number) => (vm.type(index) === LuaType.Number ? vm.toNumber(index)! : 0);
+    const rect = layout()?.rect(self);
+    const cursor = runtime.cursor();
+    if (!rect || !cursor) { vm.pushBoolean(false); return 1; }
+    const scale = self instanceof Frame ? self.effectiveScale() : self.parent?.effectiveScale() ?? 1;
+    const x = cursor.x / scale, y = cursor.y / scale;
+    vm.pushBoolean(rect.left + offset(4) < x && x < rect.left + rect.width + offset(5) &&
+      rect.bottom + offset(3) < y && y < rect.bottom + rect.height + offset(2));
+    return 1;
+  });
 
   // ---------------------------------------------------------------- LayeredRegion (Texture, FontString)
   def<Texture | FontString>("LayeredRegion", "SetDrawLayer", (self, vm) => {
@@ -335,9 +415,32 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   def<Texture>("Texture", "SetNonBlocking", () => none);
 
   // ---------------------------------------------------------------- FontInstance
-  def("FontInstance", "SetFontObject", (self) => {
-    const font = runtime.resolveObject(2);
-    fontOf(runtime, self).parentFont = font instanceof FontObject ? font : font instanceof FontString ? font.font : undefined;
+  // SetFontObject(font or "font" or nil) (Wow.exe 0x48d380; fonts, message frames, SimpleHTML and edit
+  // boxes 0x4a3790): a Font object, a font by name, or nil (none at all is the usage error). A font
+  // or frame may not inherit, through the fonts' chain, from its own font.
+  def("FontInstance", "SetFontObject", (self, vm) => {
+    const name = self.name ?? "<unnamed>";
+    let font: FontObject | undefined;
+    const type = vm.type(2);
+    if (type === LuaType.Table) {
+      const object = runtime.objectAt(2);
+      if (!object) return vm.raise(`${name}:SetFontObject(): Couldn't find 'this' in font object`);
+      if (!(object instanceof FontObject)) return vm.raise(`${name}:SetFontObject(): Wrong object type, expected font`);
+      font = object;
+    } else if (type === LuaType.String) {
+      vm.getGlobal(vm.toString(2) ?? "");
+      const object = runtime.objectAt(-1);
+      vm.pop(1);
+      if (!(object instanceof FontObject)) return vm.raise(`${name}:SetFontObject(): Couldn't find font named ${vm.toString(2)}`);
+      font = object;
+    } else if (type !== LuaType.Nil) return vm.raise(`Usage: ${name}:SetFontObject(font or "font" or nil)`);
+    const own = fontOf(runtime, self);
+    if (!(self instanceof FontString)) {
+      for (let each = font; each; each = each.parentFont) {
+        if (each === own) return vm.raise(`${name}:SetFontObject(): Can't create a font object loop`);
+      }
+    }
+    own.parentFont = font;
     return none;
   });
   def("FontInstance", "GetFontObject", (self, vm) => {
@@ -359,6 +462,8 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     vm.push(font.resolve("file")); vm.push(font.resolve("height")); vm.push(font.resolve("flags") ?? "");
     return 3;
   });
+  // SetTextColor(r, g, b[, a]) of fonts, message frames, SimpleHTML and edit boxes (Wow.exe 0x48d970,
+  // 0x4a4500, 0x9729e0, 0x973f00, 0x974b90, 0x975490): the colour reader 0x960420 (bytes, readColor).
   def("FontInstance", "SetTextColor", (self, vm) => { fontOf(runtime, self).props.color = readColor(vm, 2); return none; });
   def("FontInstance", "GetTextColor", (self, vm) => pushColor(vm, fontOf(runtime, self).resolve("color")));
   def("FontInstance", "SetShadowColor", (self, vm) => { fontOf(runtime, self).props.shadowColor = readColor(vm, 2); return none; });
@@ -385,7 +490,12 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
 
   // ---------------------------------------------------------------- FontString
   // SetText(text) (0x48d780): nil clears; GetText (0x48d730) answers nil for no text.
-  def<FontString>("FontString", "SetText", (self, vm) => { self.text = vm.toString(2) ?? ""; return none; });
+  // SetText and SetFormattedText of a font string (Wow.exe 0x48d780, 0x48d800) need its font: without
+  // one (no SetFont, no font object with a file) they raise "Font not set" and change nothing.
+  const needFont = (self: FontString, vm: Lua, method: string) => {
+    if (!self.font.resolve("file")) vm.raise(`${self.name ?? "<unnamed>"}:${method}(): Font not set`);
+  };
+  def<FontString>("FontString", "SetText", (self, vm) => { needFont(self, vm, "SetText"); self.text = vm.toString(2) ?? ""; return none; });
   // SetAlphaGradient(start, length): the quest text's fade-in, character by character (QuestInfo.lua
   // grows `start` each frame). Answers true while characters are still hidden; a length of 0 shows all.
   def<FontString>("FontString", "SetAlphaGradient", (self, vm) => {
@@ -397,7 +507,7 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     return 1;
   });
   def<FontString>("FontString", "GetText", (self, vm) => { vm.push(self.text === "" ? undefined : self.text); return 1; });
-  def<FontString>("FontString", "SetFormattedText", (self, vm) => { self.text = luaFormat(vm, 2); return none; });
+  def<FontString>("FontString", "SetFormattedText", (self, vm) => { needFont(self, vm, "SetFormattedText"); self.text = luaFormat(vm, 2); return none; });
   def<FontString>("FontString", "GetStringWidth", (self, vm) => { vm.pushNumber(layout()?.stringWidth(self) ?? 0); return 1; });
   def<FontString>("FontString", "GetStringHeight", (self, vm) => { vm.pushNumber(layout()?.stringHeight(self) ?? 0); return 1; });
   def<FontString>("FontString", "SetNonSpaceWrap", (self, vm) => { self.nonSpaceWrap = vm.toBoolean(2); return none; });
@@ -504,14 +614,53 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   def<Frame>("Frame", "Raise", (self) => { runtime.raise(self); return none; });
   // Lower does nothing in the client (0x7652a0 is `xor eax, eax; ret 4`, benilla toplevel.rs).
   def<Frame>("Frame", "Lower", () => none);
-  def<Frame>("Frame", "StartMoving", () => none);
-  def<Frame>("Frame", "StopMovingOrSizing", () => none);
-  def<Frame>("Frame", "SetUserPlaced", () => none);
-  def<Frame>("Frame", "IsUserPlaced", (_self, vm) => { vm.pushBoolean(false); return 1; });
-  def<Frame>("Frame", "RegisterForDrag", () => none);
-  def<Frame>("Frame", "SetResizable", () => none);
-  def<Frame>("Frame", "SetMinResize", () => none);
-  def<Frame>("Frame", "SetMaxResize", () => none);
+  // AllowAttributeChanges (0x49f210): out of combat lockdown it lets a protected frame's attributes
+  // change (0x48ecf0(1)); attributes are never locked here, so it only answers.
+  def<Frame>("Frame", "AllowAttributeChanges", () => none);
+  // Moving, sizing and dragging (frameMoving.ts): StartMoving 0x4a0a40, StartSizing 0x4a0b10,
+  // StopMovingOrSizing 0x4a0c20, SetUserPlaced 0x4a0c70 / IsUserPlaced 0x4a0d00, SetResizable 0x4a0980
+  // / IsResizable 0x4a09d0, SetMinResize 0x4a0520 / GetMinResize 0x4a0480, SetMaxResize 0x4a06e0 /
+  // GetMaxResize 0x4a0640, RegisterForDrag 0x4a0e20.
+  const unnamed = (self: Frame) => self.name ?? "<unnamed>";
+  const ownRect = (self: Frame) => layout()?.rect(self);
+  def<Frame>("Frame", "StartMoving", (self, vm) => {
+    if (!self.movable) return vm.raise(`Frame ${unnamed(self)} is not movable`);
+    startMoving(runtime, self, "MOVE", ownRect(self));
+    return none;
+  });
+  def<Frame>("Frame", "StartSizing", (self, vm) => {
+    if (!self.state.get("resizable")) return vm.raise(`Frame ${unnamed(self)} is not resizable`);
+    startMoving(runtime, self, point(vm.toString(2)) ?? "BOTTOMRIGHT", ownRect(self));
+    return none;
+  });
+  def<Frame>("Frame", "StopMovingOrSizing", (self) => { stopMoving(runtime, self); return none; });
+  def<Frame>("Frame", "SetUserPlaced", (self, vm) => {
+    if (!self.movable && !self.state.get("resizable")) return vm.raise(`Frame ${unnamed(self)} is not movable or resizable`);
+    self.state.set("userPlaced", clientBoolean(vm, 2, true));
+    return none;
+  });
+  def<Frame>("Frame", "IsUserPlaced", (self, vm) => { vm.pushBoolean(Boolean(self.state.get("userPlaced"))); return 1; });
+  def<Frame>("Frame", "SetResizable", (self, vm) => { self.state.set("resizable", clientBoolean(vm, 2, true)); return none; });
+  def<Frame>("Frame", "IsResizable", (self, vm) => { vm.pushBoolean(Boolean(self.state.get("resizable"))); return 1; });
+  for (const [setter, getter, key] of [["SetMinResize", "GetMinResize", "minResize"], ["SetMaxResize", "GetMaxResize", "maxResize"]] as const) {
+    def<Frame>("Frame", setter, (self, vm) => {
+      const width = vm.toNumber(2), height = vm.toNumber(3);
+      if (width === undefined || height === undefined) return vm.raise(`Usage: ${unnamed(self)}:${setter}(${key === "minResize" ? "minWidth, minHeight" : "maxWidth, maxHeight"})`);
+      self.state.set(key, { x: width, y: height });
+      return none;
+    });
+    def<Frame>("Frame", getter, (self, vm) => {
+      const size = (self.state.get(key) as { x: number; y: number } | undefined) ?? { x: 0, y: 0 };
+      vm.pushNumber(size.x); vm.pushNumber(size.y);
+      return 2;
+    });
+  }
+  def<Frame>("Frame", "RegisterForDrag", (self, vm) => {
+    const buttons = new Set<string>();
+    for (let i = 2; vm.type(i) === LuaType.String; i++) buttons.add(vm.toString(i)!);
+    self.state.set("dragButtons", buttons);
+    return none;
+  });
   def<Frame>("Frame", "SetHitRectInsets", (self, vm) => {
     self.hitRectInsets = { left: vm.argNumber(2), right: vm.argNumber(3), top: vm.argNumber(4), bottom: vm.argNumber(5) };
     return none;
@@ -559,6 +708,7 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   });
   def<Frame>("Frame", "SetBackdropColor", (self, vm) => { if (self.backdrop) self.backdrop.color = readColor(vm, 2); return none; });
   def<Frame>("Frame", "GetBackdropColor", (self, vm) => pushColor(vm, self.backdrop?.color));
+  // SetBackdropBorderColor (0x4a1bd0): the colour reader 0x960420; nothing without a backdrop.
   def<Frame>("Frame", "SetBackdropBorderColor", (self, vm) => { if (self.backdrop) self.backdrop.borderColor = readColor(vm, 2); return none; });
   def<Frame>("Frame", "GetBackdropBorderColor", (self, vm) => pushColor(vm, self.backdrop?.borderColor));
   def<Frame>("Frame", "CreateTexture", (self, vm) => {
@@ -584,6 +734,7 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     }
     return text;
   };
+  // Button SetText and SetFormattedText (0x977960, 0x9779b0): the button's font string's text.
   def<Frame>("Button", "SetText", (self, vm) => { buttonText(self).text = vm.toString(2) ?? ""; return none; });
   // Button:GetText (0x977a10): its font string's text, nil without one or when empty.
   def<Frame>("Button", "GetText", (self, vm) => { vm.push((self.state.get("fontString") as FontString | undefined)?.text || undefined); return 1; });
@@ -626,8 +777,14 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     if (!self.state.get("disabled")) runtime.callScript(self, "OnClick", vm.optString(2) ?? "LeftButton", vm.toBoolean(3));
     return none;
   });
-  def<Frame>("Button", "RegisterForClicks", () => none);
+  def<Frame>("Button", "RegisterForClicks", (self, vm) => {
+    const names: string[] = [];
+    for (let index = 2; vm.type(index) === LuaType.String || vm.type(index) === LuaType.Number; index++) names.push(vm.toString(index) ?? "");
+    setClicks(self, names);
+    return none;
+  });
   def<Frame>("Button", "SetMotionScriptsWhileDisabled", () => none);
+  // LockHighlight / UnlockHighlight (0x9782e0, 0x978320): the highlight shown, or following the pointer again.
   def<Frame>("Button", "LockHighlight", (self) => { self.state.set("highlightLocked", true); return none; });
   def<Frame>("Button", "UnlockHighlight", (self) => { self.state.set("highlightLocked", false); return none; });
   def<Frame>("Button", "SetButtonState", (self, vm) => { self.state.set("buttonState", vm.argString(2).toUpperCase()); return none; });
@@ -645,7 +802,8 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   }
 
   // ---------------------------------------------------------------- CheckButton
-  def<Frame>("CheckButton", "SetChecked", (self, vm) => { self.state.set("checked", vm.toBoolean(2)); return none; });
+  // SetChecked (0x976b40): the flag through 0x815500, checked when no argument is given.
+  def<Frame>("CheckButton", "SetChecked", (self, vm) => { self.state.set("checked", clientBoolean(vm, 2, true)); return none; });
   def<Frame>("CheckButton", "GetChecked", (self, vm) => { vm.push(self.state.get("checked") ? 1 : undefined); return 1; });
   for (const kind of ["Checked", "DisabledChecked"] as const) {
     const key = `${kind[0]!.toLowerCase()}${kind.slice(1)}Texture`;
@@ -655,30 +813,66 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
 
   // ---------------------------------------------------------------- EditBox
   const text = (self: Frame) => (self.state.get("text") as string | undefined) ?? "";
+  // What an edit box keeps of a text put in (Wow.exe 0x965960): a numeric box takes digits only and
+  // nothing of a text with anything else; then the text is cut, whole characters at a time, to the
+  // byte limit (SetMaxBytes(n) and bytes="n" keep n - 1 bytes, 0x9764e0, 0x96755e) and to the letter
+  // limit (SetMaxLetters, letters="n", 0x9765d0).
+  const encoder = new TextEncoder();
+  const kept = (self: Frame, value: string) => {
+    if (self.state.get("numeric") && !/^[0-9]*$/.test(value)) return "";
+    const bytes = Number(self.state.get("maxBytes") ?? 0) - 1;
+    let chars = [...value];
+    if (bytes >= 0) {
+      let used = 0, count = 0;
+      for (const char of chars) { used += encoder.encode(char).length; if (used > bytes) break; count++; }
+      chars = chars.slice(0, count);
+    }
+    const letters = (self.state.get("maxLetters") as number | undefined) ?? 0;
+    if (letters > 0) chars = chars.slice(0, letters);
+    return chars.join("");
+  };
+  // EditBox:SetText("text") (0x975e80, 0x966580): a string (or number) only; the same text again
+  // changes nothing; else the text is replaced (kept as above), the cursor at its end, OnTextSet runs
+  // now (0x9654e0) and OnTextChanged(self, false) in the next frame update.
   def<Frame>("EditBox", "SetText", (self, vm) => {
-    let value = vm.toString(2) ?? "";
-    const max = (self.state.get("maxLetters") as number | undefined) ?? 0;
-    if (max > 0) value = [...value].slice(0, max).join("");
+    if (vm.type(2) !== LuaType.String && vm.type(2) !== LuaType.Number) return vm.raise(`Usage: ${self.name ?? "<unnamed>"}:SetText("text")`);
+    const given = vm.toString(2) ?? "";
+    if (given === text(self)) return none;
+    const value = kept(self, given);
     self.state.set("text", value);
     self.state.set("cursor", [...value].length);
-    runtime.callScript(self, "OnTextChanged", false);
+    runtime.textChanged(self, false);
+    runtime.callScript(self, "OnTextSet");
     return none;
   });
   def<Frame>("EditBox", "GetText", (self, vm) => { vm.pushString(text(self)); return 1; });
+  // Insert("text") (0x975e10): a string only (else nothing), put in at the cursor as typed text is
+  // (0x965960 with user input): a numeric box refuses it unless all digits, and of the inserted
+  // characters only as many stay as the byte and letter limits leave room for; the cursor follows.
   def<Frame>("EditBox", "Insert", (self, vm) => {
-    const value = text(self) + (vm.toString(2) ?? "");
-    self.state.set("text", value);
-    runtime.callScript(self, "OnTextChanged", false);
+    if (vm.type(2) !== LuaType.String && vm.type(2) !== LuaType.Number) return none;
+    const inserted = [...(vm.toString(2) ?? "")];
+    if (self.state.get("numeric") && !inserted.every((char) => char >= "0" && char <= "9")) return none;
+    const chars = [...text(self)];
+    const cursor = Math.min(cursorOf(self), chars.length);
+    const before = chars.slice(0, cursor), after = chars.slice(cursor);
+    let count = inserted.length;
+    while (count > 0 && [...kept(self, [...before, ...inserted.slice(0, count), ...after].join(""))].length < before.length + count + after.length) count--;
+    if (count === 0) return none;
+    self.state.set("text", [...before, ...inserted.slice(0, count), ...after].join(""));
+    self.state.set("cursor", cursor + count);
+    runtime.textChanged(self, true);
     return none;
   });
   def<Frame>("EditBox", "GetNumber", (self, vm) => { vm.pushNumber(Number(text(self)) || 0); return 1; });
   def<Frame>("EditBox", "SetNumber", (self, vm) => { self.state.set("text", String(vm.argNumber(2))); return none; });
   def<Frame>("EditBox", "GetNumLetters", (self, vm) => { vm.pushNumber([...text(self)].length); return 1; });
+  // SetFocus (0x976410 -> 0x965120): the keyboard focus moves to the box.
   def<Frame>("EditBox", "SetFocus", (self) => { runtime.focus(self); return none; });
   def<Frame>("EditBox", "ClearFocus", (self) => { if (runtime.focused === self) runtime.focus(undefined); return none; });
   def<Frame>("EditBox", "HasFocus", (self, vm) => { vm.pushBoolean(runtime.focused === self); return 1; });
   def<Frame>("EditBox", "HighlightText", () => none);
-  def<Frame>("EditBox", "SetCursorPosition", (self, vm) => { self.state.set("cursor", vm.argNumber(2)); return none; });
+  def<Frame>("EditBox", "SetCursorPosition", (self, vm) => { self.state.set("cursor", vm.argNumber(2)); self.state.set("cursorFromScript", true); return none; });
   // The cursor is kept in characters; GetCursorPosition counts the UTF-8 bytes before it, as Lua's
   // string functions do, GetUTF8CursorPosition the characters.
   const cursorOf = (self: Frame) => (self.state.get("cursor") as number | undefined) ?? 0;
@@ -689,8 +883,7 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   });
   def<Frame>("EditBox", "GetUTF8CursorPosition", (self, vm) => { vm.pushNumber(cursorOf(self)); return 1; });
   for (const [setter, getter, key] of [
-    ["SetMaxLetters", "GetMaxLetters", "maxLetters"], ["SetHistoryLines", "GetHistoryLines", "historyLines"],
-    ["SetBlinkSpeed", "GetBlinkSpeed", "blinkSpeed"],
+    ["SetMaxLetters", "GetMaxLetters", "maxLetters"], ["SetBlinkSpeed", "GetBlinkSpeed", "blinkSpeed"],
   ] as const) {
     def<Frame>("EditBox", setter, (self, vm) => { self.state.set(key, vm.argNumber(2)); return none; });
     def<Frame>("EditBox", getter, (self, vm) => { vm.pushNumber((self.state.get(key) as number | undefined) ?? 0); return 1; });
@@ -702,7 +895,23 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     def<Frame>("EditBox", setter, (self, vm) => { self.state.set(key, vm.toBoolean(2)); return none; });
     def<Frame>("EditBox", getter, (self, vm) => { vm.pushBoolean(Boolean(self.state.get(key))); return 1; });
   }
-  def<Frame>("EditBox", "AddHistoryLine", () => none);
+  // The history (editHistory.ts): AddHistoryLine 0x976110, SetHistoryLines 0x976770, GetHistoryLines
+  // 0x976720, ClearHistory 0x9761a0.
+  def<Frame>("EditBox", "AddHistoryLine", (self, vm) => {
+    if (vm.top() !== 2) return vm.raise(`Usage: ${self.name ?? "<unnamed>"}:AddHistoryLine("text")`);
+    addHistoryLine(self, vm.toString(2) ?? "");
+    return none;
+  });
+  def<Frame>("EditBox", "SetHistoryLines", (self, vm) => {
+    const lines = Math.trunc(vm.toNumber(2) ?? 0);
+    if (!(lines > 0)) return vm.raise(`Usage: ${self.name ?? "<unnamed>"}:SetHistoryLines(numLines)`);
+    setHistoryLines(self, lines);
+    return none;
+  });
+  def<Frame>("EditBox", "GetHistoryLines", (self, vm) => { vm.pushNumber(Number(self.state.get("historyLines") ?? 0)); return 1; });
+  def<Frame>("EditBox", "ClearHistory", (self) => { clearHistory(self); return none; });
+  // FontString:GetFieldSize (0x48bc70): the constant 8191 (the double at 0x9ead70).
+  def<FontString>("FontString", "GetFieldSize", (_self, vm) => { vm.pushNumber(8191); return 1; });
   def<Frame>("EditBox", "SetTextInsets", (self, vm) => { self.state.set("textInsets", [2, 3, 4, 5].map((i) => vm.argNumber(i))); return none; });
   def<Frame>("EditBox", "GetTextInsets", (self, vm) => {
     const insets = (self.state.get("textInsets") as number[] | undefined) ?? [0, 0, 0, 0];
@@ -775,6 +984,7 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   def<Frame>("ScrollFrame", "UpdateScrollChildRect", () => none);
 
   // ---------------------------------------------------------------- SimpleHTML
+  // SimpleHTML:SetText (0x9750d0): the text, parsed as HTML when it is.
   def<Frame>("SimpleHTML", "SetText", (self, vm) => { setHtml(self, vm.toString(2) ?? ""); return none; });
   def<Frame>("SimpleHTML", "GetText", (self, vm) => { vm.push(self.state.get("text") as string | undefined); return 1; });
   def<Frame>("SimpleHTML", "SetHyperlinkFormat", (self, vm) => { self.state.set("hyperlinkFormat", vm.argString(2)); return none; });
@@ -797,11 +1007,65 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     return 4;
   });
 
-  // ---------------------------------------------------------------- Model (no 3D in Milestone 1: state only)
-  for (const name of ["SetModel", "SetCamera", "SetSequence", "SetSequenceTime", "SetPosition", "SetFacing", "SetFogColor",
-    "SetFogNear", "SetFogFar", "ClearFog", "SetLight", "SetModelScale", "AdvanceTime", "SetGlow", "ClearModel",
-    "ReplaceIconTexture", "SetUnit", "SetRotation", "RefreshUnit", "ResetLights", "AddLight"]) {
+  // ---------------------------------------------------------------- Model (see modelFrames.ts)
+  for (const name of ["SetSequenceTime", "SetPosition", "SetFacing", "SetModelScale", "AdvanceTime",
+    "ReplaceIconTexture", "SetUnit", "SetRotation", "RefreshUnit"]) {
     def<Frame>("Model", name, (self, vm) => { self.state.set(`model.${name}`, vm.toString(2) ?? vm.toNumber(2)); return none; });
+  }
+  const modelName = (self: Frame) => self.name ?? "<unnamed>";
+  def<Frame>("Model", "SetModel", (self, vm) => {
+    if (vm.type(2) !== LuaType.String && vm.type(2) !== LuaType.Number) return vm.raise(`Usage: ${modelName(self)}:SetModel("file")`);
+    setModelFile(self, vm.toString(2));
+    return none;
+  });
+  def<Frame>("Model", "ClearModel", (self) => { setModelFile(self, undefined); return none; });
+  def<Frame>("Model", "SetCamera", (self, vm) => {
+    const index = vm.toNumber(2);
+    if (index === undefined) return vm.raise(`Usage: ${modelName(self)}:SetCamera(index)`);
+    modelState(self).camera = Math.round(index);
+    return none;
+  });
+  def<Frame>("Model", "SetSequence", (self, vm) => {
+    const id = vm.toNumber(2);
+    if (id === undefined) return vm.raise(`Usage: ${modelName(self)}:SetSequence(sequence)`);
+    const sequence = Math.round(id) >>> 0;
+    if (sequence > 0x1f9) return vm.raise(`Error: ${modelName(self)}:SetSequence(sequence) exceeds valid range of 0 - ${0x1fa}`);
+    const state = modelState(self);
+    if (state.path) { state.sequence = sequence; state.since = performance.now(); }
+    return none;
+  });
+  def<Frame>("Model", "SetFogColor", (self, vm) => {
+    const { r, g, b } = readColor(vm, 2);
+    const fog = modelState(self).fog;
+    fog.on = true;
+    fog.color = [r, g, b];
+    return none;
+  });
+  def<Frame>("Model", "ClearFog", (self) => { modelState(self).fog.on = false; return none; });
+  for (const [name, key] of [["SetFogNear", "near"], ["SetFogFar", "far"]] as const) {
+    def<Frame>("Model", name, (self, vm) => {
+      const value = vm.toNumber(2);
+      if (value === undefined) return vm.raise(`Usage: ${modelName(self)}:${name}(value)`);
+      modelState(self).fog[key] = value;
+      return none;
+    });
+  }
+  def<Frame>("Model", "SetGlow", (self, vm) => { modelState(self).glow = vm.toNumber(2) ?? 0; return none; });
+  def<Frame>("Model", "SetLight", (self, vm) => {
+    const light = readLight(vm, 2);
+    if (!light) return vm.raise(`Usage: ${modelName(self)}:SetLight(enabled[, omni, dirX, dirY, dirZ, ambIntensity[, ambR, ambG, ambB], dirIntensity[, dirR, dirG, dirB]])`);
+    modelState(self).light = light;
+    return none;
+  });
+  def<Frame>("ModelFFX", "ResetLights", (self) => { modelState(self).sets.clear(); return none; });
+  for (const [name, set] of [["AddLight", "background"], ["AddCharacterLight", "character"], ["AddPetLight", "pet"]] as [string, LightSet][]) {
+    def<Frame>("ModelFFX", name, (self, vm) => {
+      const index = vm.toNumber(2) !== undefined && Math.trunc(vm.toNumber(2)!) !== 0 ? 1 : 0;
+      const light = readLight(vm, 3);
+      if (!light) return vm.raise(`Usage: ${modelName(self)}:${name}(index, enabled[, omni, dirX, dirY, dirZ, ambIntensity[, ambR, ambG, ambB], dirIntensity[, dirR, dirG, dirB]])`);
+      if (light.enabled) addLight(modelState(self), set, index, light);
+      return none;
+    });
   }
   def<Frame>("Model", "GetFacing", (self, vm) => { vm.pushNumber(Number(self.state.get("model.SetFacing") ?? 0)); return 1; });
   def<Frame>("Model", "GetModelScale", (self, vm) => { vm.pushNumber(Number(self.state.get("model.SetModelScale") ?? 1)); return 1; });
@@ -824,7 +1088,13 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   // Depth (3D stereo) settings of a frame: there is no stereo rendering in the browser.
   def<Frame>("Frame", "IgnoreDepth", (self, vm) => { self.state.set("ignoreDepth", vm.toBoolean(2)); return none; });
   def<Frame>("Frame", "IsIgnoringDepth", (self, vm) => { vm.pushBoolean(Boolean(self.state.get("ignoreDepth"))); return 1; });
-  def<Frame>("EditBox", "SetMaxBytes", (self, vm) => { self.state.set("maxBytes", vm.toNumber(2) ?? 0); return none; });
+  // SetMaxBytes(max) (0x9764e0) keeps max - 1 bytes, none for max <= 0; GetMaxBytes (0x976580) answers
+  // the limit + 1, so 0 when there is none.
+  def<Frame>("EditBox", "SetMaxBytes", (self, vm) => {
+    if (vm.top() !== 2) return vm.raise(`Usage: ${self.name ?? "<unnamed>"}:SetMaxBytes(max)`);
+    self.state.set("maxBytes", Math.max(0, Math.trunc(vm.toNumber(2) ?? 0)));
+    return none;
+  });
   def<Frame>("EditBox", "GetMaxBytes", (self, vm) => { vm.pushNumber(Number(self.state.get("maxBytes") ?? 0)); return 1; });
   // The minimap's drawing (Milestone 2): its textures and sizes are kept.
   for (const name of ["SetPlayerTexture", "SetPlayerTextureHeight", "SetPlayerTextureWidth", "SetBlipTexture",
@@ -853,5 +1123,6 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
   installAnimationMethods(runtime);
   installMessageFrameMethods(runtime, layout);
   installCooldownMethods(runtime);
+  installColorSelectMethods(runtime, (texture) => size(texture), (vm, at) => readColor(vm, at));
   runtime.finishMethods();
 }

@@ -34,8 +34,8 @@ export interface AuraHost {
   now(): number;
   /** Tells the interface a unit's auras changed (UNIT_AURA for its token). */
   changed(guid: bigint): void;
-  /** The spell records an aura shows (name, icon) are asked for here. */
-  want(spellIds: number[]): void;
+  /** The spell records a unit's auras show (name, icon) are asked for here. */
+  want(spellIds: number[], guid: bigint): void;
   /** An aura came, went or changed its stacks (SPELL_AURA_APPLIED, _REMOVED, _APPLIED_DOSE, _REMOVED_DOSE). */
   logged?(event: string, aura: Aura, unit: bigint, stacks?: number): void;
 }
@@ -90,7 +90,7 @@ export class Auras {
     }
     // A full list drops what it no longer names.
     if (all) for (const [slot, gone] of before) if (!auras.has(slot)) this.#host.logged?.("SPELL_AURA_REMOVED", gone, guid);
-    if (wanted.length > 0) this.#host.want(wanted);
+    if (wanted.length > 0) this.#host.want(wanted, guid);
     this.#host.changed(guid);
   }
 

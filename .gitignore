@@ -29,3 +29,9 @@ src/generated/
 
 # Local tool settings
 .claude/
+
+# AzerothCore build copy for the training module (server/)
+.ac-build/
+server/backup/
+server/runtime/
+.pb-build/

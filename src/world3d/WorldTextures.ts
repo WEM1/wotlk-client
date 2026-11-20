@@ -51,7 +51,9 @@ export class WorldTextures {
   /**
    * A texture composed of layers (a character's body): each file drawn into its rectangle of a
    * 256 × 256 atlas (scaled to the first layer's size), in order, over the ones before. Ready under
-   * `key` once every layer has loaded.
+   * `key` once every layer has loaded. A layer whose file the client does not have is left out
+   * (CharSections names scalp and facial hair textures that do not exist for some styles, e.g.
+   * Character\Orc\FacialUpperHair03_00.blp); only a missing first layer, the skin, fails it.
    */
   compose(key: string, layers: readonly { files: readonly string[]; rect: readonly [number, number, number, number] | undefined }[]): void {
     const id = key.toLowerCase();
@@ -65,13 +67,18 @@ export class WorldTextures {
         bytes = await this.#read(candidate).catch(() => undefined);
         if (bytes) { file = candidate; break; }
       }
-      if (!bytes) throw new Error(`${layer.files.join(" / ")} is not in the client`);
+      if (!bytes) {
+        if (layer === layers[0]) throw new Error(`${layer.files.join(" / ")} is not in the client`);
+        this.missing.add(layer.files.join(" / "));
+        return undefined;
+      }
       const decoded = decodeBlp(bytes, file);
       const pixels = new Uint8ClampedArray(decoded.pixels.byteLength);
       pixels.set(decoded.pixels);
       const image = await createImageBitmap(new ImageData(pixels, decoded.width, decoded.height));
       return { image, rect: layer.rect };
-    })).then((images) => {
+    })).then((loaded) => {
+      const images = loaded.filter((image) => image !== undefined);
       const size = images[0]?.image.width ?? 256;
       const canvas = new OffscreenCanvas(size, size);
       const context = canvas.getContext("2d")!;

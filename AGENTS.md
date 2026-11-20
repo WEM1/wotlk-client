@@ -48,8 +48,30 @@ answer is JSON (the commands are listed at the top of [tools/agent.ts](tools/age
 (sequences, bones, batches, colour/transparency/texture animations, particle emitters, attachments).
 
 - `enter-world`: from login (with `?autologin`) or character select into the world.
+- A second client: `?locale=deDE&autologin=2` logs in the second test account (Webzwei) on another
+  tab; send it commands with `node tools/agent.ts --page 2 …`. Put a tab in front while it logs in
+  (a background tab is throttled). Webtest and Webzwei are level 10, enough for a raid.
+- Instances: the test account has GM level 3. Type `.gm on`, then `.tele <name>` in chat (names in
+  `acore_world.game_tele`, e.g. `Deadmines`, `NaxxramasInstance`, `BossPatchwerk`). Through the Bash
+  tool set `MSYS_NO_PATHCONV=1`, or Git Bash turns a leading `/` in typed text into a path.
 - `locale enGB`: the language switch, as the page's buttons do it.
 - `perf`: the measured login screen and world interface times, long tasks and frame times.
+
+Boss tactics are the owner's playbooks, `server/playbooks/<boss>.json`, made with the tactics editor
+(training panel, "Edit tactics"). The bots follow them (mod-playerbots' "wotlk training" strategy in
+server/patches/mod-playerbots-training.patch; the module's PlanFor). Change a boss's play in its
+playbook, not in bot code. During a run only the plan moves a bot: `MovementAction::IsMovingAllowed`
+refuses every mod-playerbots movement action except the playbook's `allow` list (default `avoid aoe`);
+attack actions still pick targets and mark, but cannot walk. Patch the playerbots checkout in
+`.pb-build/modules/mod-playerbots`, then regenerate the patch there with `git add -N src/Ai/Training` and
+`git diff`. Run `server/build.sh` without `MSYS_NO_PATHCONV` (its `git -C /f/...` needs the path
+conversion).
+
+Boss training: the world server logs every second of a run (`mgt-tick`) and what is not as intended
+(`mgt-anomaly`: a bot away from the stack, a tank off its spot, the boss out of the middle, Coldflame
+in the stack, a hunter off its side, deaths). Run `node tools/training-monitor.ts` in the background
+while a run plays (a summary per run when it stops), or `--since 10m` afterwards. Check it after
+every change to the training or the bots' strategy (server/patches).
 
 `node tools/check-text.ts` walks login, character select and the world's main windows and fails on
 any text of the other locale (the acceptance check, SPEC-M1 §7); texts that match no client string
@@ -67,7 +89,12 @@ decision, 19 Nov 2026: they take too long):
 - `python -I tools/re/luafn.py UnitLevel` finds the C function behind a Lua global or method;
   `strref.py ELITE` the code using a string; `strings.py 5978e0` the strings a function uses.
 - `python -I tools/re/dis.py 524fc0 [--all]` disassembles (with the float constants it reads),
-  `xref.py calls 77f0b0` lists callers (capstone and pefile from pip).
+  `xref.py calls 77f0b0` lists callers and tail jumps (capstone and pefile from pip).
+- `python -I tools/re/handlers.py GROUP` lists the packet handlers by opcode; `events.py 0xb5` (or a
+  name) the event numbers the code passes to FrameScript_SignalEvent.
+- `src/generated/` is git-ignored and made by tools: `node tools/generate-protocol.ts` (opcodes and
+  enums from AzerothCore) and `python -I tools/re/messages.py` (the client's game message table,
+  from Wow.exe). Run both after a fresh checkout.
 - `node tools/api-ledger.ts` rewrites `docs/RE-LEDGER.md`: every Lua function and widget method of
   the client (`tools/re/wow-api.json`) as traced, built, stub, missing. Run it once on the login
   screen and once in the world after changing the API. "Traced" needs the Lua function's own

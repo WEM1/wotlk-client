@@ -20,7 +20,7 @@ const NOTICE = { 0x02: "YOU_JOINED", 0x03: "YOU_LEFT" } as const;
 
 export interface ChannelDefinition { id: number; flags: number; pattern: string; name: string }
 export interface JoinedChannel { number: number; name: string; zoneId: number }
-export interface EmoteText { id: number; token: string; texts: readonly (string | undefined)[] }
+export interface EmoteText { id: number; token: string; /** The emote it plays (Emotes.dbc). */ emote?: number; texts: readonly (string | undefined)[] }
 
 export interface ChannelsHost {
   readonly session: SessionPort;
@@ -113,6 +113,11 @@ export class Channels {
   }
 
   /** `DoEmote(token, target)`: false when the client has no such emote. */
+  /** A text emote by its token (EmotesText.dbc), if there is one. */
+  emoteNamed(token: string): EmoteText | undefined {
+    return this.#emotes.find((each) => each.token === token.toUpperCase());
+  }
+
   emote(token: string, target: bigint): boolean {
     const emote = this.#emotes.find((each) => each.token === token.toUpperCase());
     if (!emote) return false;

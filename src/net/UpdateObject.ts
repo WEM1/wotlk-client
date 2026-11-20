@@ -24,6 +24,12 @@ export interface ObjectPosition {
   flags?: number;
   /** The path it is on, when it moves (MOVEMENTFLAG_SPLINE_ENABLED). */
   spline?: ObjectSpline;
+  /** A living object's run speed (yards per second). */
+  runSpeed?: number;
+  /** On a transport or a vehicle (MOVEMENTFLAG_ONTRANSPORT): its GUID, the offset on it, the seat. */
+  transport?: { guid: bigint; offset: { x: number; y: number; z: number; facing: number }; seat: number };
+  /** A vehicle's id in Vehicle.dbc (UPDATEFLAG_VEHICLE). */
+  vehicleId?: number;
 }
 
 /**
@@ -78,15 +84,19 @@ function readMovement(reader: PacketReader): ObjectPosition | undefined {
     reader.u32(); // time
     position = { x: reader.f32(), y: reader.f32(), z: reader.f32(), facing: reader.f32(), flags: movementFlags };
     if (movementFlags & MOVEMENT_FLAG.onTransport) {
-      readPackedGuid(reader);
-      skip(reader, 4 * 4 + 4 + 1); // offset x y z o, time, seat
+      const guid = readPackedGuid(reader);
+      const offset = { x: reader.f32(), y: reader.f32(), z: reader.f32(), facing: reader.f32() };
+      reader.u32(); // time
+      position.transport = { guid, offset, seat: reader.u8() };
       if (movementFlags2 & MOVEMENT_FLAG2.interpolatedMovement) reader.u32();
     }
     if ((movementFlags & (MOVEMENT_FLAG.swimming | MOVEMENT_FLAG.flying)) || (movementFlags2 & MOVEMENT_FLAG2.alwaysAllowPitching)) reader.f32();
     reader.u32(); // fall time
     if (movementFlags & MOVEMENT_FLAG.falling) skip(reader, 4 * 4);
     if (movementFlags & MOVEMENT_FLAG.splineElevation) reader.f32();
-    skip(reader, 9 * 4); // speeds: walk, run, run back, swim, swim back, flight, flight back, turn, pitch
+    reader.f32(); // walk speed
+    position.runSpeed = reader.f32();
+    skip(reader, 7 * 4); // speeds: run back, swim, swim back, flight, flight back, turn, pitch
     if (movementFlags & MOVEMENT_FLAG.splineEnabled) {
       const splineFlags = reader.u32();
       let facing: number | undefined;
@@ -116,7 +126,11 @@ function readMovement(reader: PacketReader): ObjectPosition | undefined {
   if (flags & UPDATE_FLAG.lowGuid) reader.u32();
   if (flags & UPDATE_FLAG.hasTarget) readPackedGuid(reader);
   if (flags & UPDATE_FLAG.transport) reader.u32();
-  if (flags & UPDATE_FLAG.vehicle) skip(reader, 4 + 4);
+  if (flags & UPDATE_FLAG.vehicle) {
+    const vehicleId = reader.u32();
+    reader.f32(); // the vehicle's own facing
+    if (position) position.vehicleId = vehicleId;
+  }
   if (flags & UPDATE_FLAG.rotation) reader.u64();
   return position;
 }

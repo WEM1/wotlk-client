@@ -16,3 +16,13 @@ test("display ids seen in Northshire: the rabbit, a humanoid NPC, the mailbox", 
   const mailbox = tables.gameObject(603);
   assert.ok(mailbox && chain.read(mailbox), mailbox);
 });
+
+test("a unit's model scale is the model's scale times the display's (Wow.exe 0x71c110)", withClient, async () => {
+  const chain = await ClientArchives.open(CLIENT_DIR, "deDE");
+  const tables = await ModelTables.load(async (path) => chain.read(path));
+  // TaurenFemale.m2 carries its own 1.25 in CreatureModelData.
+  assert.equal(tables.creature(60)!.scale, 1.25);
+  assert.ok(Math.abs(tables.creature(1322)!.scale - 1.25 * 1.2) < 1e-6);
+  // Lord Marrowgar: display 4.5, model 1.
+  assert.equal(tables.creature(31119)!.scale, 4.5);
+});

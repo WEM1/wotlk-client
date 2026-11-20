@@ -156,6 +156,27 @@ export function sampleLife(track: LifeTrack, u: number, fallback: number[]): num
   return a.map((v, c) => v + (b[c]! - v) * t);
 }
 
+/** One component of `sampleLife` (the same value), without making arrays. */
+export function sampleLifeComponent(track: LifeTrack, u: number, component: number, fallback: number): number {
+  const { values, times } = track;
+  if (values.length === 0) return fallback;
+  if (values.length === 1) return values[0]![component] ?? fallback;
+  let lo = 0, hi = 1, t = u;
+  if (times.length === 3) {
+    const mid = times[1]!;
+    if (u < mid) t = mid > 0 ? u / mid : 0;
+    else { lo = 1; hi = 2; t = mid < 1 ? (u - mid) / (1 - mid) : 0; }
+  } else if (times.length > 3) {
+    let k = 0;
+    while (k < times.length - 2 && times[k + 1]! <= u) k++;
+    lo = k; hi = k + 1;
+    const span = times[hi]! - times[lo]!;
+    t = span > 0 ? (u - times[lo]!) / span : 0;
+  }
+  const a = values[Math.min(lo, values.length - 1)]![component]!, b = values[Math.min(hi, values.length - 1)]![component]!;
+  return a + (b - a) * t;
+}
+
 /** A scalar track's value at a time of an animation (the default where it has no keys there). */
 export function scalarAt(track: Track, sequence: number, time: number, globals: number[], fallback: number): number {
   const out = [fallback];

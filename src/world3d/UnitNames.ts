@@ -7,12 +7,11 @@
 // creatures by UnitNameNPC. Units flagged not selectable (UNIT_FLAG_NOT_SELECTABLE 0x02000000)
 // have none. A creature's subtitle is a second line in angle brackets.
 // The text is Friz Quadrata in the unit's selection colour, standing over the top of the model.
-// The reference makes a line 0.2 yd tall in the world for units up to 4 yd (0.075 × height above);
-// that is 30 interface units at the default camera distance and 3 at 25 yd, far from what the client
-// shows, so here a line keeps NAME_HEIGHT on the screen and only the reference's height law scales
-// it (big creatures, bigger names). A stand-in until measured in the native client (size, gap above
-// the model, whether it shrinks with distance). Not built yet: pets, totems and guardians, guild and
-// title lines, AFK/DND tags, the combat flash.
+// Its size is the client's (PlayerName.cpp, Wow.exe 0x7e5640, 0x7e5420): text in the 3D world, a
+// line 0.2 yd tall (0x9e8d84) for a unit up to 4 yd high, h × 0.25 × 1.5 times that above (h the
+// height of the model's name attachment over its feet, here the model's top), so it shrinks with
+// distance as the world does; no fixed size on the screen. Not built yet: pets, totems and guardians,
+// guild and title lines, AFK/DND tags, the combat flash.
 
 export const UNIT_NAME_FONT = "Fonts\\FRIZQT__.TTF";
 
@@ -45,13 +44,10 @@ export function nameLines(subject: NameSubject, cvar: (name: string) => string |
   return !subject.player && subject.subtitle ? [subject.name, `<${subject.subtitle}>`] : [subject.name];
 }
 
-/** A line's height in yards for a unit whose model's top stands `height` yards above its feet (the reference's law). */
+/** A line's height in yards for a unit whose model's top stands `height` yards above its feet (0x7e5420). */
 export function nameScale(height: number): number {
-  return height <= 4 ? 0.2 : (height / 4) * 1.5 * 0.2;
+  return height <= 4 ? 0.2 : height * 0.25 * 1.5 * 0.2;
 }
-
-/** A name line's height on the screen in interface units, for units up to 4 yd (a stand-in, see above). */
-export const NAME_HEIGHT = 12;
 
 /** A label for the interface renderer: text whose bottom centre is at (x, y), in interface units. */
 export interface WorldLabel {
@@ -61,7 +57,16 @@ export interface WorldLabel {
   y: number;
   height: number;
   color: { r: number; g: number; b: number };
+  /** A raid target icon (0-7) instead of text: a cell of RAID_TARGET_ICONS, `height` square. */
+  icon?: number;
+  /** Faded (floating combat text), 1 when absent. */
+  alpha?: number;
+  /** A black shadow under the text at half its alpha (floating combat text, 0x7e6850). */
+  shadow?: boolean;
 }
+
+/** The raid target icons, four by four (PlayerName.cpp loads it, 0x7e64d0). */
+export const RAID_TARGET_ICONS = "Interface\\TargetingFrame\\UI-RaidTargetingIcons";
 
 /** What the labels are built from each frame. */
 export interface LabelHost {
@@ -72,6 +77,8 @@ export interface LabelHost {
   subject(guid: bigint): NameSubject | undefined;
   color(guid: bigint): [number, number, number];
   cvar(name: string): string | undefined;
+  /** The unit's raid target icon (0-7), if it has one. */
+  icon?(guid: bigint): number | undefined;
 }
 
 /** The names above the drawn units' heads, as labels in interface units (`screenWidth` wide, 768 high). */
@@ -79,11 +86,27 @@ export function unitLabels(host: LabelHost, screenWidth: number): WorldLabel[] {
   const labels: WorldLabel[] = [];
   for (const [object, at] of host.placed()) {
     const subject = host.subject(object.guid);
-    const lines = subject ? nameLines(subject, (name) => host.cvar(name)) : undefined;
-    if (!lines) continue;
-    const height = NAME_HEIGHT * nameScale(at.top - at.z) / 0.2;
+    const lines = subject ? nameLines(subject, (name) => host.cvar(name)) ?? [] : [];
+    const icon = host.icon?.(object.guid);
+    if (lines.length === 0 && icon === undefined) continue;
+    const line = nameScale(at.top - at.z);
     const base = host.project([at.x, at.y, at.top + 0.25], screenWidth);
     if (!base || base.x < -200 || base.x > screenWidth + 200 || base.y < -50 || base.y > 818) continue;
+    // The raid target icon (0x7e5640): a 1 yd square facing the camera, standing on the name (its
+    // lines and one more line) or on the head when there is none.
+    if (icon !== undefined) {
+      const bottom = at.top + 0.25 + (lines.length > 0 ? line * (lines.length + 1) : 0);
+      const [low, high] = [host.project([at.x, at.y, bottom], screenWidth), host.project([at.x, at.y, bottom + 1], screenWidth)];
+      if (low && high && Math.abs(high.y - low.y) >= 1) {
+        labels.push({ key: `${object.guid.toString(16)}:icon`, text: "", x: low.x, y: low.y, height: Math.abs(high.y - low.y), color: { r: 1, g: 1, b: 1 }, icon });
+      }
+    }
+    if (lines.length === 0) continue;
+    // The line's height on the screen: the world's 0.2 yd (or more) seen from the camera.
+    const above = host.project([at.x, at.y, at.top + 0.25 + line], screenWidth);
+    if (!above) continue;
+    const height = Math.abs(above.y - base.y);
+    if (height < 0.5) continue;
     const [r, g, b] = host.color(object.guid);
     // The last line sits on the anchor, the ones before it above (name over subtitle).
     lines.forEach((text, index) => labels.push({

@@ -197,6 +197,8 @@ export interface NameplateHost {
   hover(guid: bigint | undefined): void;
   /** A plate was clicked: the left button selects, the right selects and interacts. */
   click(guid: bigint, button: string): void;
+  /** SetUIVisibility's flag: off, no plate shows (0x72b0a0). */
+  uiVisible?(): boolean;
 }
 
 interface Plate { frame: Frame; guid: bigint | undefined; last: string; layout: string; cast: CastBar; castLast: string }
@@ -257,7 +259,8 @@ export class Nameplates {
   update(units: PlateUnit[], pixels: { width: number; height: number }, unitsPerPixel: number): void {
     const host = this.#host;
     const on = (name: string) => (host.cvar(name) ?? "0") !== "0";
-    const enemies = on("nameplateShowEnemies"), friends = on("nameplateShowFriends");
+    const visible = host.uiVisible?.() ?? true;
+    const enemies = visible && on("nameplateShowEnemies"), friends = visible && on("nameplateShowFriends");
     const diagonal = Math.hypot(pixels.width, pixels.height);
     const gx = (fraction: number) => Math.round(fraction * diagonal) * unitsPerPixel;
     const text = (fraction: number) => Math.min(32, Math.round(fraction * diagonal)) * unitsPerPixel;

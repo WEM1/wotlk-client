@@ -3,7 +3,12 @@
 // - CreatureDisplayInfo.dbc: 1 model (CreatureModelData id), 3 extra display (CreatureDisplayInfoExtra,
 //   the composed humanoids), 4 scale (f32), 6..8 the three skin textures (names without folder or
 //   extension: the model's folder and `.blp` complete them).
-// - CreatureModelData.dbc: 2 model path (often `.mdx`; the file is the `.m2`).
+// - CreatureModelData.dbc: 2 model path (often `.mdx`; the file is the `.m2`), 4 model scale (f32).
+//
+// A unit's model scale (Wow.exe 0x71c110): the race's own display scale for a composed humanoid
+// (0x71c050, through CreatureDisplayInfoExtra and ChrRaces; 1 otherwise) x the model's scale x the
+// display's scale, 1 when that is not positive; OBJECT_FIELD_SCALE_X multiplies it when drawn.
+// Not built here: the composed humanoid's race factor (taken as 1).
 // - GameObjectDisplayInfo.dbc: 1 model path (an M2 or a WMO).
 
 import { Dbc } from "./Dbc.ts";
@@ -50,7 +55,8 @@ export class ModelTables {
       const name = this.#display.string(row, field);
       return name ? `${folder}${name}.blp` : undefined;
     };
-    return { model, scale: this.#display.f32(row, 4) || 1, skins: [skin(6), skin(7), skin(8)], extra: this.#display.u32(row, 3) };
+    const scale = this.#models.f32(modelRow, 4) * this.#display.f32(row, 4);
+    return { model, scale: scale > 0 ? scale : 1, skins: [skin(6), skin(7), skin(8)], extra: this.#display.u32(row, 3) };
   }
 
   gameObject(displayId: number): string | undefined {

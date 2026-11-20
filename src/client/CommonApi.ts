@@ -2,7 +2,7 @@
 // the drawing surface, CVars, modifier keys and the cursor. Glue- and world-only functions live in
 // src/glue/GlueApi.ts and src/world/WorldApi.ts.
 
-import type { Lua } from "../lua/Lua.ts";
+import { type Lua, LuaType } from "../lua/Lua.ts";
 import type { ClientLocale } from "../locale/ClientLocale.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
 import type { CVars } from "../glue/CVars.ts";
@@ -55,7 +55,7 @@ export interface CommonHost {
 
 /** Functions whose effect does not exist in Milestone 1 (no audio, no leaving the page); they do nothing. */
 export const COMMON_NOT_IN_M1 = Object.freeze([
-  "PlaySound", "PlaySoundFile", "PlayMusic", "StopMusic", "StopAllSFX",
+  "StopMusic", "StopAllSFX",
   "LaunchURL", "Screenshot", "ShowCursor", "HideCursor",
   "SetGamma", "SetTerrainMip", "SetScreenResolution", "SetMultisampleFormat",
 ]);
@@ -67,6 +67,15 @@ export function installCommonApi(runtime: UiRuntime, host: CommonHost): void {
   const flag = (vm: Lua, value: boolean) => { vm.push(value ? 1 : undefined); return 1; };
 
   for (const name of COMMON_NOT_IN_M1) fn(name, () => 0);
+
+  // ------------------------------------------------------------------ sound (no audio in Milestone 1)
+  // The arguments and answers are the client's; nothing is heard yet.
+  const isText = (vm: Lua, index: number) => vm.type(index) === LuaType.String || vm.type(index) === LuaType.Number;
+  // PlaySound(id | "name") (Wow.exe 0x9858b0): a SoundEntries id or name; answers nothing.
+  fn("PlaySound", (vm) => (isText(vm, 1) ? 0 : vm.raise('Usage: PlaySound("sound")')));
+  // PlaySoundFile("file") (0x9859b0) and PlayMusic("file") (0x985950) answer 1.
+  fn("PlaySoundFile", (vm) => { if (!isText(vm, 1)) return vm.raise('Usage: PlaySoundFile("soundfile")'); vm.pushNumber(1); return 1; });
+  fn("PlayMusic", (vm) => { if (!isText(vm, 1)) return vm.raise('Usage: PlayMusic("musicfile")'); vm.pushNumber(1); return 1; });
 
   // ------------------------------------------------------------------ build and platform
   fn("GetLocale", (vm) => { vm.pushString(host.locale); return 1; });
@@ -119,6 +128,7 @@ export function installCommonApi(runtime: UiRuntime, host: CommonHost): void {
   fn("IsRightShiftKeyDown", no);
   fn("IsRightControlKeyDown", no);
   fn("IsRightAltKeyDown", no);
+  runtime.cursor = () => ({ x: input.cursorX, y: input.cursorY });
   fn("GetCursorPosition", (vm) => { vm.pushNumber(input.cursorX); vm.pushNumber(input.cursorY); return 2; });
   fn("GetMouseFocus", () => { runtime.pushObject(input.mouseFocus); return 1; });
 
@@ -131,6 +141,19 @@ export function installCommonApi(runtime: UiRuntime, host: CommonHost): void {
   fn("GetCVarMin", no);
   fn("GetCVarMax", no);
   fn("SetCVar", (vm) => { cvars.set(vm.argString(1), vm.toString(2) ?? ""); return 0; });
+  // ConsoleExec("command") (Wow.exe 0x608270 -> the console's 0x7658a0): leading spaces off, the first
+  // word looked up among the console commands (0x768900), and a name that is none goes to the CVar
+  // handler (DAT_00caba2c): `name value` sets that CVar (as `/console cameraDistanceMaxFactor 3`
+  // does), `name` alone only shows it on the console. Not built: the console's own commands
+  // (reloadui, gxRestart, ...); an unknown name writes "Unknown command" to the console, which the
+  // browser does not show.
+  fn("ConsoleExec", (vm) => {
+    if (!isText(vm, 1)) return vm.raise('Usage: ConsoleExec("console_command")');
+    const [name, ...rest] = (vm.toString(1) ?? "").trimStart().split(/\s+/);
+    const value = rest.join(" ").replace(/^"(.*)"$/, "$1");
+    if (name && value !== "" && cvars.get(name) !== undefined) cvars.set(name, value);
+    return 0;
+  });
   fn("RegisterCVar", (vm) => {
     if (cvars.get(vm.argString(1)) === undefined) cvars.set(vm.argString(1), vm.toString(2) ?? "");
     return 0;

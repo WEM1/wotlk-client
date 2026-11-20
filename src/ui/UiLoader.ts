@@ -1,11 +1,13 @@
 // Loads an interface (GlueXML or FrameXML) from its TOC: every file is fetched first, then run in
 // order — Lua files as chunks, XML files as frames, regions, fonts and templates.
 
-import { FRAME_POINTS, FontObject, FontString, Frame, Texture, WIDGET_TYPES, type Anchor, type Animation,
+import { FRAME_POINTS, FontObject, FontString, Frame, Texture, WIDGET_TYPES, isA, type Anchor, type Animation,
   type AnimationGroup, type AnimationType, type Color, type DrawLayer, type FramePoint, type Region, type ScriptObject,
   type UiObject, type WidgetType } from "./objects.ts";
 import { isAnimationType, newAnimation, newAnimationGroup } from "./animations.ts";
 import { applyMessageAttributes } from "./messageFrames.ts";
+import { modelState, setModelFile } from "./modelFrames.ts";
+import { makeColorSelectTexture } from "./colorSelect.ts";
 import type { CreateHooks } from "./methods.ts";
 import type { UiRuntime } from "./UiRuntime.ts";
 import { parseSchemaNames, parseXml, withSchemaNames, type XmlElement, type XmlSchemaNames } from "./Xml.ts";
@@ -296,6 +298,7 @@ export class UiLoader implements CreateHooks {
     if (bool(a.get("setAllPoints"))) this.#setAllPoints(frame);
     if (a.has("toplevel")) frame.toplevel = bool(a.get("toplevel"));
     if (a.has("movable")) frame.movable = bool(a.get("movable"));
+    if (a.has("resizable")) frame.state.set("resizable", bool(a.get("resizable")));
     if (a.has("enableMouse")) frame.mouseEnabled = bool(a.get("enableMouse"));
     if (a.has("enableKeyboard")) frame.keyboardEnabled = bool(a.get("enableKeyboard"));
     if (a.has("clampedToScreen")) frame.clampedToScreen = bool(a.get("clampedToScreen"));
@@ -306,10 +309,21 @@ export class UiLoader implements CreateHooks {
     if (a.has("alpha")) frame.alpha = number(a.get("alpha"), 1);
     if (a.has("scale")) frame.scale = number(a.get("scale"), 1);
     if (a.has("letters")) frame.state.set("maxLetters", number(a.get("letters")));
+    // A Model's file, fog distances and glow (ModelFFX); a fog colour turns its fog on, as SetFogColor.
+    if (isA(frame.type, "Model")) {
+      if (a.has("file")) setModelFile(frame, a.get("file"));
+      if (a.has("fogNear")) modelState(frame).fog.near = number(a.get("fogNear"));
+      if (a.has("fogFar")) modelState(frame).fog.far = number(a.get("fogFar"), 1);
+      if (a.has("glow")) modelState(frame).glow = number(a.get("glow"));
+    }
+    // bytes="n" keeps n - 1 bytes, as SetMaxBytes (Wow.exe 0x96755e).
+    if (a.has("bytes")) frame.state.set("maxBytes", Math.max(0, Math.trunc(number(a.get("bytes")))));
     for (const key of ["password", "numeric", "autoFocus", "multiLine"]) {
       if (a.has(key)) frame.state.set(key, bool(a.get(key)));
     }
     if (a.has("historyLines")) frame.state.set("historyLines", number(a.get("historyLines")));
+    // ignoreArrows is the alt-arrow-key mode's flag (Wow.exe 0x96746a sets bit 0x10 at +0x2a0, as SetAltArrowKeyMode 0x976890 -> 0x962c30).
+    if (a.has("ignoreArrows")) frame.state.set("altArrowKeyMode", bool(a.get("ignoreArrows")));
     if (a.has("orientation")) frame.state.set("orientation", a.get("orientation")!.toUpperCase());
     if (a.has("minValue")) frame.state.set("min", number(a.get("minValue")));
     if (a.has("maxValue")) frame.state.set("max", number(a.get("maxValue")));
@@ -396,7 +410,11 @@ export class UiLoader implements CreateHooks {
             if (scrollChild) frame.state.set("scrollChild", scrollChild);
           }
           break;
-        case "FogColor": frame.state.set("model.SetFogColor", color(item)); break;
+        case "FogColor": {
+          const c = color(item);
+          if (c) Object.assign(modelState(frame).fog, { on: true, color: [c.r, c.g, c.b] });
+          break;
+        }
         case "Animations":
           for (const groupElement of item.children) {
             if (groupElement.name === "AnimationGroup") this.#animationGroup(groupElement, frame, file);
@@ -434,6 +452,8 @@ export class UiLoader implements CreateHooks {
             const [key, layer] = TEXTURE_ELEMENTS[item.name]!;
             const texture = this.#texture(item, frame, layer, file);
             if (texture) frame.state.set(key, texture);
+            if (texture && key === "colorWheelTexture") makeColorSelectTexture(texture, "colorWheel");
+            if (texture && key === "colorValueTexture") makeColorSelectTexture(texture, "colorValue");
           } else if (item.name in FONT_ELEMENTS) {
             const font = this.#lookupFont(item.attributes.get("style"));
             if (font) {
@@ -708,12 +728,19 @@ export class UiLoader implements CreateHooks {
 
   // ------------------------------------------------------------------ CreateHooks (CreateFrame & co.)
 
-  createFrame(typeName: string, name: string | undefined, parent: Frame | undefined, inherits: string | undefined): Frame {
-    // The client accepts the type in any case ("BUTTON", "Button").
+  /** Whether CreateFrame knows the type (in any case: "BUTTON", "Button"). */
+  knowsType(typeName: string): boolean {
+    return WIDGET_TYPES.some((known) => known.toLowerCase() === typeName.toLowerCase());
+  }
+
+  createFrame(typeName: string, name: string | undefined, parent: Frame | undefined, inherits: string | undefined, id?: string): Frame {
     const type = WIDGET_TYPES.find((known) => known.toLowerCase() === typeName.toLowerCase());
-    if (!type) throw new Error(`CreateFrame: unknown frame type "${typeName}"`);
+    if (!type) throw new Error(`CreateFrame: Unknown frame type '${typeName}'`);
     const frame = this.#runtime.newFrame(type as WidgetType, this.#name(name, parent), parent);
-    const element: XmlElement = { name: type, attributes: new Map(inherits ? [["inherits", inherits]] : []), children: [], text: "", line: 0 };
+    const attributes = new Map<string, string>();
+    if (inherits) attributes.set("inherits", inherits);
+    if (id !== undefined) attributes.set("id", id);
+    const element: XmlElement = { name: type, attributes, children: [], text: "", line: 0 };
     this.#applyFrame(frame, element, "CreateFrame");
     this.#runtime.callScript(frame, "OnLoad");
     return frame;

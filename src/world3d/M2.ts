@@ -8,6 +8,8 @@
 // `<model>00.skin`: "SKIN", then arrays of the vertex lookup 0x04, triangles 0x0c, submeshes 0x1c
 // (0x30 bytes: triangle start 8, count 10) and batches 0x24 (0x18 bytes: submesh 4, material 0x0a,
 // texture combo 0x10, colour i16 0x08, transparency combo 0x14, texture transform combo 0x16, resolved
+// (and for the draw order: flags u8 0, priority plane i8 1, material layer 0x0c; the submesh's
+// sort bone 0x12, sort centre 0x20 and radius 0x2c, as Wow.exe 0x821a20 reads them),
 // through the header's transparency lookup 0x90 and texture transform lookup 0x98). Blend modes: 0 opaque, 1 alpha key at 224/255 (benilla-formats
 // art_extent.rs ALPHA_KEY_REF), 2 alpha, 3 no-alpha add, 4 add, 5 mod, 6 mod 2x.
 
@@ -29,6 +31,15 @@ export interface M2Batch {
   transparency: number;
   /** The texture transform (header 0x60) through its lookup, or -1 for none. */
   uvTransform: number;
+  /** The skin batch's flags byte (0x00): 0x1 sorts by the near side of its sphere, 0x2 by the far side. */
+  sortFlags: number;
+  /** The skin batch's priority plane (i8 at 0x01) and material layer (u16 at 0x0c). */
+  priority: number;
+  layer: number;
+  /** Its submesh's sort sphere: centre (0x20), radius (0x2c), the bone it moves with (u16 at 0x12). */
+  sortCenter: [number, number, number];
+  sortRadius: number;
+  sortBone: number;
 }
 
 export interface M2Model {
@@ -109,10 +120,16 @@ export function parseM2(bytes: Uint8Array, skin: Uint8Array): M2Model {
   const indices = new Uint16Array(triangleLength);
   for (let i = 0; i < triangleLength; i++) indices[i] = vertexLookup[skinView.getUint16(triangleAt + i * 2, true)] ?? 0;
   const [submeshCount, submeshAt] = skinArray(0x1c);
-  const submeshes = Array.from({ length: submeshCount }, (_, i) => ({
-    id: skinView.getUint16(submeshAt + i * 0x30, true),
-    start: skinView.getUint16(submeshAt + i * 0x30 + 8, true), count: skinView.getUint16(submeshAt + i * 0x30 + 10, true),
-  }));
+  const submeshes = Array.from({ length: submeshCount }, (_, i) => {
+    const at = submeshAt + i * 0x30;
+    return {
+      id: skinView.getUint16(at, true),
+      start: skinView.getUint16(at + 8, true), count: skinView.getUint16(at + 10, true),
+      bone: skinView.getUint16(at + 0x12, true),
+      center: [0, 4, 8].map((o) => skinView.getFloat32(at + 0x20 + o, true)) as [number, number, number],
+      radius: skinView.getFloat32(at + 0x2c, true),
+    };
+  });
   const [batchCount, batchAt] = skinArray(0x24);
   const batches: M2Batch[] = [];
   for (let i = 0; i < batchCount; i++) {
@@ -127,6 +144,8 @@ export function parseM2(bytes: Uint8Array, skin: Uint8Array): M2Model {
       color: skinView.getInt16(at + 0x08, true),
       transparency: transparencyLookup[skinView.getUint16(at + 0x14, true)] ?? -1,
       uvTransform: transformLookup[skinView.getUint16(at + 0x16, true)] ?? -1,
+      sortFlags: skin[at]!, priority: skinView.getInt8(at + 1), layer: skinView.getUint16(at + 0x0c, true),
+      sortCenter: submesh.center, sortRadius: submesh.radius, sortBone: submesh.bone,
     });
   }
   return { positions, normals, uvs, boneWeights, boneIndices, indices, batches, bounds };

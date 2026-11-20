@@ -5,11 +5,11 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { readEngineTables } from "../src/gateway/EngineTables.ts";
 import { ClientArchives } from "../src/gateway/ClientArchives.ts";
-import { CHAT_MESSAGE_TYPES as T } from "../src/generated/protocol.ts";
+import { CHAT_MESSAGE_TYPES as T, OPCODES } from "../src/generated/protocol.ts";
 import { PacketWriter } from "../src/net/PacketWriter.ts";
 import { createInterface } from "../src/ui/Interface.ts";
 import { Bindings, bindingKey } from "../src/world/Bindings.ts";
-import { parseChatMessage } from "../src/world/Chat.ts";
+import { Chat, parseChatMessage } from "../src/world/Chat.ts";
 import { CLIENT_DIR, withClient } from "./support/glue.ts";
 
 const sized = (writer: PacketWriter, text: string) => writer.u32(new TextEncoder().encode(text).byteLength + 1).cString(text);
@@ -73,4 +73,21 @@ test("key names: modifiers in the client's order, characters of the layout as ty
   assert.equal(key({ code: "Digit7", key: "/", shiftKey: true }), "/");
   assert.equal(key({ code: "Enter", key: "Enter" }), "ENTER");
   assert.equal(key({ code: "ShiftLeft", key: "Shift", shiftKey: true }), undefined);
+});
+
+test("add-on messages (LANG_ADDON): CHAT_MSG_ADDON with prefix, text, channel and sender, nothing in the chat", () => {
+  const handlers = new Map<number, (packet: { opcode: number; payload: Uint8Array }) => void>();
+  const port = { on: (opcode: number, handler: (packet: { opcode: number; payload: Uint8Array }) => void) => { handlers.set(opcode, handler); return () => {}; }, send: () => {}, waitFor: () => Promise.reject(new Error("no")) };
+  const events: [string, unknown[]][] = [];
+  const heard: string[][] = [];
+  new Chat({
+    session: port as never, player: { guid: 2n, name: "Webtest" }, languageName: () => undefined,
+    emit: (event, ...args) => { events.push([event, args]); },
+    addon: (prefix, text, channel, sender) => { heard.push([prefix, text, channel, sender]); },
+  });
+  const whisper = new PacketWriter().u8(T.CHAT_MSG_WHISPER).i32(-1).u64(2n).u32(0).u64(2n);
+  sized(whisper, "WTRAIN\tstate storm 1").u8(0);
+  handlers.get(OPCODES.SMSG_MESSAGECHAT)!({ opcode: OPCODES.SMSG_MESSAGECHAT, payload: whisper.toUint8Array() });
+  assert.deepEqual(heard, [["WTRAIN", "state storm 1", "WHISPER", "Webtest"]]);
+  assert.deepEqual(events, [["CHAT_MSG_ADDON", ["WTRAIN", "state storm 1", "WHISPER", "Webtest"]]]);
 });

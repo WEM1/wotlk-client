@@ -27,3 +27,13 @@ test("Deputy Willem (extra 675) and a human male player's look", withClient, asy
   assert.ok(!dressed.some((layer) => /underwear|Pelvis|Torso/i.test(layer.files[0]!) && layer.files[0]!.includes("Character")), "no underwear under clothes");
   for (const layer of dressed) assert.ok(layer.files.some((file) => chain.read(file)), layer.files.join(" / "));
 });
+
+test("A cloak's texture (Wow.exe 0x4f21e0): the Cape folder + ItemDisplayInfo field 3", withClient, async () => {
+  const chain = await ClientArchives.open(CLIENT_DIR, "deDE");
+  const models = await CharacterModels.load(async (path) => chain.read(path));
+  // The death knight's starting cloak (display 49738).
+  const cape = models.capeTexture(49738);
+  assert.ok(cape && /^Item\\ObjectComponents\\Cape\\.+\.blp$/.test(cape), cape);
+  assert.ok(chain.read(cape), cape);
+  assert.equal(models.capeTexture(0), undefined);
+});

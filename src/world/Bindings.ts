@@ -1,6 +1,15 @@
 // Key bindings: the commands of Interface\FrameXML\Bindings.xml (each body a Lua function of
 // `keystate`, "down" or "up") and the keys bound to them. A new account's keys are the client's
-// WTF\DefaultBindings.wtf ("bind <KEY> <COMMAND>" lines); SetBinding changes them for the session.
+// WTF\DefaultBindings.wtf ("bind <KEY> <COMMAND>" lines); SetBinding changes the current ones.
+//
+// The sets (Wow.exe 0x562b80): 0 the defaults, 1 the account's (account data 2), 2 the character's
+// (account data 3), 3 the current one the keys use. LoadBindings(0-2) (0x564070) copies a set into the
+// current one, the nearest lower set with keys when it has none, and fires UPDATE_BINDINGS;
+// SaveBindings(1|2) (0x5640c0) copies the current one into it (saving the account's also makes the
+// character's the same) and makes it GetCurrentBindingSet's (0x55dc30). A set's text (writer 0x55f1b0,
+// reader 0x5641c0): "BINDINGMODE <n>" before the keys of mode n, "bind <KEY> <COMMAND>" lines, then
+// "modifiedclick <ACTION> <KEYS>" lines, each ended by CR LF. At login the character's set is used when
+// it has keys, else the account's, else the defaults. Not built: the binding modes other than 0.
 
 import type { Lua } from "../lua/Lua.ts";
 import { parseXml } from "../ui/Xml.ts";
@@ -17,8 +26,41 @@ interface Command {
 /** The modifier keys and the last mouse button, for modified clicks. */
 export interface ModifierState { shift: boolean; control: boolean; alt: boolean; button?: string }
 
+/** A set's text (0x55f1b0). */
+export function serializeBindings(keys: ReadonlyMap<string, string>, modifiedClicks: ReadonlyMap<string, string>): string {
+  let text = keys.size > 0 ? "BINDINGMODE 0\r\n" : "";
+  for (const [key, command] of keys) text += `bind ${key} ${command}\r\n`;
+  for (const [action, combination] of modifiedClicks) text += `modifiedclick ${action} ${combination}\r\n`;
+  return text;
+}
+
+/** Reads a set's text (0x5641c0): its keys (mode 0) and modified clicks. */
+export function parseBindings(text: string): { keys: Map<string, string>; modifiedClicks: Map<string, string> } {
+  const keys = new Map<string, string>();
+  const modifiedClicks = new Map<string, string>();
+  let mode = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const words = line.trim().split(/\s+/);
+    if (words[0] === "BINDINGMODE") mode = Number(words[1]) || 0;
+    else if (words[0] === "bind" && words[1] && words[2] && mode === 0) keys.set(words[1].toUpperCase(), words[2]);
+    else if (words[0] === "modifiedclick" && words[1] && words[2]) modifiedClicks.set(words[1].toUpperCase(), words[2].toUpperCase());
+  }
+  return { keys, modifiedClicks };
+}
+
+/** Where the account's and the character's sets are kept (account data 2 and 3). */
+export interface BindingStore {
+  load(type: number, loader: (text: string) => void): void;
+  save(type: number, text: string): void;
+}
+
 export class Bindings {
   readonly #runtime: UiRuntime;
+  /** The account's (1) and the character's (2) sets as read or saved; undefined: none yet. */
+  readonly #sets: [Map<string, string> | undefined, Map<string, string> | undefined] = [undefined, undefined];
+  /** GetCurrentBindingSet: 1 the account's, 2 the character's. */
+  currentSet = 1;
+  #store: BindingStore | undefined;
   /** Modified clicks (Bindings.xml <ModifiedClick action default>): action → "SHIFT", "CTRL-BUTTON1", "NONE"…. */
   readonly #modifiedClicks = new Map<string, string>();
   #modifiers: () => ModifierState = () => ({ shift: false, control: false, alt: false });
@@ -64,6 +106,46 @@ export class Bindings {
   reset(): void {
     this.#keys.clear();
     for (const [key, command] of this.#defaults) this.#keys.set(key, command);
+  }
+
+  /** The account data that keeps the sets: read now (or when they come), the character's set first. */
+  attach(store: BindingStore): void {
+    this.#store = store;
+    // Each set that comes makes the best one so far current: the character's, else the account's.
+    const loaded = (set: 1 | 2) => (text: string) => {
+      const parsed = parseBindings(text);
+      this.#sets[set - 1] = parsed.keys.size > 0 ? parsed.keys : undefined;
+      for (const [action, combination] of parsed.modifiedClicks) this.#modifiedClicks.set(action, combination);
+      this.#load(this.#sets[1] ? 2 : 1);
+    };
+    store.load(2, loaded(1));
+    store.load(3, loaded(2));
+  }
+
+  /** LoadBindings' copy (0x562b80): set n, else the nearest lower set with keys, into the current one. */
+  #load(set: number): void {
+    this.reset();
+    for (let n = set; n >= 1; n--) {
+      const keys = this.#sets[n - 1];
+      if (!keys) continue;
+      this.#keys.clear();
+      for (const [key, command] of keys) this.#keys.set(key, command);
+      if (set >= 1) this.currentSet = set;
+      break;
+    }
+    this.#runtime.fireEvent("UPDATE_BINDINGS");
+  }
+
+  /** SaveBindings' copy and upload (0x5640c0). */
+  #save(set: 1 | 2): void {
+    this.currentSet = set;
+    const copy = new Map(this.#keys);
+    this.#sets[set - 1] = copy;
+    this.#store?.save(set + 1, serializeBindings(copy, this.#modifiedClicks));
+    if (set === 1) {
+      this.#sets[1] = new Map(copy);
+      this.#store?.save(3, serializeBindings(copy, this.#modifiedClicks));
+    }
   }
 
   keysOf(command: string): string[] {
@@ -164,10 +246,19 @@ export class Bindings {
       if (command) this.#run(command, vm.toString(2) ?? "down");
       return 0;
     });
-    // The account's set (1); kept for this session.
-    fn("GetCurrentBindingSet", (vm) => { vm.pushNumber(1); return 1; });
-    fn("SaveBindings", () => { this.#runtime.fireEvent("UPDATE_BINDINGS"); return 0; });
-    fn("LoadBindings", () => { this.#runtime.fireEvent("UPDATE_BINDINGS"); return 0; });
+    fn("GetCurrentBindingSet", (vm) => { vm.pushNumber(this.currentSet); return 1; });
+    fn("SaveBindings", (vm) => {
+      const set = Math.trunc(vm.toNumber(1) ?? 0);
+      if (set !== 1 && set !== 2) return vm.raise("Usage: SaveBindings(1||2)");
+      this.#save(set);
+      return 0;
+    });
+    fn("LoadBindings", (vm) => {
+      const set = Math.trunc(vm.toNumber(1) ?? 0);
+      if (set > 2) return vm.raise("Usage: LoadBindings(0||1||2)");
+      this.#load(set);
+      return 0;
+    });
   }
 }
 

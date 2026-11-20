@@ -115,11 +115,14 @@ export class WorldSession {
   readonly #connection: WorldConnection;
   readonly #waiters = new Map<number, PacketWaiter[]>();
   readonly #handlers = new Map<number, Set<(packet: WorldPacket) => void>>();
+  readonly #inOrder = new Map<number, (packet: WorldPacket) => Promise<void>>();
   #closed: Error | undefined;
   #pingTimer: ReturnType<typeof setInterval> | undefined;
   #pingSequence = 0;
   #pingSentAt = 0;
   #latency = 0;
+  /** The account's expansion (SMSG_AUTH_RESPONSE's long form, byte 10: AUTH_OK, billing u32, u8, u32, expansion). */
+  expansion = 2;
   /** Called once when the server or the network ends the session (not after `close()`). */
   onDisconnect: ((error: Error) => void) | undefined;
 
@@ -162,11 +165,15 @@ export class WorldSession {
     connection.send(OPCODES.CMSG_AUTH_SESSION, payload);
     connection.enableEncryption(login.sessionKey);
 
+    let expansion: number | undefined;
     try {
       while (true) {
         const response = await next(OPCODES.SMSG_AUTH_RESPONSE);
         const code = response.payload[0]!;
-        if (code === RESPONSE_CODES.AUTH_OK) break;
+        if (code === RESPONSE_CODES.AUTH_OK) {
+          if (response.payload.byteLength >= 11) expansion = response.payload[10]!;
+          break;
+        }
         if (code !== RESPONSE_CODES.AUTH_WAIT_QUEUE) throw new WorldAuthError(code);
         // The long form (first answer) carries the position at 11, later queue updates at 1.
         const at = response.payload.byteLength >= 15 ? 11 : 1;
@@ -179,6 +186,7 @@ export class WorldSession {
       throw error;
     }
     const session = new WorldSession(connection);
+    if (expansion !== undefined) session.expansion = expansion;
     session.#start();
     return session;
   }
@@ -224,6 +232,16 @@ export class WorldSession {
     return () => set.delete(handler);
   }
 
+  /**
+   * One handler for `opcode` that the session waits for: no later packet is handled before its promise
+   * settles (the world's object updates, which inflate asynchronously, so that what follows them
+   * finds the objects they make). Its `on` handlers run after it; a rejection goes to `onHandlerError`.
+   */
+  inOrder(opcode: number, handler: (packet: WorldPacket) => Promise<void>): () => void {
+    this.#inOrder.set(opcode, handler);
+    return () => { if (this.#inOrder.get(opcode) === handler) this.#inOrder.delete(opcode); };
+  }
+
   onHandlerError: ((opcode: number, error: unknown) => void) | undefined;
 
   /** The next packet with `opcode`. Packets nobody waits for or handles are dropped. */
@@ -234,6 +252,26 @@ export class WorldSession {
       list.push({ resolve, reject });
       this.#waiters.set(opcode, list);
     });
+  }
+
+  /**
+   * CMSG_CHAR_CREATE (Wow.exe 0x4e0380 -> 0x4d8c60): the name, then race, class, sex, skin, face,
+   * hair style, hair colour, facial hair and outfit (0) as bytes; SMSG_CHAR_CREATE answers with
+   * one response code.
+   */
+  async createCharacter(name: string, choice: { race: number; classId: number; sex: number; skin: number; face: number; hairStyle: number; hairColor: number; facialHair: number }): Promise<number> {
+    const answer = this.waitFor(OPCODES.SMSG_CHAR_CREATE);
+    this.send(OPCODES.CMSG_CHAR_CREATE, new PacketWriter().cString(name)
+      .u8(choice.race).u8(choice.classId).u8(choice.sex).u8(choice.skin).u8(choice.face)
+      .u8(choice.hairStyle).u8(choice.hairColor).u8(choice.facialHair).u8(0).toUint8Array());
+    return (await answer).payload[0] ?? RESPONSE_CODES.CHAR_CREATE_ERROR;
+  }
+
+  /** CMSG_CHAR_DELETE (Wow.exe 0x4d8cc0): the character's GUID; SMSG_CHAR_DELETE answers with one response code. */
+  async deleteCharacter(guid: bigint): Promise<number> {
+    const answer = this.waitFor(OPCODES.SMSG_CHAR_DELETE);
+    this.send(OPCODES.CMSG_CHAR_DELETE, new PacketWriter().u64(guid).toUint8Array());
+    return (await answer).payload[0] ?? RESPONSE_CODES.CHAR_DELETE_FAILED;
   }
 
   async characters(): Promise<CharacterSummary[]> {
@@ -255,6 +293,14 @@ export class WorldSession {
           const packet = await this.#connection.read();
           if (packet.opcode === OPCODES.SMSG_PONG) this.#latency = Math.round(performance.now() - this.#pingSentAt);
           for (const observe of this.packetObservers) observe("in", packet.opcode, packet.payload);
+          const ordered = this.#inOrder.get(packet.opcode);
+          if (ordered) {
+            try {
+              await ordered(packet);
+            } catch (error) {
+              this.onHandlerError?.(packet.opcode, error);
+            }
+          }
           for (const handler of [...this.#handlers.get(packet.opcode) ?? []]) {
             try {
               handler(packet);

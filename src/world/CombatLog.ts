@@ -116,12 +116,15 @@ export class CombatLog {
     return (both & m.affiliation) !== 0 && (both & m.reaction) !== 0 && (both & m.control) !== 0 && (both & m.type) !== 0;
   }
 
-  /** A new entry: kept, and told to the interface. */
   /** Every entry as it comes (the floating combat text reads the player's). */
   onEntry: ((entry: CombatLogEntry) => void) | undefined;
 
+  /** Further readers of every entry (the browser's training panel). */
+  readonly listeners = new Set<(entry: CombatLogEntry) => void>();
+
   add(entry: CombatLogEntry): void {
     this.onEntry?.(entry);
+    for (const listener of this.listeners) listener(entry);
     const retention = Number(this.#cvars?.get("combatLogRetentionTime") ?? 300);
     this.entries.push(entry);
     while (this.entries.length > 0 && entry.timestamp - this.entries[0]!.timestamp > retention) {

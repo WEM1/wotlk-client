@@ -45,10 +45,13 @@ export interface UnitTooltipFacts {
   skinnable?: string | undefined;
 }
 
-/** `%s` in order or `%N$s` by position, as the client's string.format reads its strings. */
-export function formatString(format: string, ...args: string[]): string {
+/** `%s` / `%d` in order or `%N$s` by position, as the client's string.format reads its strings. */
+export function formatString(format: string, ...args: (string | number)[]): string {
   let next = 0;
-  return format.replace(/%(?:(\d)\$)?s/g, (_whole, position: string | undefined) => args[position ? Number(position) - 1 : next++] ?? "");
+  return format.replace(/%(?:(\d)\$)?([sd])/g, (_whole, position: string | undefined, kind: string) => {
+    const value = args[position ? Number(position) - 1 : next++] ?? "";
+    return kind === "d" ? String(Math.trunc(Number(value) || 0)) : String(value);
+  });
 }
 
 /**

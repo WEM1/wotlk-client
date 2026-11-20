@@ -59,15 +59,23 @@ export function checkAgentHost(config: GatewayConfig): void {
   if (!LOOPBACK.has(config.host)) throw new Error(`--agent needs a loopback GATEWAY_HOST, not ${config.host}`);
 }
 
+/**
+ * The test logins by slot: "1" is TEST_ACCOUNT / TEST_PASSWORD (required), "2" TEST_ACCOUNT_2 /
+ * TEST_PASSWORD_2 when set (a second page, e.g. to group with the first).
+ */
 export function loadTestLogin(
   config: GatewayConfig,
   environment: NodeJS.ProcessEnv = process.env,
   envFile: string = resolve(import.meta.dirname, "../../.env"),
-): { account: string; password: string } {
+): ReadonlyMap<string, { account: string; password: string }> {
   if (!LOOPBACK.has(config.host)) throw new Error(`--test-login needs a loopback GATEWAY_HOST, not ${config.host}`);
   const file = existsSync(envFile) ? parseEnvFile(readFileSync(envFile, "utf8")) : new Map<string, string>();
-  const account = environment["TEST_ACCOUNT"] ?? file.get("TEST_ACCOUNT");
-  const password = environment["TEST_PASSWORD"] ?? file.get("TEST_PASSWORD");
+  const read = (key: string) => environment[key] ?? file.get(key);
+  const account = read("TEST_ACCOUNT");
+  const password = read("TEST_PASSWORD");
   if (!account || !password) throw new Error("--test-login: TEST_ACCOUNT/TEST_PASSWORD are not set (tools/create-test-account.ts)");
-  return { account, password };
+  const logins = new Map([["1", { account, password }]]);
+  const second = { account: read("TEST_ACCOUNT_2"), password: read("TEST_PASSWORD_2") };
+  if (second.account && second.password) logins.set("2", { account: second.account, password: second.password });
+  return logins;
 }

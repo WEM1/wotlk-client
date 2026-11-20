@@ -13,6 +13,7 @@ function setup() {
     button:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 100, 200)
     button:SetWidth(80) button:SetHeight(20)
     local label = button:CreateFontString("TestButtonLabel")
+    label:SetFont("Fonts\FRIZQT__.TTF", 12)
     label:SetPoint("CENTER", button, "CENTER") label:SetWidth(80) label:SetHeight(20)
     label:SetText("|cffffd200Welt betreten|r")
     local hidden = CreateFrame("Frame", "TestHidden") hidden:Hide()

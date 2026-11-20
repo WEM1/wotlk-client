@@ -1,15 +1,19 @@
 // Draws WMO buildings: each model's groups once on the GPU, each placement with its matrix. A batch
 // takes its material's texture and blend mode: 0 opaque, 1 alpha-keyed (texels under 0.5 dropped),
 // 2 and above blended. Outdoor groups (MOGP 0x8) are lit by the sun like the terrain; indoor ones
-// (0x2000) by their baked vertex colours (MOCV). Faces are drawn from both sides.
+// (0x2000) by their baked vertex colours (MOCV) alone, as the client's MapObjDiffuse vertex shader
+// passes them through (arbvp1: result.color = the vertex colour) and its effect doubles them
+// (MapObj.wfx: ColorOp0 Mod2x), the colours first fixed as the client keeps them (fixVertexColors,
+// Wow.exe 0x7d7380). Faces are drawn from both sides.
 //
-// Not yet the client's: the interior ambient colour (MOHD) and the material flags for unlit,
-// unfogged and night-glowing windows; portals and group culling; the doodads placed inside (MODD).
+// Not yet the client's: the transitional batches' own lighting (they are drawn as the rest of their
+// group), the exterior shader's added colour (c[29]), the material flags for unlit, unfogged and
+// night-glowing windows; portals and group culling; the doodads placed inside (MODD).
 
 import type { Placement } from "./Adt.ts";
 import { sphereVisible, frustumPlanes, invert, transformPoint, type Mat4 } from "./Matrix.ts";
 import { link, type Lighting } from "./TerrainRenderer.ts";
-import { groupPath, parseWmoGroup, parseWmoRoot, placementMatrix, WMO_GROUP, type WmoRoot } from "./Wmo.ts";
+import { fixVertexColors, groupPath, parseWmoGroup, parseWmoRoot, placementMatrix, WMO_GROUP, type WmoBsp, type WmoRoot } from "./Wmo.ts";
 import type { WorldTextures } from "./WorldTextures.ts";
 
 const VERTEX = `#version 300 es
@@ -54,7 +58,7 @@ interface GpuGroup {
 }
 
 /** A group's triangles for the floor query (model space). */
-interface CollisionGroup { positions: Float32Array; indices: Uint16Array; flags: Uint8Array; bounds: number[] }
+export interface CollisionGroup { positions: Float32Array; indices: Uint16Array; flags: Uint8Array; bounds: number[]; bsp: WmoBsp | undefined }
 
 interface Model { root: WmoRoot | undefined; groups: GpuGroup[]; collision: CollisionGroup[]; failed: boolean }
 
@@ -89,7 +93,11 @@ export class WmoRenderer {
   }
 
   /** A tile's buildings. */
+  /** Goes up whenever collision geometry comes or goes (cached floors are then asked again). */
+  geometry = 0;
+
   addTile(tile: string, placements: readonly Placement[]): void {
+    this.geometry++;
     for (const placement of placements) {
       if (this.#instances.has(placement.uniqueId)) continue;
       const matrix = placementMatrix(placement.position, placement.rotation, 1);
@@ -99,6 +107,7 @@ export class WmoRenderer {
   }
 
   removeTile(tile: string): void {
+    this.geometry++;
     for (const [id, instance] of this.#instances) if (instance.tile === tile) this.#instances.delete(id);
   }
 
@@ -122,7 +131,8 @@ export class WmoRenderer {
         if (!group) return;
         const parsed = parseWmoGroup(group);
         model.groups.push(this.#upload(parsed, root));
-        model.collision.push({ positions: parsed.positions, indices: parsed.indices, flags: parsed.triangleFlags, bounds: parsed.bounds });
+        model.collision.push({ positions: parsed.positions, indices: parsed.indices, flags: parsed.triangleFlags, bounds: parsed.bounds, bsp: parsed.bsp });
+        this.geometry++;
       }));
     })().catch((error: unknown) => {
       model.failed = true;
@@ -149,7 +159,9 @@ export class WmoRenderer {
     attribute("aPos", group.positions, 3, gl.FLOAT);
     attribute("aNormal", group.normals, 3, gl.FLOAT);
     attribute("aUv", group.uvs, 2, gl.FLOAT);
-    attribute("aColor", group.colors ?? new Uint8Array(vertices * 4).fill(127), 4, gl.UNSIGNED_BYTE, true);
+    // The vertex colours as the client keeps them (fixVertexColors, unless MOHD flag 0x8).
+    const colors = root.flags & 0x8 ? group.colors : fixVertexColors(group);
+    attribute("aColor", colors ?? new Uint8Array(vertices * 4).fill(127), 4, gl.UNSIGNED_BYTE, true);
     const index = gl.createBuffer()!;
     buffers.push(index);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, index);
@@ -184,7 +196,7 @@ export class WmoRenderer {
         const [lx, hx] = [Math.min(origin[0]!, below[0]!), Math.max(origin[0]!, below[0]!)];
         const [ly, hy] = [Math.min(origin[1]!, below[1]!), Math.max(origin[1]!, below[1]!)];
         if (hx < g[0]! || lx > g[3]! || hy < g[1]! || ly > g[4]!) continue;
-        const t = rayDown(group, origin, dir);
+        const t = segmentHit(group.positions, group.indices, group.flags, origin, dir, MOPY_DETAIL, groupFaces(group, origin, below));
         if (t === undefined) continue;
         const z = top + (bottom - top) * t;
         if (best === undefined || z > best) best = z;
@@ -213,7 +225,7 @@ export class WmoRenderer {
       for (const group of model.collision) {
         const g = group.bounds;
         if (mhi[0]! < g[0]! || mlo[0]! > g[3]! || mhi[1]! < g[1]! || mlo[1]! > g[4]! || mhi[2]! < g[2]! || mlo[2]! > g[5]!) continue;
-        const t = segmentHit(group.positions, group.indices, group.flags, origin, dir, skip);
+        const t = segmentHit(group.positions, group.indices, group.flags, origin, dir, skip, groupFaces(group, origin, end));
         if (t !== undefined && (best === undefined || t < best)) best = t;
       }
     }
@@ -288,18 +300,48 @@ export class WmoRenderer {
 }
 
 /** The nearest hit (0..1 along `dir`) of a segment with a group's walkable triangles (Möller–Trumbore). */
-function rayDown(group: CollisionGroup, origin: number[], dir: number[]): number | undefined {
-  return segmentHit(group.positions, group.indices, group.flags, origin, dir);
+/**
+ * The triangles of a group a segment (model space) can meet: those of the BSP leaves its box reaches
+ * (MOBN / MOBR, the client's collision tree), or all of them when the group has no tree.
+ */
+export function groupFaces(group: CollisionGroup, from: readonly number[], to: readonly number[]): Uint16Array | undefined {
+  const bsp = group.bsp;
+  if (!bsp) return undefined;
+  FACES.length = 0;
+  const lo = [Math.min(from[0]!, to[0]!), Math.min(from[1]!, to[1]!), Math.min(from[2]!, to[2]!)];
+  const hi = [Math.max(from[0]!, to[0]!), Math.max(from[1]!, to[1]!), Math.max(from[2]!, to[2]!)];
+  STACK.length = 0;
+  STACK.push(0);
+  while (STACK.length > 0) {
+    const node = STACK.pop()!;
+    if (node < 0 || node >= bsp.flags.length) continue;
+    const flags = bsp.flags[node]!;
+    if (flags & 4) {
+      const start = bsp.start[node]!;
+      for (let i = 0; i < bsp.count[node]!; i++) FACES.push(bsp.faces[start + i]!);
+      continue;
+    }
+    const axis = flags & 3;
+    if (axis > 2) continue;
+    // The negative child holds what lies below the plane, the positive what lies above it.
+    if (lo[axis]! <= bsp.dist[node]!) STACK.push(bsp.neg[node]!);
+    if (hi[axis]! >= bsp.dist[node]!) STACK.push(bsp.pos[node]!);
+  }
+  return Uint16Array.from(FACES);
 }
+const FACES: number[] = [];
+const STACK: number[] = [];
 
 /**
  * The nearest hit (0..1 along `dir`) of a segment with a mesh's triangles (Möller–Trumbore); a
  * triangle whose `flags` carry MOPY DETAIL is passed through.
  */
-export function segmentHit(p: Float32Array, idx: Uint16Array, flags: Uint8Array | undefined, origin: readonly number[], dir: readonly number[], skip = MOPY_DETAIL): number | undefined {
+export function segmentHit(p: Float32Array, idx: Uint16Array, flags: Uint8Array | undefined, origin: readonly number[], dir: readonly number[], skip = MOPY_DETAIL, faces?: Uint16Array): number | undefined {
   let best: number | undefined;
-  const count = Math.floor(idx.length / 3);
-  for (let t = 0; t < count; t++) {
+  const count = faces ? faces.length : Math.floor(idx.length / 3);
+  for (let i = 0; i < count; i++) {
+    const t = faces ? faces[i]! : i;
+    if (t * 3 + 2 >= idx.length) continue;
     if (flags && flags[t]! & skip) continue;
     const a = idx[t * 3]! * 3, b = idx[t * 3 + 1]! * 3, c = idx[t * 3 + 2]! * 3;
     const e1x = p[b]! - p[a]!, e1y = p[b + 1]! - p[a + 1]!, e1z = p[b + 2]! - p[a + 2]!;

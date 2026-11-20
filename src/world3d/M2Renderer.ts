@@ -5,8 +5,14 @@
 // sphere is in the view frustum and closer than the fog's end, and small models only up to a distance
 // that grows with their size (an approximation: the native doodad visibility is not traced yet).
 //
+// The opaque and alpha-keyed batches draw as they come; the blended ones of every placement in view
+// are gathered and drawn after them in the client's order (BatchOrder.ts, Wow.exe 0x81ef30): the
+// farther placement first (its centre's squared distance), then priority plane, the batch's sort
+// point far first, material layer. Units and spell effects (UnitRenderer) are sorted on their own,
+// not into this list.
+//
 // Not yet: textures not named in the file (type 1+, from DBCs), animation (the bind pose is drawn),
-// texture transforms and colour tracks, sorting of blended batches.
+// texture transforms and colour tracks.
 
 import { parseM2Collision, type M2Collision } from "./M2.ts";
 import { segmentHit } from "./WmoRenderer.ts";
@@ -14,6 +20,7 @@ import type { Placement } from "./Adt.ts";
 import { m2Path, parseM2, skinPath, type M2Batch } from "./M2.ts";
 import { frustumPlanes, sphereVisible, type Mat4, invert, transformPoint } from "./Matrix.ts";
 import { link, type Lighting } from "./TerrainRenderer.ts";
+import { batchDistance, compareBlended, type BlendedDraw, type BlendedQueue } from "./BatchOrder.ts";
 import { placementMatrix } from "./Wmo.ts";
 import type { WorldTextures } from "./WorldTextures.ts";
 
@@ -92,7 +99,11 @@ export class M2Renderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, Uint8Array.of(255, 255, 255, 0));
   }
 
+  /** Goes up whenever collision geometry comes or goes (cached floors are then asked again). */
+  geometry = 0;
+
   addTile(tile: string, placements: readonly Placement[]): void {
+    this.geometry++;
     for (const placement of placements) {
       if (this.#instances.has(placement.uniqueId)) continue;
       const model = m2Path(placement.model);
@@ -171,6 +182,7 @@ export class M2Renderer {
   }
 
   removeTile(tile: string): void {
+    this.geometry++;
     for (const [id, instance] of this.#instances) {
       if (instance.tile !== tile) continue;
       this.#instances.delete(id);
@@ -221,7 +233,7 @@ export class M2Renderer {
       const batches = [...model.batches].sort((a, b) => Number(a.blendMode >= 2) - Number(b.blendMode >= 2));
       this.#models.set(key, {
         vao, buffers, batches, radius: Math.hypot(bx - ax, by - ay, bz - az) / 2, center: [(ax + bx) / 2, (ay + by) / 2, (az + bz) / 2],
-        collision: parseM2Collision(bytes),
+        collision: (this.geometry++, parseM2Collision(bytes)),
       });
       // The farthest reach of this model's collision mesh at any of its placements widens the queries.
       const loaded = this.#models.get(key);
@@ -234,6 +246,20 @@ export class M2Renderer {
       this.#models.set(key, "failed");
       this.log(`M2 ${path}`, error);
     });
+  }
+
+  /** One batch with the model's VAO and matrix bound (skipped while its texture loads). */
+  #draw(batch: M2Batch): void {
+    const gl = this.#gl;
+    const u = this.#u;
+    const texture = batch.texture ? this.#textures.get(batch.texture) : undefined;
+    if (batch.texture && !texture) return;
+    gl.bindTexture(gl.TEXTURE_2D, texture ?? this.#white);
+    gl.uniform1i(u["uBlend"]!, batch.blendMode);
+    gl.uniform1i(u["uFlags"]!, batch.flags);
+    this.#blend(batch.blendMode);
+    gl.depthMask((batch.flags & 0x10) === 0);
+    gl.drawElements(gl.TRIANGLES, batch.count, gl.UNSIGNED_SHORT, batch.start * 2);
   }
 
   #blend(mode: number): void {
@@ -249,7 +275,8 @@ export class M2Renderer {
     }
   }
 
-  render(viewProjection: Mat4, eye: readonly number[], lighting: Lighting): void {
+  /** `queue`: the frame's shared list for blended batches (else they are sorted and drawn here). */
+  render(viewProjection: Mat4, eye: readonly number[], lighting: Lighting, queue?: BlendedQueue): void {
     const gl = this.#gl;
     const u = this.#u;
     gl.useProgram(this.#program);
@@ -266,6 +293,7 @@ export class M2Renderer {
     const far = lighting.fog[1];
     const planes = frustumPlanes(viewProjection);
     this.drawn = 0;
+    const blended: BlendedDraw<{ vao: WebGLVertexArrayObject; matrix: Mat4 }>[] = [];
     for (const [key, instances] of this.#byModel) {
       const model = this.#models.get(key);
       if (!model || typeof model === "string") continue;
@@ -280,17 +308,33 @@ export class M2Renderer {
       if (!bound) { gl.bindVertexArray(model.vao); bound = true; }
       this.drawn++;
       gl.uniformMatrix4fv(u["uModel"]!, false, instance.matrix);
-      for (const batch of model.batches) {
-        const texture = batch.texture ? this.#textures.get(batch.texture) : undefined;
-        if (batch.texture && !texture) continue; // not loaded yet
-        gl.bindTexture(gl.TEXTURE_2D, texture ?? this.#white);
-        gl.uniform1i(u["uBlend"]!, batch.blendMode);
-        gl.uniform1i(u["uFlags"]!, batch.flags);
-        this.#blend(batch.blendMode);
-        gl.depthMask((batch.flags & 0x10) === 0);
-        gl.drawElements(gl.TRIANGLES, batch.count, gl.UNSIGNED_SHORT, batch.start * 2);
+      const modelDistance = (x - eye[0]!) ** 2 + (y - eye[1]!) ** 2 + (z - eye[2]!) ** 2;
+      model.batches.forEach((batch, index) => {
+        if (batch.blendMode >= 2 && queue) {
+          const { vao } = model, matrix = instance.matrix;
+          queue.push(batch, index, modelDistance, batchDistance(batch, undefined, matrix, eye, viewProjection), () => {
+            gl.useProgram(this.#program);
+            gl.bindVertexArray(vao);
+            gl.uniformMatrix4fv(u["uModel"]!, false, matrix);
+            this.#draw(batch);
+          });
+          return;
+        }
+        if (batch.blendMode >= 2) {
+          blended.push({ batch, index, modelDistance, distance: batchDistance(batch, undefined, instance.matrix, eye, viewProjection), owner: { vao: model.vao, matrix: instance.matrix } });
+          return;
+        }
+        this.#draw(batch);
+      });
       }
-      }
+    }
+    // The blended batches, back to front as the client orders them.
+    blended.sort(compareBlended);
+    let vao: WebGLVertexArrayObject | undefined, matrix: Mat4 | undefined;
+    for (const draw of blended) {
+      if (draw.owner.vao !== vao) { vao = draw.owner.vao; gl.bindVertexArray(vao); }
+      if (draw.owner.matrix !== matrix) { matrix = draw.owner.matrix; gl.uniformMatrix4fv(u["uModel"]!, false, matrix); }
+      this.#draw(draw.batch);
     }
     gl.depthMask(true);
     gl.disable(gl.BLEND);

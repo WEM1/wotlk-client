@@ -45,6 +45,8 @@ export interface CastingHost {
   now(): number;
   /** The selected unit: its casts reach the interface as "target" (its cast bar). */
   target?(): bigint | undefined;
+  /** The player's pet (SMSG_PET_SPELLS' GUID): its cooldowns are kept apart (GetPetActionCooldown). */
+  pet?(): bigint | undefined;
   /** Asks for spell records (another unit's channel names its spell). */
   want?(spellIds: number[]): Promise<void>;
   /** A cast for the combat log: SPELL_CAST_START or SPELL_CAST_SUCCESS by any caster, at its first target. */
@@ -54,6 +56,15 @@ export interface CastingHost {
 export class Casting {
   readonly #host: CastingHost;
   cast: Cast | undefined;
+  /**
+   * Spells the player asked to cast whose cast has not gone off or failed yet: the client keeps a
+   * cast object for each (the list at Wow.exe 0xaf5254 that IsCurrentAction reads, 0x805f30), which
+   * holds a next-swing spell (Heroic Strike) until its swing (SMSG_SPELL_GO).
+   */
+  readonly pending = new Set<number>();
+  #settle(spellId: number): void {
+    if (this.pending.delete(spellId)) this.#host.emit("ACTIONBAR_UPDATE_STATE");
+  }
   #castIds = 0;
   /** Each unit's channel in progress (the player's too). */
   readonly #channels = new Map<bigint, Cast>();
@@ -68,6 +79,8 @@ export class Casting {
     return this.#channels.get(guid);
   }
   readonly #spellCooldowns = new Map<number, Cooldown>();
+  /** The pet's spell cooldowns (0x809000 / 0x805230 with the pet flag). */
+  readonly #petCooldowns = new Map<number, Cooldown>();
   readonly #categoryCooldowns = new Map<number, Cooldown>();
   #global: (Cooldown & { category: number }) | undefined;
   /** The item spell a cast was sent for, whose template cooldowns apply when it goes off. */
@@ -127,6 +140,7 @@ export class Casting {
         }
         return;
       }
+      this.#settle(spellId);
       const cast = this.cast?.spellId === spellId ? this.cast : undefined;
       const castId = cast?.castId ?? ++this.#castIds;
       if (cast) this.cast = undefined;
@@ -183,11 +197,18 @@ export class Casting {
         this.#event("UNIT_SPELLCAST_STOP", spellId, cast.castId, "target");
       }
     });
+    // SMSG_CAST_FAILED (cast count, spell, result): the asked-for cast is over.
+    session.on(OPCODES.SMSG_CAST_FAILED, (packet) => {
+      const reader = new PacketReader(packet.payload);
+      reader.u8();
+      this.#settle(reader.u32());
+    });
     session.on(OPCODES.SMSG_SPELL_FAILURE, (packet) => {
       const reader = new PacketReader(packet.payload);
       if (!mine(reader)) return;
       reader.u8();
       const spellId = reader.u32();
+      this.#settle(spellId);
       const cast = this.cast?.spellId === spellId ? this.cast : undefined;
       if (!cast) return;
       this.cast = undefined;
@@ -209,29 +230,89 @@ export class Casting {
       }
       if (cooldowns.length > 0) void this.#seed(cooldowns, host.now());
     });
+    // SMSG_SPELL_COOLDOWN (0x806dd0): the player's or the pet's (u64 GUID, u8 flags, then spell u32 and
+    // ms u32 pairs; 0 ms: the spell's own recovery). Not built: the recovery's spell modifiers (0x7fd970)
+    // and the flags (1: the category's, 2: ...).
     session.on(OPCODES.SMSG_SPELL_COOLDOWN, (packet) => {
       const reader = new PacketReader(packet.payload);
-      if (reader.u64() !== host.player.guid) return;
+      const guid = reader.u64();
+      const pet = guid !== host.player.guid;
+      if (pet && (guid === 0n || guid !== host.pet?.())) return;
       reader.u8(); // flags
       const now = host.now();
+      const store = pet ? this.#petCooldowns : this.#spellCooldowns;
       while (reader.remaining >= 8) {
         const spellId = reader.u32();
-        const duration = reader.u32();
-        if (duration > 0) this.#spellCooldowns.set(spellId, { start: now, duration });
+        const duration = reader.u32() || (host.spell(spellId)?.text.recoveryTime ?? 0);
+        if (duration > 0) store.set(spellId, { start: now, duration });
       }
-      this.#changed();
+      if (pet) host.emit("PET_BAR_UPDATE_COOLDOWN");
+      else this.#changed();
     });
+    // SMSG_PET_SPELLS (0x5d6b90): after the pet's bar and spells, u8 count and per running cooldown
+    // u32 spell, u16 category, u32 ms left, u32 the category's ms left (bit 31: held), seeded into the
+    // pet's store (0x805b10 with the pet flag). A new pet (or none) starts the store over. Not built:
+    // back-dating to the full recovery as the player's are, held ones.
+    session.on(OPCODES.SMSG_PET_SPELLS, (packet) => {
+      const reader = new PacketReader(packet.payload);
+      const guid = reader.u64();
+      this.#petCooldowns.clear();
+      if (guid === 0n || reader.remaining < 2 + 4 + 4 + 40 + 1) return;
+      reader.u16(); reader.u32(); reader.u32();
+      for (let i = 0; i < 10; i++) reader.u32();
+      const spells = reader.u8();
+      for (let i = 0; i < spells && reader.remaining >= 4; i++) reader.u32();
+      if (reader.remaining < 1) return;
+      const count = reader.u8();
+      const now = host.now();
+      for (let i = 0; i < count && reader.remaining >= 14; i++) {
+        const spellId = reader.u32();
+        reader.u16();
+        const left = reader.u32();
+        const categoryLeft = reader.u32() & 0x7fffffff;
+        const duration = Math.max(left, categoryLeft);
+        if (duration > 0) this.#petCooldowns.set(spellId, { start: now, duration });
+      }
+      host.emit("PET_BAR_UPDATE_COOLDOWN");
+    });
+    // SMSG_CLEAR_COOLDOWN / SMSG_COOLDOWN_EVENT (0x804010 -> 0x802ba0 / 0x802970: u32 spell, u64 GUID, the
+    // player's or the pet's): the spell's cooldown ends, or one held until now starts. Held cooldowns are
+    // not kept (see above), so an event starts the spell's recovery now.
+    for (const opcode of [OPCODES.SMSG_CLEAR_COOLDOWN, OPCODES.SMSG_COOLDOWN_EVENT]) {
+      session.on(opcode, (packet) => {
+        const reader = new PacketReader(packet.payload);
+        const spellId = reader.u32();
+        const guid = reader.u64();
+        const pet = guid !== host.player.guid;
+        if (pet && (guid === 0n || guid !== host.pet?.())) return;
+        const store = pet ? this.#petCooldowns : this.#spellCooldowns;
+        if (opcode === OPCODES.SMSG_CLEAR_COOLDOWN) store.delete(spellId);
+        else {
+          const recovery = host.spell(spellId)?.text.recoveryTime ?? 0;
+          if (recovery > 0) store.set(spellId, { start: host.now(), duration: recovery });
+        }
+        if (pet) host.emit("PET_BAR_UPDATE_COOLDOWN");
+        else this.#changed();
+      });
+    }
   }
 
   /** A cast is being sent: the global cooldown starts; an item's spell remembers its template cooldowns. */
   sent(spellId: number, itemSpell?: ItemSpell): void {
     const record = this.#host.spell(spellId);
+    if (!this.pending.has(spellId)) { this.pending.add(spellId); this.#host.emit("ACTIONBAR_UPDATE_STATE"); }
     if (itemSpell) this.#pendingItemSpells.set(spellId, itemSpell);
     const length = record?.text.startRecoveryTime ?? 0;
     if (length > 0) {
       this.#global = { start: this.#host.now(), duration: length, category: record!.text.startRecoveryCategory };
       this.#changed();
     }
+  }
+
+  /** start, duration (ms) of a pet spell's cooldown, while it runs. */
+  petCooldown(spellId: number): Cooldown | undefined {
+    const cooldown = this.#petCooldowns.get(spellId);
+    return cooldown && cooldown.start + cooldown.duration > this.#host.now() ? cooldown : undefined;
   }
 
   /** start, duration (ms) of a spell's cooldown: the longest of its own, its category's and the global one. */

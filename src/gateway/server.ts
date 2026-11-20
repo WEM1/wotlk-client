@@ -3,12 +3,14 @@
 //   GET /v1/<locale>/file?path=<path> → the interface file from that locale's MPQ chain
 //   GET /v1/config                    → the installed client's WTF\Config.wtf as {name: value}
 //   GET /v1/<locale>/cvar-defaults    → the engine's CVar defaults from its Wow.exe for that locale as {name: value}
+//   GET /v1/cvar-scopes               → the CVars kept in the account data, {name: 0 account | 1 character}
 //   GET /v1/<locale>/addons           → the client's own add-ons (Blizzard_*) as [{name, toc}]
+//   GET /v1/<locale>/icons            → the icon files under Interface\Icons (names, the macro icon lists)
 //   GET /v1/engine-tables             → chat type colors and default chat groups from Wow.exe
 //   GET /v1/<locale>/spells?ids=…     → those spells' records from the locale's DBCs (SpellRecords.ts)
 //   GET /v1/<locale>/items?ids=…      → those items' class, inventory type and icon (ItemRecords.ts)
-//   GET /v1/dev/test-login            → the test account from .env, only when the gateway runs with
-//                                       --test-login on a loopback address (the page's ?autologin)
+//   GET /v1/dev/test-login[?slot=2]   → a test account from .env, only when the gateway runs with
+//                                       --test-login on a loopback address (the page's ?autologin[=2])
 //   /v1/dev/agent/…                   → automation commands for the page, only with --agent (AgentBridge.ts)
 // The session proxy (WebSocket ↔ authserver/worldserver) is attached next to this (SessionProxy.ts).
 
@@ -30,13 +32,14 @@ export interface GatewayServerOptions {
   /** The installed client (WTF\Config.wtf, Wow.exe); without it /v1/config and /v1/<locale>/cvar-defaults answer 404. */
   readonly clientDirectory?: string | undefined;
   /** The local test account, for development only (main.ts --test-login); absent: the route answers 404. */
-  readonly testLogin?: { readonly account: string; readonly password: string } | undefined;
+  readonly testLogin?: ReadonlyMap<string, { readonly account: string; readonly password: string }> | undefined;
   /** Automation commands for the page, for development only (main.ts --agent); absent: 404. */
   readonly agent?: AgentBridge | undefined;
 }
 
 const FILE_ROUTE = /^\/v1\/([^/]+)\/file$/;
 const ADDONS_ROUTE = /^\/v1\/([^/]+)\/addons$/;
+const ICONS_ROUTE = /^\/v1\/([^/]+)\/icons$/;
 const SPELLS_ROUTE = /^\/v1\/([^/]+)\/spells$/;
 const ITEMS_ROUTE = /^\/v1\/([^/]+)\/items$/;
 /** Spell records per gateway (their tables are held per files object). */
@@ -83,6 +86,28 @@ async function readDefaults(clientDirectory: string, locale: string): Promise<Re
   return list && Object.fromEntries(list.map((cvar) => [cvar.name, cvar.localeDefaults?.[locale] ?? cvar.defaultValue]));
 }
 
+/**
+ * The CVars saved in the account data (Wow.exe 0x529080 registers 0x512890 for account data 0 with
+ * scope 0x10 and for 1 with 0x20; the filter 0x767030 takes flags & 0x30 and leaves out 0x80): name ->
+ * 0 the account's, 1 the character's.
+ */
+async function readScopes(clientDirectory: string): Promise<Record<string, number> | undefined> {
+  let defaults = cvarDefaults.get(clientDirectory);
+  if (!defaults) {
+    defaults = readFile(join(clientDirectory, "Wow.exe")).then((bytes) => [...readCVarDefaults(bytes).values()], () => undefined);
+    cvarDefaults.set(clientDirectory, defaults);
+  }
+  const list = await defaults;
+  if (!list) return undefined;
+  const scopes: Record<string, number> = {};
+  for (const cvar of list) {
+    if (!Number.isFinite(cvar.flags) || (cvar.flags & 0x80) !== 0) continue;
+    if ((cvar.flags & 0x30) === 0x10) scopes[cvar.name] = 0;
+    else if ((cvar.flags & 0x30) === 0x20) scopes[cvar.name] = 1;
+  }
+  return scopes;
+}
+
 const engineTables = new Map<string, Promise<EngineTables | undefined>>();
 
 function readTables(clientDirectory: string): Promise<EngineTables | undefined> {
@@ -96,6 +121,7 @@ function readTables(clientDirectory: string): Promise<EngineTables | undefined> 
 
 const JSON_ROUTES = new Set(["/v1/config", "/v1/engine-tables"]);
 const CVAR_DEFAULTS_ROUTE = /^\/v1\/([^/]+)\/cvar-defaults$/;
+const CVAR_SCOPES_ROUTE = /^\/v1\/cvar-scopes$/;
 const TEST_LOGIN_ROUTE = "/v1/dev/test-login";
 
 async function handle(request: IncomingMessage, response: ServerResponse, options: GatewayServerOptions): Promise<void> {
@@ -107,11 +133,13 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
   if (options.agent?.handle(request, response, url, options.allowedOrigins)) return;
   const route = FILE_ROUTE.exec(url.pathname);
   const addons = ADDONS_ROUTE.exec(url.pathname);
+  const icons = ICONS_ROUTE.exec(url.pathname);
   const spells = SPELLS_ROUTE.exec(url.pathname);
   const items = ITEMS_ROUTE.exec(url.pathname);
   const cvarDefaultsRoute = CVAR_DEFAULTS_ROUTE.exec(url.pathname);
+  const cvarScopesRoute = CVAR_SCOPES_ROUTE.exec(url.pathname);
   const testLogin = url.pathname === TEST_LOGIN_ROUTE;
-  if (!route && !addons && !spells && !items && !cvarDefaultsRoute && !testLogin && !JSON_ROUTES.has(url.pathname)) return end(response, 404);
+  if (!route && !addons && !icons && !spells && !items && !cvarDefaultsRoute && !cvarScopesRoute && !testLogin && !JSON_ROUTES.has(url.pathname)) return end(response, 404);
 
   // Only the page's own origins may read client files or configuration.
   const origin = request.headers.origin;
@@ -129,6 +157,13 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
     return;
   }
 
+  if (cvarScopesRoute) {
+    const body = options.clientDirectory ? await readScopes(options.clientDirectory) : undefined;
+    if (!body) return end(response, 404, cors);
+    response.writeHead(200, { ...cors, "cache-control": "no-store", "content-type": "application/json" }).end(JSON.stringify(body));
+    return;
+  }
+
   if (cvarDefaultsRoute) {
     const locale = cvarDefaultsRoute[1];
     if (!isClientLocale(locale)) return end(response, 400, cors);
@@ -139,8 +174,10 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
   }
 
   if (testLogin) {
-    if (!options.testLogin) return end(response, 404, cors);
-    response.writeHead(200, { ...cors, "cache-control": "no-store", "content-type": "application/json" }).end(JSON.stringify(options.testLogin));
+    // ?slot=2: the second test account (a second page).
+    const login = options.testLogin?.get(url.searchParams.get("slot") ?? "1");
+    if (!login) return end(response, 404, cors);
+    response.writeHead(200, { ...cors, "cache-control": "no-store", "content-type": "application/json" }).end(JSON.stringify(login));
     return;
   }
 
@@ -163,6 +200,14 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
     if (!records) spellRecords.set(options.files, (records = new SpellRecords(options.files)));
     response.writeHead(200, { ...cors, "cache-control": "no-cache", "content-type": "application/json" })
       .end(JSON.stringify(await records.records(locale, ids)));
+    return;
+  }
+
+  if (icons) {
+    const locale = icons[1];
+    if (!isClientLocale(locale)) return end(response, 400, cors);
+    response.writeHead(200, { ...cors, "cache-control": "no-cache", "content-type": "application/json" })
+      .end(JSON.stringify(await options.files.icons(locale)));
     return;
   }
 

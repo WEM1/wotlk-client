@@ -1,0 +1,8 @@
+# On top of server/docker-compose.training.yml: the world server under gdb (backtrace on a crash in
+# the container's output). Remove this file from the command line to run normally again.
+services:
+  ac-worldserver:
+    image: wotlk-web/ac-worldserver:gdb
+    cap_add: [SYS_PTRACE]
+    security_opt: ["seccomp:unconfined"]
+    command: ["gdb", "-batch", "-ex", "set pagination off", "-ex", "handle SIGPIPE nostop noprint", "-ex", "run", "-ex", "bt 40", "-ex", "info threads", "--args", "/azerothcore/env/dist/bin/worldserver"]

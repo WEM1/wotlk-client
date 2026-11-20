@@ -14,7 +14,7 @@ const effect = (basePoints: number, dieSides = 1, more: Partial<SpellEffect> = {
   multipleValue: 0, triggerSpell: 0, pointsPerComboPoint: 0, ...more,
 });
 const spell = (id: number, description: string, effects: SpellEffect[], duration = 0, more: Partial<SpellRecord["text"]> = {}): SpellRecord => ({
-  id, name: "", rank: "", icon: "", attributes: 0, attributesEx4: 0, school: 1, powerType: 0, manaCost: 0, castTime: 0, minRange: 0, maxRange: 0,
+  id, name: "", rank: "", icon: "", attributes: 0, attributesEx4: 0, attributesEx5: 0, school: 1, powerType: 0, manaCost: 0, castTime: 0, minRange: 0, maxRange: 0, reagents: [], attributesEx2: 0, attributesEx6: 0, targets: 0, targetCreatureType: 0, implicitTargets: [], range: undefined,
   shapeshiftForm: 0, visual: 0, speed: 0, auraVision: 0, skillLines: [],
   text: { description, duration, durationPerLevel: 0, maxDuration: duration, procChance: 101, procCharges: 0, stackAmount: 0,
     recoveryTime: 0, categoryRecoveryTime: 0, category: 0, startRecoveryCategory: 0, startRecoveryTime: 0, maxTargets: 0, effects, ...more },

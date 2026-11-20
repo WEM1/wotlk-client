@@ -26,15 +26,20 @@ export class Dbc {
   readonly #stringSize: number;
   readonly #rowById = new Map<number, number>();
 
-  constructor(bytes: Uint8Array, name: string) {
+  /**
+   * `byteFields`: the table packs some fields into bytes (CharStartOutfit's race, class, sex and
+   * outfit share one u32; the header counts them one by one), so its fields are read as the
+   * record's 4-byte words.
+   */
+  constructor(bytes: Uint8Array, name: string, options: { byteFields?: boolean } = {}) {
     this.name = name;
     if (bytes.byteLength < HEADER_SIZE) throw new DbcFormatError(name, "shorter than its header");
     this.#bytes = bytes;
     this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (this.#view.getUint32(0, true) !== MAGIC) throw new DbcFormatError(name, "no WDBC signature");
     this.recordCount = this.#view.getUint32(4, true);
-    this.fieldCount = this.#view.getUint32(8, true);
     this.#recordSize = this.#view.getUint32(12, true);
+    this.fieldCount = options.byteFields ? this.#recordSize / 4 : this.#view.getUint32(8, true);
     this.#stringSize = this.#view.getUint32(16, true);
     if (this.#recordSize !== this.fieldCount * 4) throw new DbcFormatError(name, `record size ${this.#recordSize} for ${this.fieldCount} fields`);
     this.#strings = HEADER_SIZE + this.recordCount * this.#recordSize;

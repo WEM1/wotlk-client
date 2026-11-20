@@ -8,6 +8,7 @@
 // its scripts: OnTooltipSetItem, OnTooltipSetSpell or OnTooltipSetUnit (FrameXML recolours a
 // mouseover unit's name there, GameTooltip.xml). Replaced or cleared content fires OnTooltipCleared.
 
+import { clientBoolean } from "./methods.ts";
 import { LuaType, type Lua } from "../lua/Lua.ts";
 import { FontString, Frame, type FramePoint } from "./objects.ts";
 import type { CreateHooks, LayoutProvider } from "./methods.ts";
@@ -118,6 +119,8 @@ interface TooltipState {
   /** The lines whose left text wraps. */
   wrapped: Set<number>;
   minimumWidth: number;
+  /** SetMinimumWidth's force flag (0x61d040, the field at +0x3dc). */
+  forceMinimumWidth: boolean;
   padding: number;
   item: { name: string; link: string } | undefined;
   equipped: boolean;
@@ -128,7 +131,7 @@ interface TooltipState {
 function stateOf(tip: Frame): TooltipState {
   let state = tip.state.get("tooltip") as TooltipState | undefined;
   if (!state) {
-    state = { owner: undefined, anchor: "ANCHOR_NONE", x: 0, y: 0, lines: 0, wrapped: new Set(), minimumWidth: 0, padding: 0, item: undefined, equipped: false, unit: undefined, spell: undefined };
+    state = { owner: undefined, anchor: "ANCHOR_NONE", x: 0, y: 0, lines: 0, wrapped: new Set(), minimumWidth: 0, forceMinimumWidth: false, padding: 0, item: undefined, equipped: false, unit: undefined, spell: undefined };
     tip.state.set("tooltip", state);
   }
   return state;
@@ -321,7 +324,34 @@ export function installTooltipMethods(runtime: UiRuntime, hooks: CreateHooks, la
   });
   def("Show", (tip) => { arrange(tip); runtime.setShown(tip, true); return none; });
   def("FadeOut", (tip) => { runtime.setShown(tip, false); return none; });
-  def("SetMinimumWidth", (tip, vm) => { stateOf(tip).minimumWidth = vm.toNumber(2) ?? 0; return none; });
+  // SetMinimumWidth(width [,force]) (0x61d040): the flag through 0x815500 (false when absent);
+  // GetMinimumWidth (0x61d0d0): width, then 1 when forced, else nil.
+  def("SetMinimumWidth", (tip, vm) => {
+    const width = vm.toNumber(2);
+    if (width === undefined) return vm.raise(`Usage: ${tip.name ?? "<unnamed>"}:SetMinimumWidth(width [,force])`);
+    const state = stateOf(tip);
+    state.minimumWidth = width;
+    state.forceMinimumWidth = clientBoolean(vm, 3, false);
+    return none;
+  });
+  def("GetMinimumWidth", (tip, vm) => {
+    const state = stateOf(tip);
+    vm.pushNumber(state.minimumWidth);
+    vm.push(state.forceMinimumWidth ? 1 : undefined);
+    return 2;
+  });
+  // SetAnchorType(anchorType [,Xoffset] [,Yoffset]) (0x61d3d0): an unknown name is ANCHOR_LEFT; the
+  // offsets always, the anchor only when the tooltip has an owner; then it is placed again (0x61b040).
+  def("SetAnchorType", (tip, vm) => {
+    if (vm.type(2) !== LuaType.String && vm.type(2) !== LuaType.Number) return vm.raise(`Usage: ${tip.name ?? "<unnamed>"}:SetAnchorType( anchorType [,Xoffset] [,Yoffset] )`);
+    const state = stateOf(tip);
+    const anchor = (vm.toString(2) ?? "").toUpperCase();
+    state.x = vm.toNumber(3) ?? 0;
+    state.y = vm.toNumber(4) ?? 0;
+    if (state.owner) state.anchor = OWNER_ANCHOR_NAMES.includes(anchor) ? anchor : "ANCHOR_LEFT";
+    if (tip.shown) arrange(tip);
+    return none;
+  });
   def("SetPadding", (tip, vm) => { stateOf(tip).padding = vm.toNumber(2) ?? 0; return none; });
   def("AddTexture", () => none);
   def("AddFontStrings", () => none);

@@ -79,6 +79,39 @@ export class Inventory {
     return total;
   }
 
+  /**
+   * How many of an item the player has, worn and in the bags (Wow.exe 0x754d00, GetItemCount's counter);
+   * with `charges` (its flag 0x80) an item with spell charges counts them: the stack times its charges
+   * (ITEM_FIELD_SPELL_CHARGES, negative for charges that use the item up; a potion's -1 counts 1 each). Not counted: the bank (flag 8: not loaded) and the keyring.
+   */
+  carried(entry: number, charges = false): number {
+    let total = 0;
+    const add = (item: InventoryItem | undefined) => {
+      if (item?.entry !== entry) return;
+      const left = charges ? this.#world.items.get(item.guid)?.get(I.ITEM_FIELD_SPELL_CHARGES) ?? 0 : 0;
+      total += left !== 0 ? item.count * Math.abs(left | 0) : item.count;
+    };
+    for (let slot = 0; slot < INVENTORY.bags; slot++) add(this.slot(slot));
+    for (let bag = BACKPACK; bag <= WORN_BAGS; bag++) for (let slot = 1; slot <= this.bagSize(bag); slot++) add(this.bagItem(bag, slot));
+    return total;
+  }
+
+  /** The first worn, then carried, item of an entry. */
+  find(entry: number): InventoryItem | undefined {
+    for (let slot = 0; slot < INVENTORY.bags; slot++) { const item = this.slot(slot); if (item?.entry === entry) return item; }
+    for (let bag = BACKPACK; bag <= WORN_BAGS; bag++) for (let slot = 1; slot <= this.bagSize(bag); slot++) {
+      const item = this.bagItem(bag, slot);
+      if (item?.entry === entry) return item;
+    }
+    return undefined;
+  }
+
+  /** Whether an item is worn (equipment slots 0-18). */
+  worn(entry: number): boolean {
+    for (let slot = 0; slot < INVENTORY.bags; slot++) if (this.slot(slot)?.entry === entry) return true;
+    return false;
+  }
+
   /** The worn bag's own item (bags 1-4). */
   bag(bag: number): InventoryItem | undefined {
     return bag >= 1 && bag <= WORN_BAGS ? this.slot(INVENTORY.bags + bag - 1) : undefined;

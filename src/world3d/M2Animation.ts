@@ -11,10 +11,14 @@
 //
 // A bone's matrix: parent · T(pivot) · T(translation) · R(rotation) · S(scale) · T(−pivot). Keys are
 // interpolated linearly (quaternions normalized); hermite and bezier tracks are read as linear.
-// Animations whose keys are in .anim files are not loaded yet: their bones keep the bind pose.
+// An animation without flag 0x20 keeps its keys in `<model><id, 4 digits>-<variation, 2 digits>.anim`:
+// the counts and offsets stay in the M2's track arrays, the offsets pointing into that file (no header
+// in 3.3.5a). `animFilePath` names it, `loadAnimFile` reads its keys into the skeleton's tracks.
 
 export interface Track {
   globalSequence: number;
+  /** Where the track's header is in the M2, for keys that arrive later in an .anim file. */
+  source?: { at: number; components: number; kind: TrackKind };
   /** Per animation: key times (ms) and values (3 or 4 floats per key). */
   times: (Uint32Array | undefined)[];
   values: (Float32Array | undefined)[];
@@ -35,6 +39,8 @@ export interface Skeleton {
   bones: Bone[];
   sequences: Sequence[];
   globalSequences: number[];
+  /** Sequences whose keys came from their .anim file (loadAnimFile). */
+  loaded?: Set<number>;
 }
 
 /** How a track stores its values: floats, packed quaternion shorts, fixed-point shorts (/32767) or bytes. */
@@ -50,37 +56,79 @@ const KIND_SIZE: Record<TrackKind, number> = { float: 4, quat16: 2, fixed16: 2, 
 export function readTrack(bytes: Uint8Array, at: number, components: number, kind: TrackKind, sequences: readonly Sequence[]): Track {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const array = (offset: number) => [view.getUint32(offset, true), view.getUint32(offset + 4, true)] as const;
-  const size = KIND_SIZE[kind];
   const globalSequence = view.getInt16(at + 2, true);
   const [timeLists, timeAt] = array(at + 4);
   const [valueLists, valueAt] = array(at + 0x0c);
   const times: (Uint32Array | undefined)[] = [];
   const values: (Float32Array | undefined)[] = [];
-  if (timeLists > 0x10000 || timeAt + timeLists * 8 > bytes.byteLength || valueAt + valueLists * 8 > bytes.byteLength) return { globalSequence, times, values };
+  const source = { at, components, kind };
+  if (timeLists > 0x10000 || timeAt + timeLists * 8 > bytes.byteLength || valueAt + valueLists * 8 > bytes.byteLength) return { globalSequence, times, values, source };
   for (let i = 0; i < Math.min(timeLists, valueLists); i++) {
     if (globalSequence < 0 && i < sequences.length && (sequences[i]!.flags & 0x20) === 0) { times.push(undefined); values.push(undefined); continue; }
-    const [timeCount, timeOffset] = array(timeAt + i * 8);
-    const [valueCount, valueOffset] = array(valueAt + i * 8);
-    const count = Math.min(timeCount, valueCount);
-    if (count === 0 || timeOffset + count * 4 > bytes.byteLength || valueOffset + count * components * size > bytes.byteLength) { times.push(undefined); values.push(undefined); continue; }
-    const t = new Uint32Array(count);
-    const v = new Float32Array(count * components);
-    for (let k = 0; k < count; k++) {
-      t[k] = view.getUint32(timeOffset + k * 4, true);
-      for (let c = 0; c < components; c++) {
-        const offset = valueOffset + (k * components + c) * size;
-        if (kind === "float") v[k * components + c] = view.getFloat32(offset, true);
-        else if (kind === "u8") v[k * components + c] = bytes[offset]!;
-        else {
-          const raw = view.getInt16(offset, true);
-          v[k * components + c] = kind === "quat16" ? (raw < 0 ? raw + 32768 : raw - 32767) / 32767 : raw / 32767;
-        }
+    const keys = readKeys(bytes, bytes, timeAt + i * 8, valueAt + i * 8, components, kind);
+    times.push(keys?.times);
+    values.push(keys?.values);
+  }
+  return { globalSequence, times, values, source };
+}
+
+/** One animation's keys: the counts and offsets at `timeEntry` / `valueEntry` of `header`, the data in `data`. */
+function readKeys(header: Uint8Array, data: Uint8Array, timeEntry: number, valueEntry: number, components: number, kind: TrackKind): { times: Uint32Array; values: Float32Array } | undefined {
+  const h = new DataView(header.buffer, header.byteOffset, header.byteLength);
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const size = KIND_SIZE[kind];
+  const [timeCount, timeOffset] = [h.getUint32(timeEntry, true), h.getUint32(timeEntry + 4, true)];
+  const [valueCount, valueOffset] = [h.getUint32(valueEntry, true), h.getUint32(valueEntry + 4, true)];
+  const count = Math.min(timeCount, valueCount);
+  if (count === 0 || timeOffset + count * 4 > data.byteLength || valueOffset + count * components * size > data.byteLength) return undefined;
+  const t = new Uint32Array(count);
+  const v = new Float32Array(count * components);
+  for (let k = 0; k < count; k++) {
+    t[k] = view.getUint32(timeOffset + k * 4, true);
+    for (let c = 0; c < components; c++) {
+      const offset = valueOffset + (k * components + c) * size;
+      if (kind === "float") v[k * components + c] = view.getFloat32(offset, true);
+      else if (kind === "u8") v[k * components + c] = data[offset]!;
+      else {
+        const raw = view.getInt16(offset, true);
+        v[k * components + c] = kind === "quat16" ? (raw < 0 ? raw + 32768 : raw - 32767) / 32767 : raw / 32767;
       }
     }
-    times.push(t);
-    values.push(v);
   }
-  return { globalSequence, times, values };
+  return { times: t, values: v };
+}
+
+/** Whether a sequence's keys are in an .anim file that has not been read yet. */
+export function needsAnimFile(skeleton: Skeleton, sequence: number): boolean {
+  const record = skeleton.sequences[sequence];
+  return record !== undefined && (record.flags & 0x20) === 0 && (record.flags & 0x40) === 0 && !skeleton.loaded?.has(sequence);
+}
+
+/** The .anim file of a sequence: `<model without .m2><id, 4 digits>-<variation, 2 digits>.anim`. */
+export function animFilePath(modelPath: string, skeleton: Skeleton, sequence: number): string | undefined {
+  const record = skeleton.sequences[sequence];
+  if (!record) return undefined;
+  const base = modelPath.replace(/\.m2$/i, "");
+  return `${base}${String(record.id).padStart(4, "0")}-${String(record.variation).padStart(2, "0")}.anim`;
+}
+
+/** Reads a sequence's keys from its .anim file into every bone track (the counts and offsets in the M2). */
+export function loadAnimFile(skeleton: Skeleton, m2: Uint8Array, sequence: number, anim: Uint8Array): void {
+  const m2view = new DataView(m2.buffer, m2.byteOffset, m2.byteLength);
+  for (const bone of skeleton.bones) {
+    for (const track of [bone.translation, bone.rotation, bone.scale]) {
+      if (!track.source || track.globalSequence >= 0) continue;
+      const { at, components, kind } = track.source;
+      const timeAt = m2view.getUint32(at + 8, true), valueAt = m2view.getUint32(at + 0x10, true);
+      const lists = Math.min(m2view.getUint32(at + 4, true), m2view.getUint32(at + 0x0c, true));
+      if (sequence >= lists) continue;
+      const keys = readKeys(m2, anim, timeAt + sequence * 8, valueAt + sequence * 8, components, kind);
+      while (track.times.length <= sequence) { track.times.push(undefined); track.values.push(undefined); }
+      track.times[sequence] = keys?.times;
+      track.values[sequence] = keys?.values;
+    }
+  }
+  (skeleton.loaded ??= new Set()).add(sequence);
 }
 
 export function parseSkeleton(bytes: Uint8Array): Skeleton {
@@ -224,4 +272,79 @@ export function parsePortraitCamera(bytes: Uint8Array): M2Camera | undefined {
   const at = offset + index * 0x64;
   const vec = (o: number): [number, number, number] => [view.getFloat32(at + o, true), view.getFloat32(at + o + 4, true), view.getFloat32(at + o + 8, true)];
   return { fov: view.getFloat32(at + 4, true), far: view.getFloat32(at + 8, true), near: view.getFloat32(at + 0x0c, true), position: vec(0x24), target: vec(0x44) };
+}
+
+/**
+ * A model's camera with its tracks (v264, header 0x110, 0x64 bytes each; as parsePortraitCamera):
+ * position and target spline tracks (value, in and out tangent per key; the value is used) added to
+ * their bases, and the roll track. A Model frame's SetCamera(index) takes the index straight
+ * (Wow.exe 0x95f9f0 checks it against the count at header 0x110), not through the lookup.
+ */
+export interface AnimatedCamera extends M2Camera { positionTrack: Track; targetTrack: Track; rollTrack: Track }
+
+export function parseCameras(bytes: Uint8Array, sequences: readonly Sequence[]): AnimatedCamera[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes.byteLength < 0x120) return [];
+  const count = view.getUint32(0x110, true), offset = view.getUint32(0x114, true);
+  if (count > 64 || offset + count * 0x64 > bytes.byteLength) return [];
+  const cameras: AnimatedCamera[] = [];
+  for (let i = 0; i < count; i++) {
+    const at = offset + i * 0x64;
+    const vec = (o: number): [number, number, number] => [view.getFloat32(at + o, true), view.getFloat32(at + o + 4, true), view.getFloat32(at + o + 8, true)];
+    cameras.push({
+      fov: view.getFloat32(at + 4, true), far: view.getFloat32(at + 8, true), near: view.getFloat32(at + 0x0c, true),
+      position: vec(0x24), target: vec(0x44),
+      positionTrack: readTrack(bytes, at + 0x10, 9, "float", sequences),
+      targetTrack: readTrack(bytes, at + 0x30, 9, "float", sequences),
+      rollTrack: readTrack(bytes, at + 0x50, 3, "float", sequences),
+    });
+  }
+  return cameras;
+}
+
+/** Where a camera is at `time` of `sequence`: eye and target (bases plus their tracks) and roll. */
+export function cameraAt(camera: AnimatedCamera, sequence: number, time: number, globals: number[]): { eye: number[]; target: number[]; roll: number } {
+  const p = new Array<number>(9).fill(0), t = new Array<number>(9).fill(0), r = [0, 0, 0];
+  sampleTrack(camera.positionTrack, sequence, time, globals, 9, p);
+  sampleTrack(camera.targetTrack, sequence, time, globals, 9, t);
+  sampleTrack(camera.rollTrack, sequence, time, globals, 3, r);
+  return {
+    eye: [camera.position[0] + p[0]!, camera.position[1] + p[1]!, camera.position[2] + p[2]!],
+    target: [camera.target[0] + t[0]!, camera.target[1] + t[1]!, camera.target[2] + t[2]!],
+    roll: r[0]!,
+  };
+}
+
+/**
+ * A model's lights (v264, header 0x108, 0x9c bytes each): type u16 (0 directional/ambient, 1
+ * point), bone i16, position at 4, then tracks: ambient colour 0x10, ambient intensity 0x24,
+ * diffuse colour 0x38, diffuse intensity 0x4c, attenuation start 0x60 and end 0x74, visibility 0x88.
+ */
+export interface ModelLightDef {
+  type: number; bone: number; position: [number, number, number];
+  ambientColor: Track; ambientIntensity: Track; diffuseColor: Track; diffuseIntensity: Track;
+  attenuationStart: Track; attenuationEnd: Track; visibility: Track;
+}
+
+export function parseLights(bytes: Uint8Array, sequences: readonly Sequence[]): ModelLightDef[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes.byteLength < 0x110) return [];
+  const count = view.getUint32(0x108, true), offset = view.getUint32(0x10c, true);
+  if (count > 64 || offset + count * 0x9c > bytes.byteLength) return [];
+  const lights: ModelLightDef[] = [];
+  for (let i = 0; i < count; i++) {
+    const at = offset + i * 0x9c;
+    lights.push({
+      type: view.getUint16(at, true), bone: view.getInt16(at + 2, true),
+      position: [view.getFloat32(at + 4, true), view.getFloat32(at + 8, true), view.getFloat32(at + 12, true)],
+      ambientColor: readTrack(bytes, at + 0x10, 3, "float", sequences),
+      ambientIntensity: readTrack(bytes, at + 0x24, 1, "float", sequences),
+      diffuseColor: readTrack(bytes, at + 0x38, 3, "float", sequences),
+      diffuseIntensity: readTrack(bytes, at + 0x4c, 1, "float", sequences),
+      attenuationStart: readTrack(bytes, at + 0x60, 1, "float", sequences),
+      attenuationEnd: readTrack(bytes, at + 0x74, 1, "float", sequences),
+      visibility: readTrack(bytes, at + 0x88, 1, "u8", sequences),
+    });
+  }
+  return lights;
 }

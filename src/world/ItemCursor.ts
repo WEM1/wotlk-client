@@ -34,6 +34,20 @@ export interface ItemCursorHost {
   readonly session: Pick<WorldSession, "send">;
   readonly inventory: Inventory;
   emit(event: string, ...args: (string | number | undefined)[]): void;
+  /** An item's template bonding (2: bind on equip), when its template is known. */
+  bonding?(entry: number): number | undefined;
+}
+
+/**
+ * Equipping an item that binds when worn and is not bound yet waits for the player's yes (Wow.exe
+ * 0x6df890, the soulbound test 0x708520, the template's Bonding 2 at +0x178): the move is kept as a
+ * pending equip (0x6df850, the list at 0xc9eb6c) and EQUIP_BIND_CONFIRM(index) fires (an auto-equip's
+ * AUTOEQUIP_BIND_CONFIRM, 0x6dfd00's branch at 0x6dfdc8). EquipPendingItem(index) sends it, CancelPendingEquip(index) drops it
+ * (0x6e01a0). Not built: the can-equip test before it (0x6dc3f0: level, class, race, skill, …), so an
+ * item the player cannot wear asks too and the server refuses it.
+ */
+export function needsBindConfirm(item: InventoryItem, bonding: number | undefined): boolean {
+  return bonding === 2 && (item.flags & 0x1) === 0;
 }
 
 /** A location's server bag and slot. */
@@ -50,6 +64,14 @@ const same = (a: ItemLocation, b: ItemLocation) =>
 export class ItemCursor {
   readonly #host: ItemCursorHost;
   held: HeldItem | undefined;
+  /** Equips waiting for EquipPendingItem / CancelPendingEquip: the packet each would send. */
+  readonly pending: ({ opcode: number; payload: Uint8Array; held: boolean } | undefined)[] = [];
+  /**
+   * A spell (cursor kind 3, 0xbd07e0, Wow.exe 0x520960) or an action bar's item (kind 7, 0xbd0758,
+   * 0x520d30) on the cursor: picking one up shows the bars' empty slots (ACTIONBAR_SHOWGRID, 0x5a7a70);
+   * clearing it hides them again.
+   */
+  action: { type: number; id: number } | undefined;
 
   constructor(host: ItemCursorHost) {
     this.#host = host;
@@ -64,8 +86,17 @@ export class ItemCursor {
     return this.held !== undefined && same(this.held.location, location);
   }
 
+  /** A spell (type 0) or an item (0x80) onto the cursor; whatever it held goes back first (0x519280). */
+  holdAction(type: number, id: number): void {
+    this.clear();
+    this.action = { type, id };
+    this.#host.emit("ACTIONBAR_SHOWGRID");
+    this.#host.emit("CURSOR_UPDATE");
+  }
+
   /** PickupContainerItem / PickupInventoryItem: take the item, or put the held one down here. */
   pickup(location: ItemLocation): void {
+    if (this.action) this.clear();
     const held = this.held;
     if (!held) {
       const item = this.itemAt(location);
@@ -82,10 +113,17 @@ export class ItemCursor {
       const there = this.itemAt(location);
       if (there && there.entry !== held.item.entry) return;
       this.#send(OPCODES.CMSG_SPLIT_ITEM, new PacketWriter().u8(from[0]).u8(from[1]).u8(to[0]).u8(to[1]).u32(held.split));
-    } else if (from[0] === INVENTORY_BAG && to[0] === INVENTORY_BAG) {
-      this.#send(OPCODES.CMSG_SWAP_INV_ITEM, new PacketWriter().u8(to[1]).u8(from[1]));
     } else {
-      this.#send(OPCODES.CMSG_SWAP_ITEM, new PacketWriter().u8(to[0]).u8(to[1]).u8(from[0]).u8(from[1]));
+      const swap = from[0] === INVENTORY_BAG && to[0] === INVENTORY_BAG
+        ? { opcode: OPCODES.CMSG_SWAP_INV_ITEM, payload: new PacketWriter().u8(to[1]).u8(from[1]).toUint8Array() }
+        : { opcode: OPCODES.CMSG_SWAP_ITEM, payload: new PacketWriter().u8(to[0]).u8(to[1]).u8(from[0]).u8(from[1]).toUint8Array() };
+      // Onto an equipment slot (inventory 0-18) an unbound bind-on-equip item asks first; it stays held.
+      const toEquipment = to[0] === INVENTORY_BAG && to[1] < INVENTORY.bags;
+      if (toEquipment && needsBindConfirm(held.item, this.#host.bonding?.(held.item.entry))) {
+        this.#host.emit("EQUIP_BIND_CONFIRM", this.queue(swap, true));
+        return;
+      }
+      this.#host.session.send(swap.opcode, swap.payload);
     }
     this.clear();
   }
@@ -112,8 +150,33 @@ export class ItemCursor {
     return true;
   }
 
-  /** ClearCursor: the item goes back where it was. */
+  /**
+   * A pending equip's index (0x6df850: the first free place). `held`: a swap of the held item, which stays
+   * on the cursor until it is resolved; an auto-equip (0x6dfd00's branch at 0x6dfdc8) holds nothing.
+   */
+  queue(packet: { opcode: number; payload: Uint8Array }, held = false): number {
+    let index = this.pending.findIndex((p) => p === undefined);
+    if (index < 0) index = this.pending.length;
+    this.pending[index] = { ...packet, held };
+    return index;
+  }
+
+  /** EquipPendingItem (send) and CancelPendingEquip (drop) (0x6e01a0); a held item is let go either way. */
+  resolve(index: number, equip: boolean): void {
+    const packet = this.pending[index];
+    if (!packet) return;
+    this.pending[index] = undefined;
+    if (equip) this.#host.session.send(packet.opcode, packet.payload);
+    if (packet.held) this.clear();
+  }
+
+  /** ClearCursor: the item goes back where it was; a spell or action item is let go. */
   clear(): void {
+    if (this.action) {
+      this.action = undefined;
+      this.#host.emit("ACTIONBAR_HIDEGRID");
+      if (!this.held) { this.#host.emit("CURSOR_UPDATE"); return; }
+    }
     const held = this.held;
     if (!held) return;
     this.held = undefined;
@@ -136,4 +199,31 @@ export class ItemCursor {
   #send(opcode: number, writer: PacketWriter): void {
     this.#host.session.send(opcode, writer.toUint8Array());
   }
+}
+
+/** The action bar side of the cursor (Spells.action / setAction). */
+export interface ActionSlots {
+  action(slot: number): { type: number; id: number } | undefined;
+  setAction(slot: number, type: number, id: number): void;
+}
+
+/** Whether the cursor holds something PlaceAction would put down (0x5abbc0's test: a spell, an item). */
+export function cursorHoldsAction(cursor: ItemCursor): boolean {
+  return cursor.action !== undefined || cursor.held !== undefined;
+}
+
+/**
+ * PlaceAction's swap (Wow.exe 0x5ab120): what the cursor holds (a spell, an action bar item, or a bag
+ * item as its item action) goes into the slot, the slot's old spell or item onto the cursor (0x520960 /
+ * 0x520d30), else the cursor empties. Slots 121-132 are left alone.
+ */
+export function placeAction(cursor: ItemCursor, slots: ActionSlots, slot: number): void {
+  if (slot - 1 >= 0x78 && slot - 1 <= 0x83) return;
+  const placed = cursor.action ?? (cursor.held ? { type: 0x80, id: cursor.held.item.entry } : undefined);
+  if (!placed) return;
+  const old = slots.action(slot);
+  cursor.clear();
+  slots.setAction(slot, placed.type, placed.id);
+  // A macro (type 0x40, with a character macro's id bit 0x41) comes up too.
+  if (old && (old.type === 0 || old.type === 0x80 || (old.type & 0xf0) === 0x40)) cursor.holdAction(old.type, old.id);
 }

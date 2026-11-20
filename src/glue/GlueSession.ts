@@ -16,6 +16,7 @@ import { OPCODES } from "../generated/protocol.ts";
 import { WorldAuthError, WorldSession, type CharacterSummary } from "../net/WorldSession.ts";
 import type { CVars } from "./CVars.ts";
 import { CharacterLoginError, LOGIN_FAILURE_STRINGS, WorldClient } from "../world/WorldClient.ts";
+import { accountDataOf } from "../world/AccountData.ts";
 
 /** One entry of the character list, as `GetCharacterInfo` and `GetSelectBackgroundModel` answer. */
 export interface GlueCharacter {
@@ -32,6 +33,8 @@ export interface GlueCharacter {
   readonly paidFactionChange: boolean;
   /** The glue scene for this character: `UI_<name>` under Interface\Glues\Models. */
   readonly backgroundModel: string;
+  /** What the character list says of it (its look and worn items, for the scene). */
+  readonly summary: CharacterSummary;
 }
 
 /** `AuthResult` → the client's string for it (GlueStrings.lua, LOGIN_*). */
@@ -87,6 +90,7 @@ export function describeCharacter(character: CharacterSummary, tables: Character
     paidFactionChange: (character.customizeFlags & CUSTOMIZE_FLAG.faction) !== 0,
     // Death knights stand in their own scene; everyone else in their race's.
     backgroundModel: (classFile === "DEATHKNIGHT" ? classFile : tables.raceFile(character.race)) ?? "CharacterSelect",
+    summary: character,
   };
 }
 
@@ -122,6 +126,8 @@ export class GlueSession {
   #summaries: CharacterSummary[] = [];
   #selected = 0;
   #listing = false;
+  #creating = false;
+  #deleting = false;
   #entering = false;
 
   constructor(options: GlueSessionOptions) {
@@ -223,6 +229,71 @@ export class GlueSession {
     }).finally(() => { this.#entering = false; });
   }
 
+  /** The account's expansion as the realm told it (2 until a session is up). */
+  accountExpansion(): number {
+    return this.#world?.expansion ?? 2;
+  }
+
+  /**
+   * `CreateCharacter(name)` (Wow.exe 0x4e0380): no name is CHAR_NAME_NO_NAME at once; otherwise the
+   * status dialog says CHAR_CREATE_IN_PROGRESS with Cancel (0x4d8c60), the packet goes, and the
+   * answer's code is shown by its client string. On success the character screen comes back with
+   * the new character selected (SELECT_LAST_CHARACTER, then the list again).
+   * The client also checks the name itself first (0x6b0f90 -> 0x7e1e90, the reserved and profane
+   * name lists); here the realm's check alone answers.
+   */
+  createCharacter(name: string, choice: Parameters<WorldSession["createCharacter"]>[1]): void {
+    const world = this.#world;
+    if (!world || this.#creating) return;
+    if (!name) return this.#fail("CHAR_NAME_NO_NAME");
+    this.#creating = true;
+    const attempt = this.#attempt;
+    this.#open("CANCEL", "CHAR_CREATE_IN_PROGRESS");
+    world.createCharacter(name, choice).then((code) => {
+      if (attempt !== this.#attempt) return;
+      if (code === RESPONSE_CODES.CHAR_CREATE_SUCCESS) {
+        this.#options.fire("CLOSE_STATUS_DIALOG");
+        this.#options.fire("SELECT_LAST_CHARACTER");
+        this.#options.fire("SET_GLUE_SCREEN", "charselect");
+        return;
+      }
+      const key = Object.entries(RESPONSE_CODES).find(([, value]) => value === code)?.[0];
+      this.#fail(key && this.#options.text(key) !== undefined ? key : "CHAR_CREATE_ERROR");
+    }, (error: unknown) => {
+      if (attempt !== this.#attempt) return;
+      this.#options.log?.("character create failed", error);
+      this.#fail("CHAR_CREATE_ERROR");
+    }).finally(() => { this.#creating = false; });
+  }
+
+  /**
+   * `DeleteCharacter(index)` (Wow.exe 0x4e33a0 -> 0x4d8cc0): a 1-based index into the list (others do
+   * nothing); CHAR_DELETE_IN_PROGRESS with Cancel, CMSG_CHAR_DELETE, then on success the list again,
+   * else the answer's client string.
+   */
+  deleteCharacter(index: number): void {
+    const world = this.#world;
+    const character = this.#summaries[index - 1];
+    if (!world || !character || this.#deleting) return;
+    this.#deleting = true;
+    const attempt = this.#attempt;
+    this.#open("CANCEL", "CHAR_DELETE_IN_PROGRESS");
+    world.deleteCharacter(character.guid).then((code) => {
+      if (attempt !== this.#attempt) return;
+      if (code === RESPONSE_CODES.CHAR_DELETE_SUCCESS) {
+        this.#options.fire("CLOSE_STATUS_DIALOG");
+        this.requestCharacterList();
+        return;
+      }
+      const key = Object.entries(RESPONSE_CODES).find(([, value]) => value === code)?.[0];
+      this.#fail(key && this.#options.text(key) !== undefined ? key : "CHAR_DELETE_FAILED");
+    }, (error: unknown) => {
+      if (attempt !== this.#attempt) return;
+      this.#options.log?.("character delete failed", error);
+      this.#fail("CHAR_DELETE_FAILED");
+    }).finally(() => { this.#deleting = false; });
+  }
+
   /** `ReadyForAccountDataTimes`: the character screen asks for the account data timestamps. */
   readyForAccountDataTimes(): void {
     if (this.#world && !this.#world.closed) this.#world.send(OPCODES.CMSG_READY_FOR_ACCOUNT_DATA_TIMES);
@@ -268,6 +339,8 @@ export class GlueSession {
         (position) => { if (current()) this.#updateText(this.#text("AUTH_WAIT_QUEUE").replace("%d", String(position))); });
       if (!current()) return world.close();
       this.#world = world;
+      // The account data's times come now (CMSG_READY_FOR_ACCOUNT_DATA_TIMES); its store keeps them for the world.
+      accountDataOf(world).account = result.username.toUpperCase();
       world.onDisconnect = (error) => {
         if (this.#world !== world) return;
         this.#options.log?.("world session ended", error);

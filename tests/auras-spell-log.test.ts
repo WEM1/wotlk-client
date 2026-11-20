@@ -66,3 +66,29 @@ test("spell log: damage, heal, a periodic tick and a miss, each with the spell's
     'SPELL_MISSED u2>u7 [9999,"spell9999",1,"DODGE",null]',
   ]);
 });
+
+test("spell log: SMSG_SPELLLOGEXECUTE (Wow.exe 0x6d3220): leech, interrupt, summon; an unknown effect ends it", async () => {
+  const s = session();
+  const entries: string[] = [];
+  const names = new Map<number, { name: string; school: number }>([[5138, { name: "Drain", school: 32 }], [2139, { name: "Counterspell", school: 64 }], [133, { name: "Fireball", school: 4 }]]);
+  new SpellLog({
+    session: s.port as never,
+    participant: (guid) => ({ guid, name: `u${guid}`, flags: 0 }),
+    spell: (id) => names.get(id),
+    want: async () => {},
+    log: (_time, event, source, dest, params) => entries.push(`${event} ${source.name}>${dest.name} ${JSON.stringify(params)}`),
+  });
+  // Drain Mana: 100 mana with a multiplier of 0.5: a leech of 50.
+  s.receive(OPCODES.SMSG_SPELLLOGEXECUTE, new PacketWriter().packedGuid(2n).u32(5138).u32(1).u32(8).u32(1).packedGuid(7n).u32(100).u32(0).f32(0.5));
+  // Counterspell interrupting Fireball, then a summon, then effect 1 (not one the client reads) ending it.
+  s.receive(OPCODES.SMSG_SPELLLOGEXECUTE, new PacketWriter().packedGuid(2n).u32(2139).u32(3)
+    .u32(68).u32(1).packedGuid(7n).u32(133)
+    .u32(28).u32(1).packedGuid(9n)
+    .u32(1).u32(1).packedGuid(7n));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(entries, [
+    'SPELL_LEECH u2>u7 [5138,"Drain",32,100,0,50]',
+    'SPELL_INTERRUPT u2>u7 [2139,"Counterspell",64,133,"Fireball",4]',
+    'SPELL_SUMMON u2>u9 [2139,"Counterspell",64]',
+  ]);
+});

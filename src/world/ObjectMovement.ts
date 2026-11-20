@@ -32,15 +32,36 @@ import { readPackedGuid } from "../net/UpdateObject.ts";
 import type { ObjectSpline } from "../net/UpdateObject.ts";
 import type { ObjectPath, WorldObject } from "./WorldState.ts";
 
-/** The MSG_MOVE_* opcodes the server relays from other players. */
+/**
+ * The MSG_MOVE_* opcodes the server relays from other units (Wow.exe 0x741b60 -> 0x740d30). Among them
+ * MSG_MOVE_TELEPORT (0xc5 -> 0x7189a0 -> 0x6f1120): the same movement info (0x6ed990), and the unit is
+ * put at its position (0x6ecf80). The server sends it for a unit it moves at once: bots summoned by
+ * mod-playerbots, which otherwise stayed where they were until their next path moved them on.
+ */
 export const MOVEMENT_RELAYS = [
   OPCODES.MSG_MOVE_START_FORWARD, OPCODES.MSG_MOVE_START_BACKWARD, OPCODES.MSG_MOVE_STOP, OPCODES.MSG_MOVE_START_STRAFE_LEFT,
   OPCODES.MSG_MOVE_START_STRAFE_RIGHT, OPCODES.MSG_MOVE_STOP_STRAFE, OPCODES.MSG_MOVE_JUMP, OPCODES.MSG_MOVE_START_TURN_LEFT,
   OPCODES.MSG_MOVE_START_TURN_RIGHT, OPCODES.MSG_MOVE_STOP_TURN, OPCODES.MSG_MOVE_SET_RUN_MODE, OPCODES.MSG_MOVE_SET_WALK_MODE,
-  OPCODES.MSG_MOVE_FALL_LAND, OPCODES.MSG_MOVE_SET_FACING, OPCODES.MSG_MOVE_HEARTBEAT,
+  OPCODES.MSG_MOVE_FALL_LAND, OPCODES.MSG_MOVE_SET_FACING, OPCODES.MSG_MOVE_HEARTBEAT, OPCODES.MSG_MOVE_TELEPORT,
 ];
 
 const FLAG = { animation: 0x200000, parabolic: 0x800, flying: 0x2000, catmullRom: 0x40000 } as const;
+
+/** MOVEMENTFLAG_SPLINE_ENABLED: the unit moves along a path the server sent (SMSG_MONSTER_MOVE). */
+export const SPLINE_ENABLED = 0x8000000;
+
+/**
+ * The movement flags a unit moves by itself with, between packets: none while its flags name a server
+ * path. The server sets forward (or backward) together with SPLINE_ENABLED when it starts a path and
+ * clears the three together when the path ends (AzerothCore MoveSplineInit::Launch,
+ * Unit::DisableSpline); the client takes SPLINE_ENABLED off at the path's end (Wow.exe 0x98c670,
+ * flags & 0x77ffffff). So a forward under SPLINE_ENABLED describes the path, not a walk of its own.
+ * A relayed packet of a bot moving along a path carries 0x8000001; read as a walk of its own, the bot
+ * ran on the spot (or was pushed forward) after the path had ended.
+ */
+export function ownMovement(flags: number): number {
+  return flags & SPLINE_ENABLED ? flags & ~0xff : flags;
+}
 
 /**
  * The movement flags with which the client keeps a unit's height (Wow.exe 0x6eaba0):
@@ -78,6 +99,26 @@ export interface MonsterMove {
   duration: number;
   /** The facing the move ends in, when it names one (type 4). */
   facing: number | undefined;
+  /** A stop (type 1): `start` is where the server has the unit now. */
+  stopped?: boolean;
+}
+
+/** The CVar pathDistTol's default, in yards (registered at Wow.exe 0x715340: "Sets acceptable distance from pathing destination in yards", "1"). */
+export const PATH_DIST_TOL = 1;
+
+/**
+ * Where a unit the server stopped goes (Wow.exe 0x73c8e0, the stop case): the stop names where the
+ * server has it. Within pathDistTol of that point it is put there (0x6f11b0); undefined then. Farther
+ * off it goes there in a straight line, at 4 times its run speed but 28 yards a second at least
+ * (0x73cf45: the floats at 0x9e8d2c 4.0 and 0xa34ee8 28.0), over length / speed seconds (x 1000 at
+ * 0x9ea080, at least 1 ms); a way under 1/6 yard (0xa33b7c) is not walked. Its facing at the end is the
+ * one it had (the stop's spline names none; not traced further).
+ */
+export function stopPath(from: Point, at: Point, runSpeed: number | undefined, now: number, facing: number): ObjectPath | undefined {
+  const length = Math.hypot(at.x - from.x, at.y - from.y, at.z - from.z);
+  if (length < PATH_DIST_TOL || length <= 1 / 6) return undefined;
+  const speed = Math.max(28, 4 * (runSpeed ?? 7));
+  return makePath(from, [at], false, now, Math.max(1, Math.round((length / speed) * 1000)), facing);
 }
 
 /** A point packed as its offset from `middle` (WriteLinearPath, ByteBuffer::appendPackXYZ). */
@@ -91,13 +132,27 @@ export function unpackPoint(packed: number, middle: Point): Point {
 }
 
 export function readMonsterMove(reader: PacketReader): MonsterMove | undefined {
+  return readMonsterMoveAfterGuid(reader, readPackedGuid(reader));
+}
+
+/**
+ * SMSG_MONSTER_MOVE_TRANSPORT (the same handler, Wow.exe 0x73f590, with opcode 0x2ae): the mover's packed
+ * GUID, the transport's (a vehicle), a u8 seat, then the move with its points relative to the transport.
+ */
+export function readTransportMove(reader: PacketReader): { move: MonsterMove | undefined; transport: bigint; seat: number } {
   const guid = readPackedGuid(reader);
+  const transport = readPackedGuid(reader);
+  const seat = reader.u8();
+  return { move: readMonsterMoveAfterGuid(reader, guid), transport, seat };
+}
+
+function readMonsterMoveAfterGuid(reader: PacketReader, guid: bigint): MonsterMove | undefined {
   reader.u8();
   const start = { x: reader.f32(), y: reader.f32(), z: reader.f32() };
   reader.u32(); // spline id
   const type = reader.u8();
   let facing: number | undefined;
-  if (type === 1) return { guid, start, end: undefined, points: [], smooth: false, flying: false, duration: 0, facing };
+  if (type === 1) return { guid, start, end: undefined, points: [], smooth: false, flying: false, duration: 0, facing, stopped: true };
   if (type === 2) { reader.f32(); reader.f32(); reader.f32(); }
   else if (type === 3) reader.u64();
   else if (type === 4) facing = reader.f32();
@@ -195,7 +250,7 @@ export function pathSpeed(path: ObjectPath): number {
 /** Where an object is now: along its path, or where it was last placed. */
 export function currentPosition(object: WorldObject, now: number): { x: number; y: number; z: number } | undefined {
   const path = object.path;
-  const flags = object.moveFlags ?? 0;
+  const flags = ownMovement(object.moveFlags ?? 0);
   if (!path && object.position && (flags & 0xf) && object.movedAt !== undefined) {
     // A player moving since its last packet: on along its facing at the run speed (walk with 0x100),
     // as the native client extrapolates between heartbeats. Ground height is not followed here.

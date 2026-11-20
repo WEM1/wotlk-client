@@ -92,11 +92,18 @@ export class CharacterModels {
 
   /** ChrRaces.dbc field 6, the race's ClientPrefix ("Hu", "Sc", …): a helm's file per race. */
   readonly #racePrefixes = new Map<number, string>();
+  /** ChrRaces.dbc fields 4 and 5: the race's male and female display (CreatureDisplayInfo). */
+  readonly #raceDisplays = new Map<number, [number, number]>();
 
   constructor(extra: Dbc, sections: Dbc, hair: Dbc, facial: Dbc, items: Dbc, races?: Dbc) {
     this.#extra = extra;
     this.#items = items;
-    if (races) for (let row = 0; row < races.recordCount; row++) this.#racePrefixes.set(races.u32(row, 0), races.string(row, 6));
+    if (races) {
+      for (let row = 0; row < races.recordCount; row++) {
+        this.#racePrefixes.set(races.u32(row, 0), races.string(row, 6));
+        this.#raceDisplays.set(races.u32(row, 0), [races.u32(row, 4), races.u32(row, 5)]);
+      }
+    }
     for (let row = 0; row < sections.recordCount; row++) {
       const key = [1, 2, 3, 8, 9].map((field) => sections.u32(row, field)).join(",");
       if (!this.#sections.has(key)) this.#sections.set(key, [sections.string(row, 4), sections.string(row, 5), sections.string(row, 6)]);
@@ -105,6 +112,11 @@ export class CharacterModels {
     for (let row = 0; row < facial.recordCount; row++) {
       this.#facial.set([0, 1, 2].map((field) => facial.u32(row, field)).join(","), [3, 4, 5, 6, 7].map((field) => facial.u32(row, field)));
     }
+  }
+
+  /** A race's body (CreatureDisplayInfo id) for a sex (0 male, 1 female). */
+  raceDisplay(race: number, sex: number): number | undefined {
+    return this.#raceDisplays.get(race)?.[sex === 1 ? 1 : 0];
   }
 
   static async load(read: (path: string) => Promise<Uint8Array | undefined>): Promise<CharacterModels> {
@@ -151,6 +163,16 @@ export class CharacterModels {
     }
     const base = `Item\\ObjectComponents\\${folder}\\`;
     return { model: `${base}${stem}.m2`, texture: texture ? `${base}${texture.replace(/\.blp$/i, "")}.blp` : undefined };
+  }
+
+  /**
+   * A cloak's texture (Wow.exe 0x4f21e0): `Item\ObjectComponents\Cape\` + ItemDisplayInfo field 3 +
+   * `.blp`, the body model's texture of type 2. Undefined without a name.
+   */
+  capeTexture(display: number): string | undefined {
+    const row = display ? this.#items.row(display) : undefined;
+    const name = row === undefined ? "" : this.#items.string(row, 3);
+    return name ? `Item\\ObjectComponents\\Cape\\${name.replace(/\.blp$/i, "")}.blp` : undefined;
   }
 
   /** An item display's three geoset groups. */

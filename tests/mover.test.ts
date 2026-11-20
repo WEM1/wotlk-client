@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { OPCODES } from "../src/generated/protocol.ts";
 import { MOVE, Mover, movementPacket } from "../src/world3d/Mover.ts";
+import { PacketReader } from "../src/net/PacketReader.ts";
 
 function setup() {
   const sent: { opcode: number; payload: Uint8Array }[] = [];
@@ -103,4 +104,73 @@ test("walking off an edge falls, and lands on the lower ground", () => {
   for (let i = 0; i < 300 && !sent.includes(OPCODES.MSG_MOVE_FALL_LAND); i++) { now += 10; mover.update(0.01); }
   assert.ok(sent.includes(OPCODES.MSG_MOVE_FALL_LAND));
   assert.equal(mover.position.z, 70);
+});
+
+test("server movement (Wow.exe 0x7307a0): a knockback's arc with its ACK, roots, forced speeds", () => {
+  const { mover, sent, tick } = setup();
+  // Knocked north at 10 yd/s, 6 up (down-positive in the jump: -6).
+  mover.knockBack(1, 0, 10, -6, 7, OPCODES.CMSG_MOVE_KNOCK_BACK_ACK);
+  const ack = sent.at(-1)!;
+  assert.equal(ack.opcode, OPCODES.CMSG_MOVE_KNOCK_BACK_ACK);
+  const reader = new PacketReader(ack.payload);
+  reader.u8(); reader.u8(); // packed GUID 0x2a
+  assert.equal(reader.u32(), 7, "the counter");
+  assert.ok(reader.u32() & MOVE.falling, "falling, with the jump in the MovementInfo");
+  tick(0.2);
+  assert.ok(Math.abs(mover.position.x - 2) < 1e-6, "2 yd along the knock in 0.2 s");
+  assert.ok(mover.position.z > 80.3, "up (6 yd/s less gravity over the step)");
+  // Rooted: turning only.
+  const root = setup();
+  root.mover.root(true, 3, OPCODES.CMSG_FORCE_MOVE_ROOT_ACK);
+  root.mover.key("forward", true);
+  root.tick(1);
+  assert.equal(root.mover.position.x, 0);
+  root.mover.root(false, 4, OPCODES.CMSG_FORCE_MOVE_UNROOT_ACK);
+  root.mover.forceSpeed("run", 14, 5, OPCODES.CMSG_FORCE_RUN_SPEED_CHANGE_ACK);
+  root.tick(1);
+  assert.ok(Math.abs(root.mover.position.x - 14) < 1e-6, "free again, at the new speed");
+  const speedAck = new PacketReader(root.sent.find((each) => each.opcode === OPCODES.CMSG_FORCE_RUN_SPEED_CHANGE_ACK)!.payload);
+  speedAck.bytes(speedAck.remaining - 4);
+  assert.equal(speedAck.f32(), 14, "the speed ends the ACK");
+});
+
+test("movement states (0x7307a0): slow fall's flag and _ACK with 1.0, the fall capped at 7 yd/s (0x986e10)", () => {
+  const sent: { opcode: number; payload: Uint8Array }[] = [];
+  let now = 1000;
+  // A cliff: ground far below, so the fall runs long enough to reach its cap.
+  const mover = new Mover({ guid: 0x2an, send: (opcode, payload) => sent.push({ opcode, payload }), ground: () => -1000, now: () => now },
+    { map: 0, x: 0, y: 0, z: 80, facing: 0 });
+  mover.setState(MOVE.slowFall, true, 7, OPCODES.CMSG_MOVE_FEATHER_FALL_ACK);
+  const ack = new PacketReader(sent.at(-1)!.payload);
+  assert.equal(sent.at(-1)!.opcode, OPCODES.CMSG_MOVE_FEATHER_FALL_ACK);
+  ack.bytes(2);
+  assert.equal(ack.u32(), 7, "the counter");
+  assert.ok(ack.u32() & MOVE.slowFall, "the flag in the MovementInfo");
+  ack.bytes(ack.remaining - 4);
+  assert.equal(ack.f32(), 1, "applied: 1.0");
+  mover.jump();
+  let z = mover.position.z;
+  for (let i = 0; i < 300; i++) { now += 10; mover.update(0.01); }
+  const speed = (z - mover.position.z) / 3;
+  z = mover.position.z;
+  now += 1000; mover.update(1);
+  assert.ok(Math.abs(z - mover.position.z - 7) < 1e-6, `7 yd/s at the cap (${z - mover.position.z}), ${speed} on average`);
+  mover.setState(MOVE.slowFall, false, 8, OPCODES.CMSG_MOVE_FEATHER_FALL_ACK);
+  const off = new PacketReader(sent.at(-1)!.payload);
+  off.bytes(off.remaining - 4);
+  assert.equal(off.f32(), 0, "removed: 0.0");
+  assert.equal(mover.flags & MOVE.slowFall, 0);
+});
+
+test("both mouse buttons run forward (0x5fa170) and end autorun (0x5fa3d1)", () => {
+  const { mover, sent, tick } = setup();
+  mover.toggleAutoRun();
+  mover.mouseRun(true);
+  assert.equal(mover.autoRun, false, "autorun ends");
+  assert.ok(mover.flags & MOVE.forward);
+  tick(1);
+  assert.ok(Math.abs(mover.position.x - 7) < 1e-6, "7 yd at the run speed");
+  mover.mouseRun(false);
+  assert.equal(mover.flags & MOVE.forward, 0);
+  assert.equal(sent.at(-1)!.opcode, OPCODES.MSG_MOVE_STOP);
 });

@@ -22,7 +22,8 @@ const KINDS: [string, string][] = [
   ["ScrollUp", "ScrollingMessageFrame"], ["AddMessage", "MessageFrame"], ["SetHyperlinkFormat", "SimpleHTML"],
   ["SetChecked", "CheckButton"], ["GetButtonState", "Button"], ["SetThumbTexture", "Slider"], ["SetStatusBarColor", "StatusBar"],
   ["SetScrollChild", "ScrollFrame"], ["Undress", "DressUpModel"], ["InitializeTabardColors", "TabardModel"], ["SetCreature", "PlayerModel"],
-  ["SetModel", "Model"], ["StartMovie", "MovieFrame"], ["SetColorWheelTexture", "ColorSelect"], ["SetCooldown", "Cooldown"],
+  // ModelFFX: its four light methods on top of Model's (Wow.exe 0x4e6bc0: 0x9603d0, then 0x8167e0 with 0xac465c).
+  ["AddCharacterLight", "ModelFFX"], ["SetModel", "Model"], ["StartMovie", "MovieFrame"], ["SetColorWheelTexture", "ColorSelect"], ["SetCooldown", "Cooldown"],
   ["SetMaskTexture", "Minimap"], ["AddFontStrings", "GameTooltip"], ["CreateAnimation", "AnimationGroup"], ["SetDegrees", "Rotation"],
   ["SetCurve", "Path"], ["SetDuration", "Animation"], ["SetOrder", "ControlPoint"], ["SetOrigin", "Scale"], ["Finish", "Animation"], ["IsProtected", "Region"],
   ["SetFontObject", "Font"],
@@ -47,7 +48,9 @@ const walk = (dir: string) => {
 };
 walk("src");
 const all = sources.join("\n");
-const stubs = new Set([...all.matchAll(/fn\("(\w+)",\s*(?:nil|nothing|zero)\)/g)].map((m) => m[1]!));
+// A name is a stub only while no registration of it has a real body (a later one replaces an earlier).
+const realBodies = new Set([...all.matchAll(/fn\("(\w+)",\s*(?!\s)(?!(?:nil|nothing|zero)\))/g)].map((m) => m[1]!));
+const stubs = new Set([...all.matchAll(/fn\("(\w+)",\s*(?:nil|nothing|zero)\)/g)].map((m) => m[1]!).filter((name) => !realBodies.has(name)));
 const cited = (address: string) => new RegExp(`0x0*${address.replace(/^0x/, "")}\\b`, "i").test(all);
 
 // The page's answers: which globals are functions, which methods each widget type has.
@@ -74,7 +77,7 @@ const globals = new Set<string>(JSON.parse((await lua(`local t = {} for k, v in 
 const PROBES: Record<string, string> = {
   Frame: 'CreateFrame("Frame")', Button: 'CreateFrame("Button")', CheckButton: 'CreateFrame("CheckButton")', EditBox: 'CreateFrame("EditBox")',
   Slider: 'CreateFrame("Slider")', StatusBar: 'CreateFrame("StatusBar")', ScrollFrame: 'CreateFrame("ScrollFrame")', Model: 'CreateFrame("Model")',
-  PlayerModel: 'CreateFrame("PlayerModel")', DressUpModel: 'CreateFrame("DressUpModel")', TabardModel: 'CreateFrame("TabardModel")',
+  ModelFFX: 'CreateFrame("ModelFFX")', PlayerModel: 'CreateFrame("PlayerModel")', DressUpModel: 'CreateFrame("DressUpModel")', TabardModel: 'CreateFrame("TabardModel")',
   Cooldown: 'CreateFrame("Cooldown")', ColorSelect: 'CreateFrame("ColorSelect")', MessageFrame: 'CreateFrame("MessageFrame")',
   ScrollingMessageFrame: 'CreateFrame("ScrollingMessageFrame")', SimpleHTML: 'CreateFrame("SimpleHTML")', GameTooltip: 'CreateFrame("GameTooltip")',
   MovieFrame: 'CreateFrame("MovieFrame")', Minimap: "Minimap", Texture: 'CreateFrame("Frame"):CreateTexture()',

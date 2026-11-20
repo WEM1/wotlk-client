@@ -46,7 +46,43 @@ export class CVars {
 
   set(name: string, value: string): void {
     if (name.toLowerCase() === "locale") return; // the locale changes only through the language switch
-    this.#values.set(name.toLowerCase(), value);
+    const lower = name.toLowerCase();
+    const before = this.#values.get(lower);
+    this.#values.set(lower, value);
+    const scope = this.#scopes.get(lower);
+    if (scope !== undefined && before !== value && this.#store) this.#store.save(scope, this.configText(scope));
+  }
+
+  /** Lower-cased name -> 0 kept in the account's account data (type 0), 1 in the character's (type 1). */
+  readonly #scopes = new Map<string, number>();
+  /** Lower-cased name -> the CVar's own spelling, as the text writes it. */
+  readonly #spelled = new Map<string, string>();
+  #store: { save(type: number, text: string): void } | undefined;
+
+  /**
+   * The account data's CVars (config-cache; Wow.exe 0x512890 / 0x767030 / 0x766640): account data 0 the
+   * account's, 1 the character's, each the `SET name "value"` lines of its CVars that differ from
+   * their defaults. Read when they come; written again whenever one of them changes (the client marks
+   * them and saves later).
+   */
+  attachAccountData(store: { load(type: number, loader: (text: string) => void): void; save(type: number, text: string): void }, scopes: ReadonlyMap<string, number>): void {
+    for (const [name, scope] of scopes) { this.#scopes.set(name.toLowerCase(), scope); this.#spelled.set(name.toLowerCase(), name); }
+    this.#store = undefined;
+    const apply = (text: string) => { for (const [name, value] of parseConfigWtf(text)) if (name !== "locale") this.#values.set(name, value); };
+    store.load(0, apply);
+    store.load(1, apply);
+    this.#store = store;
+  }
+
+  /** A scope's `SET name "value"` lines (0x766640), its CVars that differ from their defaults. */
+  configText(scope: number): string {
+    let text = "";
+    for (const [name, wanted] of this.#scopes) {
+      if (wanted !== scope) continue;
+      const value = this.#values.get(name);
+      if (value !== undefined && value !== this.#defaults.get(name)) text += `SET ${this.#spelled.get(name) ?? name} "${value}"\n`;
+    }
+    return text;
   }
 
   /** The client's truthiness for a CVar: "1" is true, anything else (or unset) false. */

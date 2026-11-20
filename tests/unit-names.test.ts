@@ -28,6 +28,7 @@ test("unit names: labels stand over the model's top, the name above the subtitle
     color: () => [0, 1, 0],
     cvar,
   }, 1024);
-  assert.deepEqual(labels.map((label) => [label.text, label.x, label.y]), [["Stellvertreter Willem", 500, 237], ["<Waffenschmied>", 500, 225]]);
+  // A line is 0.2 yd in the world: 20 units with this projection (100 a yard).
+  assert.deepEqual(labels.map((label) => [label.text, label.x, Math.round(label.y), Math.round(label.height)]), [["Stellvertreter Willem", 500, 245, 20], ["<Waffenschmied>", 500, 225, 20]]);
   assert.deepEqual(labels[0]!.color, { r: 0, g: 1, b: 0 });
 });

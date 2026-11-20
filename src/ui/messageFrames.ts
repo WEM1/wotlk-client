@@ -4,9 +4,9 @@
 // each wrapped to the frame's width. A message fades out `fadeDuration` seconds after it has been
 // shown for `displayDuration` seconds, while fading is on.
 
-import type { Lua } from "../lua/Lua.ts";
+import { type Lua, LuaType } from "../lua/Lua.ts";
 import { FontObject, FontString, Frame } from "./objects.ts";
-import type { LayoutProvider } from "./methods.ts";
+import { type LayoutProvider, readColor } from "./methods.ts";
 import type { UiRuntime } from "./UiRuntime.ts";
 
 interface Message {
@@ -14,7 +14,11 @@ interface Message {
   r: number;
   g: number;
   b: number;
+  a: number;
+  /** AddMessage's typeID (UpdateColorByID), accessID and extraData (Wow.exe 0x972f20). */
   id: number | undefined;
+  accessID?: number | undefined;
+  extraData?: number | undefined;
   /** Seconds since it was added (for fading). */
   age: number;
 }
@@ -85,7 +89,7 @@ export function installMessageFrameMethods(runtime: UiRuntime, layout: () => Lay
       const line = new FontString(undefined);
       line.parent = frame;
       line.font.parentFont = font;
-      line.font.props.color = { r: message.r, g: message.g, b: message.b, a: 1 };
+      line.font.props.color = { r: message.r, g: message.g, b: message.b, a: message.a };
       line.text = message.text;
       line.width = rect.width;
       const height = measure.stringHeight(line);
@@ -121,14 +125,73 @@ export function installMessageFrameMethods(runtime: UiRuntime, layout: () => Lay
     }
   });
 
-  both("AddMessage", (frame, state, vm) => {
-    state.messages.push({
-      text: vm.toString(2) ?? "", r: vm.toNumber(3) ?? 1, g: vm.toNumber(4) ?? 1, b: vm.toNumber(5) ?? 1,
-      id: vm.toNumber(6), age: 0,
-    });
+  const isNumber = (vm: Lua, index: number) => vm.type(index) === LuaType.Number || (vm.type(index) === LuaType.String && vm.toNumber(index) !== undefined);
+  const isText = (vm: Lua, index: number) => vm.type(index) === LuaType.String || vm.type(index) === LuaType.Number;
+  const integer = (vm: Lua, index: number) => (isNumber(vm, index) ? Math.trunc(vm.toNumber(index)!) : undefined);
+  // ScrollingMessageFrame:AddMessage("text", [r, g, b,] typeID, backFill, accessID, extraData)
+  // (Wow.exe 0x972f20, 0x96a9f0). No text: nothing; not a string: the usage error. Without all three
+  // of r, g, b the frame's font colour is taken and the rest move up three places. The colour is
+  // clamped bytes, alpha 1 (0x61be50). backFill puts the message in as the oldest (over the oldest
+  // when the history is full); otherwise the oldest goes when it is full.
+  def("ScrollingMessageFrame", "AddMessage", (frame, state, vm) => {
+    if (!isText(vm, 2)) return vm.raise(`Usage: ${frame.name ?? "<unnamed>"}:AddMessage("text", [r, g, b,] typeID, backFill, accessID, extraData)`);
+    const text = vm.toString(2) ?? "";
+    if (text === "") return none;
+    const colored = isNumber(vm, 3) && isNumber(vm, 4) && isNumber(vm, 5);
+    const color = colored
+      ? { ...readColor(vm, 3), a: 1 }
+      : { r: 1, g: 1, b: 1, a: 1, ...((frame.state.get("font") as FontObject | undefined)?.resolve("color") ?? {}) };
+    const at = colored ? 6 : 3;
+    const message: Message = {
+      text, r: color.r, g: color.g, b: color.b, a: color.a ?? 1, id: integer(vm, at) ?? 0,
+      accessID: integer(vm, at + 2) ?? 0, extraData: integer(vm, at + 3) ?? 0, age: 0,
+    };
+    if (vm.type(at + 1) === LuaType.Boolean && vm.toBoolean(at + 1)) {
+      if (state.messages.length >= state.maxLines) state.messages.shift();
+      state.messages.unshift(message);
+    } else {
+      state.messages.push(message);
+      if (state.messages.length > state.maxLines) state.messages.splice(0, state.messages.length - state.maxLines);
+    }
+    state.dirty = true;
+    return none;
+  });
+  // MessageFrame:AddMessage("text"[, r, g, b[, a]]) (0x9747c0): no text or not a string, nothing;
+  // white unless r, g and b are all numbers (the colour reader 0x960420).
+  def("MessageFrame", "AddMessage", (_frame, state, vm) => {
+    if (!isText(vm, 2)) return none;
+    const text = vm.toString(2) ?? "";
+    if (text === "") return none;
+    const color = isNumber(vm, 3) && isNumber(vm, 4) && isNumber(vm, 5) ? readColor(vm, 3) : { r: 1, g: 1, b: 1, a: 1 };
+    state.messages.push({ text, r: color.r, g: color.g, b: color.b, a: color.a ?? 1, id: undefined, age: 0 });
     if (state.messages.length > state.maxLines) state.messages.splice(0, state.messages.length - state.maxLines);
     state.dirty = true;
-    void frame;
+    return none;
+  });
+  // GetMessageInfo(index[, accessID]) (0x973150 -> 0x969670): the index-th message, oldest first,
+  // of all or of those with the accessID; text, accessID, typeID, extraData (the record's fields at
+  // 0x18, 0x14, 0x1c, as 0x96a9f0 stores AddMessage's values).
+  def("ScrollingMessageFrame", "GetMessageInfo", (frame, state, vm) => {
+    const index = vm.toNumber(2);
+    if (index === undefined) return vm.raise(`Usage: ${frame.name ?? "<unnamed>"}:GetMessageInfo(index[, accessID])`);
+    const wanted = Math.round(index) - 1;
+    const accessID = integer(vm, 3) ?? 0;
+    const list = accessID === 0 ? state.messages : state.messages.filter((m) => m.accessID === accessID);
+    const message = wanted >= 0 ? list[wanted] : undefined;
+    if (!message) return vm.raise(`${frame.name ?? "<unnamed>"}:GetMessageInfo - A line with accessID ${accessID} and index ${wanted} does not exist.`);
+    vm.pushString(message.text);
+    vm.pushNumber(message.accessID ?? 0);
+    vm.pushNumber(message.id ?? 0);
+    vm.pushNumber(message.extraData ?? 0);
+    return 4;
+  });
+  // RemoveMessagesByAccessID(accessID) (0x973270 -> 0x96a510).
+  def("ScrollingMessageFrame", "RemoveMessagesByAccessID", (frame, state, vm) => {
+    if (vm.toNumber(2) === undefined) return vm.raise(`Usage: ${frame.name ?? "<unnamed>"}:RemoveMessagesByAccessID(accessID)`);
+    const accessID = integer(vm, 2) ?? 0;
+    state.messages = state.messages.filter((m) => m.accessID !== accessID);
+    state.offset = Math.min(state.offset, Math.max(0, state.messages.length - 1));
+    state.dirty = true;
     return none;
   });
   both("Clear", (_frame, state) => { state.messages = []; state.offset = 0; state.dirty = true; return none; });

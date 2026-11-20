@@ -192,9 +192,16 @@ export interface Target { frame: Frame; x: number; y: number }
  */
 export function findTarget(runtime: UiRuntime, layout: Layout, target: string): Target | undefined {
   layout.invalidate();
+  // The middle of the part that takes the mouse: the frame less its hit rect insets (a party frame
+  // takes clicks on its portrait only), as UiRenderer.hitTest measures them.
   const at = (frame: Frame): Target | undefined => {
     const rect = layout.rect(frame);
-    return rect ? { frame, x: rect.left + rect.width / 2, y: rect.bottom + rect.height / 2 } : undefined;
+    if (!rect) return undefined;
+    const scale = layout.scaleOf(frame);
+    const i = frame.hitRectInsets;
+    const left = rect.left + i.left * scale, right = rect.left + rect.width - i.right * scale;
+    const bottom = rect.bottom + i.bottom * scale, top = rect.bottom + rect.height - i.top * scale;
+    return right > left && top > bottom ? { frame, x: (left + right) / 2, y: (bottom + top) / 2 } : { frame, x: rect.left + rect.width / 2, y: rect.bottom + rect.height / 2 };
   };
   const named = runtime.frames.find((frame) => frame.name === target);
   if (named) return at(named);

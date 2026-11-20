@@ -11,11 +11,21 @@ import { BUILD, CLIENT_EXPANSION_LEVEL, installCommonApi, type CommonHost } from
 import type { CharacterTables } from "../data/CharacterTables.ts";
 import { itemQualityColor, type WorldTables } from "../data/WorldTables.ts";
 import { LuaType, type Lua } from "../lua/Lua.ts";
+import { clientBoolean } from "../ui/methods.ts";
+import { cursorFile } from "../ui/cursorFiles.ts";
+import type { Instances } from "./Instances.ts";
+import type { PetBar } from "./PetBar.ts";
+import { installPetApi } from "./PetApi.ts";
+import { installMacroApi } from "./MacroApi.ts";
+import type { Macros } from "./Macros.ts";
+import { actionCount, isConsumableAction, isEquippedAction, isStackableAction, type ActionCountHost } from "./ActionCounts.ts";
+import type { LootRolls } from "./LootRolls.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
 import { Frame, Texture } from "../ui/objects.ts";
 import { installMacroConditions } from "./MacroConditions.ts";
-import { CHAT_MESSAGE_TYPES, OPCODES, UNIT_FIELDS as F } from "../generated/protocol.ts";
+import { CHAT_MESSAGE_TYPES, ITEM_FIELDS as I, OBJECT_FIELDS as O, OPCODES, UNIT_FIELDS as F } from "../generated/protocol.ts";
 import { PacketWriter } from "../net/PacketWriter.ts";
+import { formatString } from "./UnitTooltip.ts";
 import type { UnitState, WorldState } from "./WorldState.ts";
 import { ChatWindows, chatDefaults, installChatWindowApi } from "./ChatWindows.ts";
 import { CombatLog } from "./CombatLog.ts";
@@ -47,6 +57,9 @@ import { spellDescription } from "./SpellText.ts";
 import type { EngineTables } from "../gateway/EngineTables.ts";
 import { setTooltipContent, setTooltipUnits } from "../ui/tooltipMethods.ts";
 import { levelUnknown, skinningLine, unitTooltipLines } from "./UnitTooltip.ts";
+import type { Group } from "./Group.ts";
+import { installGroupApi } from "./GroupApi.ts";
+import { pathSpeed } from "./ObjectMovement.ts";
 
 export interface WorldHost extends CommonHost {
   readonly world: WorldState;
@@ -73,6 +86,7 @@ export interface WorldHost extends CommonHost {
   readonly threat?: Threat;
   /** The loot window's contents. */
   readonly loot?: Loot;
+  readonly lootRolls?: LootRolls;
   /** Gossip, quest giver panels and the quest log. */
   readonly quests?: Quests;
   /** The vendor's window. */
@@ -83,6 +97,34 @@ export interface WorldHost extends CommonHost {
   readonly death?: Death;
   /** The player's world position (the map position functions). */
   position?(): { x: number; y: number } | undefined;
+  /** When an item's enchantment slot runs out (performance.now() ms), 0 or undefined for none. */
+  enchantExpiry?(item: bigint, slot: number): number | undefined;
+  /** The controlled unit's bar (PetBar). */
+  readonly petBar?: PetBar;
+  /** The player's ride (WorldClient.vehicle), its seat and vehicle records, leaving it, another unit's transport. */
+  vehicle?(): { guid: bigint; seat: number; seated: boolean } | undefined;
+  vehicleSeat?(): { seat: { flags: number; uiSkin: number; flagsB: number }; vehicle: { flags: number; seats: number[]; uiIndicator: number } } | undefined;
+  switchSeat?(seat: number): void;
+  vehicleIndicator?(id: number): { texture: string; seats: { seat: number; x: number; y: number }[] } | undefined;
+  exitVehicle?(): void;
+  transportOf?(guid: bigint): bigint | undefined;
+  /** The pending summon (summoner, area, deadline in performance.now() ms). */
+  summon?(): { summoner: bigint; area: number; until: number } | undefined;
+  controlled?(): boolean;
+  framerate?(): number;
+  heldButtons?(): ReadonlySet<string>;
+  /** GetInventoryAlertStatus's table. */
+  inventoryAlerts?(): readonly number[];
+  /** The player's combo points and the unit they are on. */
+  combo?(): { target: bigint; points: number };
+  /** What the action bar's counts read (ActionCounts.ts). */
+  readonly actionCounts?: ActionCountHost;
+  /** The player's movement flags (the page's mover). */
+  playerMoveFlags?(): number;
+  /** Whether a unit moves now (a path, or a player's movement flags). */
+  unitMoving?(guid: bigint): boolean;
+  /** Where a known object (or the player) is now, as it is drawn. */
+  positionOf?(guid: bigint): { x: number; y: number; z: number } | undefined;
   /** The player's auto attack (AttackTarget, StartAttack, StopAttack). */
   readonly melee?: { attack(guid?: bigint): void; stop(): void; toggle(): void; attacking: bigint | undefined };
   /** Selects a unit or nothing (CMSG_SET_SELECTION); undefined before the world session has a target API. */
@@ -96,7 +138,20 @@ export interface WorldHost extends CommonHost {
   /** The assistAttack CVar. */
   cvar?(name: string): string | undefined;
   /** A creature's name, title, type, family and rank (rank 0 normal, 1 elite, 2 rare elite, 3 boss, 4 rare). */
-  creature?(entry: number): { rank: number; type: number; title: string; typeFlags: number } | undefined;
+  creature?(entry: number): { rank: number; type: number; family?: number; title: string; typeFlags: number; healthMod?: number; powerMod?: number } | undefined;
+  /** The player's party or raid. */
+  readonly group?: Group;
+  /** The saved instances (SMSG_RAID_INSTANCE_INFO). */
+  readonly savedInstances?: () => { map: number; difficulty: number; id: bigint; locked: boolean; extended: boolean; reset: number }[];
+  /** An instance's name with its difficulty (Wow.exe 0x4fe070). */
+  readonly instanceName?: (map: number, difficulty: number) => string | undefined;
+  /** Dungeon and raid difficulty, and resetting instances (Difficulty.ts). */
+  readonly instances?: Instances;
+  /** The macros (Macros.ts) and the macro icon lists (macroIconLists). */
+  readonly macros?: Macros;
+  macroIcons?(): { macro: string[]; item: string[] } | undefined;
+  /** The player's speed now (the mover's), for GetUnitSpeed. */
+  playerSpeed?(): number;
   /** Sends a world packet (title choice and other requests without a module of their own). */
   send(opcode: number, payload: Uint8Array): void;
 }
@@ -125,7 +180,7 @@ const CLASS_ROLES: Readonly<Record<string, readonly [boolean, boolean, boolean]>
 export const WORLD_ACTIONS_NOT_IN_M1 = Object.freeze([
   "AcceptTrade", "CancelTrade", "GuildRoster", "QueryGuildEventLog", "LeaveBattlefield", "RequestBattlefieldScoreData",
   "VehicleAimUpStart", "VehicleAimUpStop", "VehicleAimDownStart", "VehicleAimDownStop", "SignPetition", "OfferPetition",
-  "TurnInGuildCharter", "ConvertToRaid", "RefreshLFGList", "CancelSkillUps", "DropCursorMoney", "SetupFullscreenScale",
+  "TurnInGuildCharter", "RefreshLFGList", "CancelSkillUps", "DropCursorMoney", "SetupFullscreenScale",
 ]);
 
 /** World functions whose effect does not exist in Milestone 1 (no sound, no 3D, no voice chat). */
@@ -137,7 +192,31 @@ export const WORLD_NOT_IN_M1 = Object.freeze([
 
 export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   installCommonApi(runtime, host);
+  installGroupApi(runtime, {
+    group: host.group, world: host.world, characters: host.characters,
+    level: () => host.world.player.level, zone: () => host.world.player.zone,
+    visible: (guid) => host.world.objects.has(guid),
+    canAssist: (guid) => (reactionOf(host.world.player, host.world.resolveUnit?.(guid)) ?? 0) >= 5,
+    isPlayer: (guid) => host.world.resolveUnit?.(guid)?.isPlayer === true,
+    now: () => performance.now(),
+    hasAura: (guid, spellId) => [...(host.auras?.of(guid, false) ?? []), ...(host.auras?.of(guid, true) ?? [])].some((aura) => aura.spellId === spellId),
+  });
   const fn = (name: string, body: (vm: Lua) => number) => runtime.setGlobalFunction(name, body);
+  // GetUnitSpeed(unit) (Wow.exe 0x613290): the speed of the unit's movement now (0 standing; 0 for a
+  // unit the client does not know): the player's from the mover, another's from its path.
+  fn("GetUnitSpeed", (vm) => {
+    if (vm.type(1) !== LuaType.String && vm.type(1) !== LuaType.Number) return vm.raise('Usage: GetUnitSpeed("unit")');
+    const guid = host.world.guidOf(vm.toString(1) ?? "");
+    let speed = 0;
+    if (guid === host.world.player.guid) speed = host.playerSpeed?.() ?? 0;
+    else if (guid !== undefined) {
+      const path = host.world.objects.get(guid)?.path;
+      const now = performance.now();
+      if (path && now < path.start + path.duration) speed = pathSpeed(path);
+    }
+    vm.pushNumber(speed);
+    return 1;
+  });
   const nothing = () => 0;
   const nil = (vm: Lua) => { vm.pushNil(); return 1; };
   const zero = (vm: Lua) => { vm.pushNumber(0); return 1; };
@@ -251,6 +330,7 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   });
 
   // ------------------------------------------------------------------ units
+  const floatField = (unit: UnitState, field: number) => new Float32Array(Uint32Array.of(unit.fields.get(field) ?? 0).buffer)[0]!;
   const unitAt = (vm: Lua, index: number): UnitState | undefined => {
     const token = vm.toString(index);
     return token ? world.unit(token) : undefined;
@@ -358,12 +438,44 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("UnitXPMax", (vm) => { vm.pushNumber(unitAt(vm, 1) === world.player ? world.player.nextLevelXp ?? 0 : 0); return 1; });
   fn("GetXPExhaustion", (vm) => { vm.push(world.player.restedXp || undefined); return 1; });
   fn("GetRestState", (vm) => { vm.pushNumber(world.player.restedXp ? 1 : 2); return 1; });
-  fn("UnitIsDead", (vm) => flag(vm, unitAt(vm, 1)?.health === 0 && unitAt(vm, 1)?.maxHealth !== undefined));
-  // A ghost: the player by its death state, another player by PLAYER_FLAGS_GHOST (0x10).
-  const isGhost = (unit: UnitState | undefined) => unit !== undefined && (unit === world.player ? host.death?.state === "ghost" : ((unit.fields.get(F.PLAYER_FLAGS) ?? 0) & 0x10) !== 0);
-  fn("UnitIsGhost", (vm) => flag(vm, isGhost(unitAt(vm, 1))));
-  fn("UnitIsDeadOrGhost", (vm) => flag(vm, unitAt(vm, 1)?.health === 0 && unitAt(vm, 1)?.maxHealth !== undefined));
-  fn("UnitIsConnected", (vm) => flag(vm, unitAt(vm, 1) !== undefined));
+  // UnitIsDead (0x60f480) and UnitIsDeadOrGhost (0x60f680). A unit in sight is dead at health 0;
+  // UnitIsDeadOrGhost asks the object's own test (vtable +0x128): health 0 for a creature
+  // (CGUnit_C 0x716490), health 0 or PLAYER_FLAGS_GHOST 0x10 for a player (CGPlayer_C 0x6dac10).
+  // One feigning death (UNIT_DYNAMIC_FLAGS 0x20) counts as dead for anyone outside its group
+  // (0x512a30). A group member out of sight: its SMSG_PARTY_MEMBER_STATS status, dead 0x4, ghost 0x8.
+  const deadTest = (vm: Lua, name: string, ghost: boolean): number => {
+    if (vm.type(1) !== LuaType.String && vm.type(1) !== LuaType.Number) return vm.raise(`Usage: ${name}("unit")`);
+    const unit = unitAt(vm, 1);
+    if (unit === undefined) return flag(vm, false);
+    if (unit !== world.player && !world.objects.has(unit.guid)) {
+      const status = host.group?.stats.get(unit.guid)?.status ?? 0;
+      return flag(vm, (status & (ghost ? 0xc : 0x4)) !== 0);
+    }
+    const dead = unit.maxHealth !== undefined && (unit.health ?? 0) <= 0;
+    const ghostFlag = ghost && (unit === world.player || unit.isPlayer === true) && ((unit.fields.get(F.PLAYER_FLAGS) ?? 0) & 0x10) !== 0;
+    if (dead || ghostFlag) return flag(vm, true);
+    const member = unit !== world.player && (world.group?.members.some((m) => m.guid === unit.guid) ?? false);
+    return flag(vm, ((unit.fields.get(F.UNIT_DYNAMIC_FLAGS) ?? 0) & 0x20) !== 0 && !member);
+  };
+  fn("UnitIsDead", (vm) => deadTest(vm, "UnitIsDead", false));
+  // UnitIsGhost(unit) (0x60f580): a player in sight with PLAYER_FLAGS_GHOST (0x10); a group member
+  // out of sight by its SMSG_PARTY_MEMBER_STATS status, ghost 0x8.
+  const isGhost = (unit: UnitState | undefined) => {
+    if (unit === undefined) return false;
+    if (unit !== world.player && !world.objects.has(unit.guid)) return ((host.group?.stats.get(unit.guid)?.status ?? 0) & 0x8) !== 0;
+    return (unit === world.player || unit.isPlayer === true) && ((unit.fields.get(F.PLAYER_FLAGS) ?? 0) & 0x10) !== 0;
+  };
+  fn("UnitIsGhost", (vm) => {
+    if (vm.type(1) !== LuaType.String && vm.type(1) !== LuaType.Number) return vm.raise('Usage: UnitIsGhost("unit")');
+    return flag(vm, isGhost(unitAt(vm, 1)));
+  });
+  fn("UnitIsDeadOrGhost", (vm) => deadTest(vm, "UnitIsDeadOrGhost", true));
+  // A group member out of sight is connected while the group list says so.
+  fn("UnitIsConnected", (vm) => {
+    const unit = unitAt(vm, 1);
+    const member = unit && host.group?.member(unit.guid);
+    return flag(vm, unit !== undefined && (member === undefined || member.online));
+  });
   // UNIT_FLAG_IN_COMBAT (0x80000) in UNIT_FIELD_FLAGS.
   fn("UnitAffectingCombat", (vm) => flag(vm, ((unitAt(vm, 1)?.fields.get(F.UNIT_FIELD_FLAGS) ?? 0) & 0x80000) !== 0));
   // IsMounted: the player shows a mount (UNIT_FIELD_MOUNTDISPLAYID); IsStealthed: one of its auras
@@ -375,20 +487,97 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   });
   // UNIT_BYTE2_FLAG_PVP (0x01) in UNIT_FIELD_BYTES_2's second byte.
   fn("UnitIsPVP", (vm) => flag(vm, pvpFlagged(unitAt(vm, 1))));
-  fn("UnitIsPVPFreeForAll", nil);
-  fn("UnitIsPVPSanctuary", nil);
-  fn("UnitIsAFK", nil);
-  fn("UnitIsDND", nil);
-  fn("UnitIsCharmed", nil);
-  fn("UnitIsPossessed", nil);
-  fn("UnitInVehicle", nil);
-  fn("UnitHasVehicleUI", nil);
-  fn("UnitUsingVehicle", nil);
-  fn("UnitControllingVehicle", nil);
-  fn("UnitInParty", (vm) => flag(vm, unitAt(vm, 1) === world.player));
-  fn("UnitInRaid", nil);
-  fn("UnitIsPartyLeader", nil);
-  fn("UnitIsRaidOfficer", nil);
+  // Unit states from their fields (Wow.exe; +0xd0 is the unit's own fields):
+  // - UnitIsPVPFreeForAll 0x60cfb0: UNIT_FIELD_BYTES_2 byte 1 bit 0x04 (UNIT_BYTE2_FLAG_FFA_PVP);
+  //   UnitIsPVPSanctuary 0x60cf20: its bit 0x08.
+  // - UnitIsAFK 0x60cc30 / UnitIsDND 0x60cd50: PLAYER_FLAGS bits 0x2 / 0x4.
+  // - UnitIsCharmed 0x60d7d0: UNIT_FIELD_CHARMEDBY set; UnitIsPossessed 0x60d860: UNIT_FLAG_POSSESSED
+  //   (0x01000000). UnitOnTaxi 0x60f350: UNIT_FLAG_TAXI_FLIGHT (0x100000).
+  // - UnitIsTapped 0x611130 / ByPlayer 0x6111b0 / ByAllThreatList 0x611230: UNIT_DYNAMIC_FLAGS 0x4 /
+  //   0x8 / 0x80. UnitIsCorpse 0x60c6f0: the object's type mask has 0x80.
+  // - UnitIsTrivial 0x6112b0 -> 0x6de130: not a player, and the player is more levels above it than
+  //   the table at 0xa31bb8 allows for the player's level / 5 (4 4 5 5 6 6 7 7, then 8).
+  // The usage errors for no unit string where the client gives them.
+  const unitString = (vm: Lua, name: string) => {
+    if (vm.type(1) !== LuaType.String && vm.type(1) !== LuaType.Number) return vm.raise(`Usage: ${name}("unit")`);
+    return unitAt(vm, 1);
+  };
+  const fieldBit = (unit: UnitState | undefined, field: number, bit: number) => ((unit?.fields.get(field) ?? 0) & bit) !== 0;
+  fn("UnitIsPVPFreeForAll", (vm) => flag(vm, fieldBit(unitString(vm, "UnitIsPVPFreeForAll"), F.UNIT_FIELD_BYTES_2, 0x04 << 8)));
+  fn("UnitIsPVPSanctuary", (vm) => flag(vm, fieldBit(unitAt(vm, 1), F.UNIT_FIELD_BYTES_2, 0x08 << 8)));
+  fn("UnitIsAFK", (vm) => flag(vm, fieldBit(unitString(vm, "UnitIsAFK"), F.PLAYER_FLAGS, 0x2)));
+  fn("UnitIsDND", (vm) => flag(vm, fieldBit(unitString(vm, "UnitIsDND"), F.PLAYER_FLAGS, 0x4)));
+  fn("UnitIsCharmed", (vm) => {
+    const unit = unitAt(vm, 1);
+    return flag(vm, (unit?.fields.get(F.UNIT_FIELD_CHARMEDBY) ?? 0) !== 0 || (unit?.fields.get(F.UNIT_FIELD_CHARMEDBY + 1) ?? 0) !== 0);
+  });
+  fn("UnitIsPossessed", (vm) => flag(vm, fieldBit(unitAt(vm, 1), F.UNIT_FIELD_FLAGS, 0x01000000)));
+  // Vehicles (WorldClient.vehicle, the player's passenger state): UnitInVehicle 0x6133d0 (seated, state 3),
+  // UnitUsingVehicle 0x6134a0 (boarding too), UnitControllingVehicle 0x613570 (seated in the control seat,
+  // VehicleSeat flags 0x800), UnitHasVehicleUI 0x613740 (seat flags 0x20000000), UnitVehicleSkin 0x6137d0
+  // (UISkin 0 "Natural", 1 "Mechanical"). Another unit counts as riding while it is on a vehicle
+  // (its movement's transport is one); its seat's data are not read (not built).
+  const ride = (vm: Lua) => {
+    const token = vm.toString(1);
+    const guid = token ? world.guidOf(token) : undefined;
+    if (guid === undefined) return undefined;
+    if (guid === world.player.guid) {
+      const vehicle = host.vehicle?.();
+      return vehicle ? { seated: vehicle.seated, seat: host.vehicleSeat?.()?.seat } : undefined;
+    }
+    const transport = host.transportOf?.(guid);
+    return transport !== undefined && (transport >> 48n) === 0xf150n ? { seated: true, seat: undefined } : undefined;
+  };
+  // The vehicle bar (Wow.exe): IsVehicleAimAngleAdjustable 0x5f9f70 / IsVehicleAimPowerAdjustable 0x5f9fe0
+  // (the controlled vehicle's Vehicle.dbc flags 0x400 / 0x800), CanSwitchVehicleSeat 0x608580 (seat flag
+  // 0x4000000), UnitTargetsVehicleInRaidUI 0x613780 (the seat's FlagsB & 8), UnitVehicleSeatCount 0x613830
+  // (seats with an id, 0x757470), GetVehicleUIIndicator(id) 0x614e60 (texture, seats) and
+  // GetVehicleUIIndicatorSeat(id, index) 0x614ef0 (seat index, x, y), UnitSwitchToVehicleSeat 0x6139b0.
+  // Not built: aiming (VehicleAimRequestNormAngle 0x5fb8c0 asks nothing yet), UnitVehicleSeatInfo
+  // (0x7579e0), other units' seat counts.
+  const controlled = () => { const v = host.vehicle?.(); const info = host.vehicleSeat?.(); return v?.seated && info && (info.seat.flags & 0x800) ? info : undefined; };
+  fn("IsVehicleAimAngleAdjustable", (vm) => flag(vm, ((controlled()?.vehicle.flags ?? 0) & 0x400) !== 0));
+  fn("IsVehicleAimPowerAdjustable", (vm) => flag(vm, ((controlled()?.vehicle.flags ?? 0) & 0x800) !== 0));
+  fn("VehicleAimRequestNormAngle", () => 0);
+  fn("CanSwitchVehicleSeat", (vm) => { vm.push(host.vehicle?.()?.seated === true && ((host.vehicleSeat?.()?.seat.flags ?? 0) & 0x4000000) !== 0); return 1; });
+  fn("UnitTargetsVehicleInRaidUI", (vm) => { const r = ride(vm); vm.push(((r?.seat?.flagsB ?? 0) & 8) !== 0); return 1; });
+  fn("UnitVehicleSeatCount", (vm) => {
+    const token = vm.toString(1);
+    const own = token !== undefined && world.guidOf(token) === world.player.guid ? host.vehicleSeat?.()?.vehicle : undefined;
+    vm.pushNumber(own ? own.seats.filter((seat) => seat > 0).length : 0);
+    return 1;
+  });
+  fn("GetVehicleUIIndicator", (vm) => {
+    const id = vm.toNumber(1);
+    if (id === undefined) return vm.raise("Usage: GetVehicleUIIndicator(indicatorID)");
+    const indicator = host.vehicleIndicator?.(Math.trunc(id));
+    if (!indicator) return 0;
+    vm.pushString(indicator.texture); vm.pushNumber(indicator.seats.length);
+    return 2;
+  });
+  fn("GetVehicleUIIndicatorSeat", (vm) => {
+    const id = vm.toNumber(1), index = vm.toNumber(2);
+    if (id === undefined || index === undefined) return vm.raise("Usage: GetVehicleUIIndicatorSeat(indicatorID, indicatorSeatIndex)");
+    const seat = host.vehicleIndicator?.(Math.trunc(id))?.seats[Math.trunc(index) - 1];
+    if (!seat) return 0;
+    vm.pushNumber(seat.seat); vm.pushNumber(seat.x); vm.pushNumber(seat.y);
+    return 3;
+  });
+  fn("UnitSwitchToVehicleSeat", (vm) => {
+    const token = vm.toString(1);
+    if (token !== undefined && world.guidOf(token) === world.player.guid) host.switchSeat?.(Math.trunc(vm.toNumber(2) ?? 0) - 1);
+    return 0;
+  });
+  fn("UnitInVehicle", (vm) => {
+    if (vm.toString(1) === undefined) return vm.raise('Usage: UnitInVehicle("unit")');
+    return flag(vm, ride(vm)?.seated === true);
+  });
+  fn("UnitUsingVehicle", (vm) => {
+    if (vm.toString(1) === undefined) return vm.raise('Usage: UnitUsingVehicle("unit")');
+    return flag(vm, ride(vm) !== undefined);
+  });
+  fn("UnitControllingVehicle", (vm) => { const r = ride(vm); vm.push(r?.seated === true && ((r.seat?.flags ?? 0) & 0x800) !== 0); return 1; });
+  fn("UnitHasVehicleUI", (vm) => { const r = ride(vm); vm.push(((r?.seat?.flags ?? 0) & 0x20000000) !== 0); return 1; });
   // UnitAura(unit, index | name [, rank] [, filter]): name, rank, icon, count, debuffType, duration,
   // expirationTime (GetTime's clock), unitCaster, isStealable, shouldConsolidate, spellId. Filters:
   // HELPFUL (the default) or HARMFUL, PLAYER (cast by the player). UnitBuff and UnitDebuff are
@@ -424,6 +613,40 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("UnitAura", (vm) => auraQuery(vm, undefined));
   fn("UnitBuff", (vm) => auraQuery(vm, "HELPFUL"));
   fn("UnitDebuff", (vm) => auraQuery(vm, "HARMFUL"));
+  // UnitIsFeignDeath(unit) (0x60f3d0): a party or raid member (0x512a30) with UNIT_DYNAMIC_FLAGS 0x20.
+  fn("UnitIsFeignDeath", (vm) => {
+    if (vm.type(1) !== LuaType.String && vm.type(1) !== LuaType.Number) return vm.raise('Usage: UnitIsFeignDeath("unit")');
+    const unit = unitAt(vm, 1);
+    const member = unit !== undefined && unit !== world.player && (world.group?.members.some((m) => m.guid === unit.guid) ?? false);
+    return flag(vm, member && ((unit!.fields.get(F.UNIT_DYNAMIC_FLAGS) ?? 0) & 0x20) !== 0);
+  });
+  // UnitIsControlling(unit) (0x613c90): its UNIT_FIELD_CHARM, else its UNIT_FIELD_SUMMON, is set.
+  fn("UnitIsControlling", (vm) => {
+    const unit = unitAt(vm, 1);
+    const word = (field: number) => ((unit?.fields.get(field) ?? 0) | (unit?.fields.get(field + 1) ?? 0)) !== 0;
+    return flag(vm, unit !== undefined && (word(F.UNIT_FIELD_CHARM) || word(F.UNIT_FIELD_SUMMON)));
+  });
+  // UnitInVehicleControlSeat(unit) (0x613700 -> 0x613600): its seat's flag 0x800 (the seat controls).
+  // Not built: another unit's seat (only the player's is known here).
+  fn("UnitInVehicleControlSeat", (vm) => { vm.pushBoolean(((ride(vm)?.seat?.flags ?? 0) & 0x800) !== 0); return 1; });
+  // CancelShapeshiftForm (0x53de60 -> 0x726ce0): in a form, the player's aura whose spell shapeshifts
+  // (an effect with aura 36) is cancelled.
+  fn("CancelShapeshiftForm", () => {
+    if (!world.player.shapeshiftForm || !host.auras) return 0;
+    const form = host.auras.of(world.player.guid, false)
+      .find((aura) => host.spells.records.get(aura.spellId)?.text.effects.some((effect) => effect.aura === 36));
+    if (form) host.auras.cancel(form.spellId);
+    return 0;
+  });
+  // CancelItemTempEnchantment(1 | 2) (0x8021d0): the main or off hand's temporary enchantment, when an
+  // item is there: CMSG_CANCEL_TEMP_ENCHANTMENT (u32 slot 15 | 16, 0x6d7120).
+  fn("CancelItemTempEnchantment", (vm) => {
+    const slot = vm.toNumber(1);
+    if (slot === undefined || (Math.trunc(slot) !== 1 && Math.trunc(slot) !== 2)) return vm.raise("Usage: CancelItemTempEnchantment(slot)");
+    if (!host.inventory.slot(Math.trunc(slot) + 14)) return 0;
+    host.send(OPCODES.CMSG_CANCEL_TEMP_ENCHANTMENT, new PacketWriter().u32(Math.trunc(slot) + 14).toUint8Array());
+    return 0;
+  });
   fn("CancelUnitBuff", (vm) => {
     const unit = unitAt(vm, 1);
     if (unit !== world.player || !host.auras) return 0;
@@ -438,6 +661,42 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     if (token === undefined) throw new Error(usage);
     return world.guidOf(token);
   };
+  // ShowingHelm / ShowingCloak (0x51bfd0 / 0x51c040): PLAYER_FLAGS 0x400 / 0x800 clear. ShowHelm(flag) /
+  // ShowCloak(flag) (0x51c0b0 / 0x51c100, the flag read by 0x815500, 1 by default): when it differs from
+  // the flag, CMSG_SHOWING_HELM / CMSG_SHOWING_CLOAK (u8 show) (0x6e0e00 / 0x6dd0f0 and their twins).
+  // Not built: the model's own change before the server's answer.
+  const playerFlag = (bit: number) => ((world.player.fields.get(F.PLAYER_FLAGS) ?? 0) & bit) !== 0;
+  fn("ShowingHelm", (vm) => flag(vm, !playerFlag(0x400)));
+  fn("ShowingCloak", (vm) => flag(vm, !playerFlag(0x800)));
+  fn("ShowHelm", (vm) => {
+    const show = clientBoolean(vm, 1, true);
+    if (show === playerFlag(0x400)) host.send(OPCODES.CMSG_SHOWING_HELM, Uint8Array.of(show ? 1 : 0));
+    return 0;
+  });
+  fn("ShowCloak", (vm) => {
+    const show = clientBoolean(vm, 1, true);
+    if (show === playerFlag(0x800)) host.send(OPCODES.CMSG_SHOWING_CLOAK, Uint8Array.of(show ? 1 : 0));
+    return 0;
+  });
+  // SetPortraitToTexture(texture or its name, file) (Wow.exe 0x516970 -> 0x619330): the file, cut round, on
+  // the texture; its errors for a name no texture has or an object that is not one.
+  fn("SetPortraitToTexture", (vm) => {
+    let texture: unknown;
+    if (vm.type(1) === LuaType.String) {
+      vm.getGlobal(vm.toString(1)!);
+      texture = runtime.objectAt(-1);
+      vm.pop(1);
+    }
+    else if (vm.type(1) === LuaType.Table) {
+      texture = runtime.objectAt(1);
+      if (!texture) return vm.raise("SetPortraitToTexture(): Couldn't find 'this' in texture object");
+      if (!(texture instanceof Texture)) return vm.raise("SetPortraitToTexture(): Wrong object type, expected texture");
+    }
+    if (!(texture instanceof Texture)) return vm.raise(`SetPortraitToTexture(): Couldn't find texture named '${vm.toString(1) ?? ""}'`);
+    const file = vm.toString(2);
+    if (file) { texture.file = file; texture.round = true; texture.portrait = undefined; texture.solid = undefined; }
+    return 0;
+  });
   // SetPortraitTexture(texture, unit): the texture shows the unit's portrait, drawn by the 3D world;
   // a unit the client does not know leaves it as it was.
   fn("SetPortraitTexture", (vm) => {
@@ -557,7 +816,8 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
       creatureType: creature?.type ? tables.creatureTypeName(creature.type) : undefined,
       reaction: reactionOf(unit, world.player),
       rank: rankOf(unit), boss: isBossCreature(creature),
-      faction: side !== undefined ? runtime.globalString(side === 0 ? "FACTION_HORDE" : "FACTION_ALLIANCE")
+      // raceSide: 0 Alliance, 1 Horde (ChrRaces), as UnitFactionGroup reads it.
+      faction: side !== undefined ? runtime.globalString(side === 0 ? "FACTION_ALLIANCE" : "FACTION_HORDE")
         : faction && faction.reputationIndex >= 0 ? faction.name : undefined,
       pvp: pvpFlagged(unit),
       skinnable: dead && creature ? skinningLine(unit.fields.get(F.UNIT_FIELD_FLAGS) ?? 0, creature.typeFlags) : undefined,
@@ -565,45 +825,76 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     const max = Math.max(1, unit.maxHealth ?? 1);
     return { lines, unit: { name: unit.name, token, guid: unit.guid }, statusBar: { min: 0, max, value: unit.health ?? 0 } };
   });
-  fn("UnitIsTapped", nil);
-  fn("UnitIsTappedByPlayer", nil);
-  fn("UnitIsTrivial", nil);
+  fn("UnitIsTapped", (vm) => flag(vm, fieldBit(unitString(vm, "UnitIsTapped"), F.UNIT_DYNAMIC_FLAGS, 0x4)));
+  fn("UnitIsTappedByPlayer", (vm) => flag(vm, fieldBit(unitString(vm, "UnitIsTappedByPlayer"), F.UNIT_DYNAMIC_FLAGS, 0x8)));
+  fn("UnitIsTappedByAllThreatList", (vm) => flag(vm, fieldBit(unitString(vm, "UnitIsTappedByAllThreatList"), F.UNIT_DYNAMIC_FLAGS, 0x80)));
+  const TRIVIAL_LEVELS = [4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8];
+  fn("UnitIsTrivial", (vm) => {
+    const unit = unitString(vm, "UnitIsTrivial");
+    if (!unit || isPlayer(unit)) return flag(vm, false);
+    const level = world.player.fields.get(F.UNIT_FIELD_LEVEL) ?? 0;
+    const above = level - (unit.fields.get(F.UNIT_FIELD_LEVEL) ?? 0);
+    const allowed = Math.trunc(level / 5) < 20 ? TRIVIAL_LEVELS[Math.trunc(level / 5)]! : 8;
+    return flag(vm, above > 0 && above > allowed);
+  });
   fn("UnitIsVisible", (vm) => flag(vm, unitAt(vm, 1) !== undefined));
-  fn("UnitOnTaxi", nil);
-  fn("UnitIsCorpse", nil);
+  fn("UnitOnTaxi", (vm) => flag(vm, fieldBit(unitString(vm, "UnitOnTaxi"), F.UNIT_FIELD_FLAGS, 0x100000)));
+  fn("UnitIsCorpse", (vm) => flag(vm, fieldBit(unitAt(vm, 1), O.OBJECT_FIELD_TYPE, 0x80)));
   fn("UnitPVPName", (vm) => { vm.push(unitAt(vm, 1)?.name); return 1; });
   fn("UnitPVPRank", zero);
   fn("UnitCharacterPoints", (vm) => { vm.pushNumber(0); vm.pushNumber(0); return 2; });
   fn("GetUnitName", (vm) => { vm.push(unitAt(vm, 1)?.name); return 1; });
   fn("IsResting", (vm) => flag(vm, Boolean(world.player.restedXp)));
-  fn("GetComboPoints", zero);
+  // GetComboPoints("unit"[, "target"]) (0x611670): for the player as a rogue (4) or druid (11) (its class,
+  // UNIT_FIELD_BYTES_0 byte 1), the points when the second unit (else the target) is the one they are on
+  // (0x513920); else 0. Not built: a vehicle's points (0x5d3520).
+  fn("GetComboPoints", (vm) => {
+    const token = vm.toString(1);
+    if (token === undefined) return vm.raise('Usage: GetComboPoints("unit"[, "target"]');
+    const combo = host.combo?.();
+    let points = 0;
+    if (combo && world.guidOf(token) === world.player.guid) {
+      const classId = ((world.player.fields.get(F.UNIT_FIELD_BYTES_0) ?? 0) >>> 8) & 0xff;
+      const on = vm.toString(2) ? world.guidOf(vm.toString(2)!) ?? 0n : world.target ?? 0n;
+      if ((classId === 4 || classId === 11) && on !== 0n && on === combo.target) points = combo.points;
+    }
+    vm.pushNumber(points);
+    return 1;
+  });
   fn("IsPossessBarVisible", nil);
   fn("HasVehicleActionBar", nil);
-  fn("VehicleExit", nothing);
+  fn("VehicleExit", () => { host.exitVehicle?.(); return 0; });
 
   // ------------------------------------------------------------------ the cursor
-  // The page uses the system cursor (VideoCaps hardwareCursor); the client's cursor images
-  // (Interface\Cursor) are not drawn yet, so SetCursor and ResetCursor change nothing.
-  fn("SetCursor", nothing);
-  fn("ResetCursor", nothing);
+  // SetCursor(name or file) (Wow.exe 0x5104a0): one of its 52 names (POINT_CURSOR .. VEHICLE_ERROR_CURSOR)
+  // or a texture file; nil puts the default back (0x616920), as ResetCursor (0x510920). The page shows
+  // the image as its pointer (src/browser/Cursors.ts). Not built: the world's own cursor over units.
+  fn("SetCursor", (vm) => {
+    if (vm.type(1) === LuaType.None || vm.type(1) === LuaType.Nil) { runtime.cursorFile = undefined; return 0; }
+    const name = vm.toString(1);
+    if (!name) return vm.raise("Usage: SetCursor(\"cursor\" or nil)");
+    runtime.cursorFile = cursorFile(name);
+    vm.pushNumber(1);
+    return 1;
+  });
+  fn("ResetCursor", () => { runtime.cursorFile = undefined; return 0; });
   // Repair mode is a merchant's; there are no merchants yet.
-  fn("InRepairMode", nil);
   // Cinematics come with the 3D world (Milestone 2): none ever plays.
   fn("InCinematic", nil);
   // Not tracked yet, so nothing to report: raid target icons (SMSG_RAID_TARGET_UPDATE), vehicles,
   // the focus, the raid roster, tapping by threat list, the PvP flag's timer, billing.
-  fn("GetRaidTargetIndex", nil);
-  fn("UnitVehicleSkin", nil);
-  fn("ClearFocus", nothing);
-  fn("GetRaidRosterInfo", nothing);
-  fn("UnitIsTappedByAllThreatList", nil);
+  fn("UnitVehicleSkin", (vm) => {
+    const seat = ride(vm)?.seat;
+    if (!seat) return 0;
+    vm.pushString(["Natural", "Mechanical"][seat.uiSkin] ?? "");
+    return 1;
+  });
   fn("GetPVPTimer", (vm) => { vm.pushNumber(0); return 1; });
   fn("GetBillingTimeRested", nil);
-  // SetUIVisibility shows or hides what the engine draws into the 3D world (names, nameplates); there
-  // is no 3D world yet (Milestone 2), and UIParent itself is shown by the caller.
-  fn("SetUIVisibility", nothing);
+  // SetUIVisibility(shown) (0x517c20: a boolean, true by default): WorldState.uiVisible. UIParent
+  // itself is hidden or shown by the caller (TOGGLEUI).
+  fn("SetUIVisibility", (vm) => { world.uiVisible = clientBoolean(vm, 1, true); return 0; });
   // No spell waits for a target and nothing can be targeted before Milestone 3: nothing to stop or clear.
-  fn("SpellStopTargeting", nil);
   // ClearTarget answers whether there was a target to clear (ToggleGameMenu tests it).
   fn("ClearTarget", (vm) => {
     const had = world.target !== undefined;
@@ -691,21 +982,80 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     return 1;
   });
   fn("GetInventoryItemID", (vm) => { vm.push(isPlayerUnit(vm) ? host.items.equipped(vm.toNumber(2) ?? 0) : undefined); return 1; });
-  fn("GetInventoryAlertStatus", zero);
-  fn("GetWeaponEnchantInfo", nothing);
-  fn("GetNumShapeshiftForms", zero);
-  fn("GetShapeshiftFormInfo", nothing);
-  fn("GetShapeshiftForm", zero);
-  fn("GetBonusBarOffset", zero);
+  // RandomRoll(min, max) (0x516610): both strings or numbers, else its usage error; atoi each; nothing for
+  // 0 and 0 or a negative min; MSG_RANDOM_ROLL (u32 min, u32 max) when min <= max <= 1000000.
+  fn("RandomRoll", (vm) => {
+    const isText = (i: number) => vm.type(i) === LuaType.String || vm.type(i) === LuaType.Number;
+    if (!isText(1) || !isText(2)) return vm.raise('Usage: RandomRoll("max") or RandomRoll("min", "max")');
+    const atoi = (i: number) => Number.parseInt(vm.toString(i) ?? "", 10) || 0;
+    const min = atoi(1), max = atoi(2);
+    if ((min === 0 && max === 0) || min < 0) return 0;
+    if (min <= max && max <= 1000000) host.send(OPCODES.MSG_RANDOM_ROLL, new PacketWriter().u32(min).u32(max).toUint8Array());
+    return 0;
+  });
+  // The summon (SMSG_SUMMON_REQUEST): GetSummonConfirmSummoner 0x516510 (the name, "" until known),
+  // GetSummonConfirmAreaName 0x516580 (AreaTable's name), GetSummonConfirmTimeLeft 0x5164b0 (whole
+  // seconds), ConfirmSummon 0x51b050 (refused while dead, stunned, fleeing, confused or in combat:
+  // UNIT_FIELD_FLAGS 0x40000, 0x800000, 0x400000, 0x80000) and CancelSummon 0x51b110: CMSG_SUMMON_RESPONSE
+  // (u64 summoner, u8 1 or 0).
+  fn("GetSummonConfirmSummoner", (vm) => { const s = host.summon?.(); vm.pushString(s ? host.chat.nameOf(s.summoner) ?? "" : ""); return 1; });
+  fn("GetSummonConfirmAreaName", (vm) => { const s = host.summon?.(); vm.pushString(s ? characters.zoneName(s.area) ?? "" : ""); return 1; });
+  fn("GetSummonConfirmTimeLeft", (vm) => {
+    const s = host.summon?.();
+    vm.pushNumber(s ? Math.max(0, Math.trunc((s.until - performance.now()) / 1000)) : 0);
+    return 1;
+  });
+  const answerSummon = (accept: boolean) => {
+    const s = host.summon?.();
+    if (s) host.send(OPCODES.CMSG_SUMMON_RESPONSE, new PacketWriter().u64(s.summoner).u8(accept ? 1 : 0).toUint8Array());
+  };
+  fn("ConfirmSummon", () => {
+    const flags = world.player.fields.get(F.UNIT_FIELD_FLAGS) ?? 0;
+    const dead = (world.player.fields.get(F.UNIT_FIELD_HEALTH) ?? 1) === 0;
+    if (!dead && (flags & (0x40000 | 0x800000 | 0x400000 | 0x80000)) === 0) answerSummon(true);
+    return 0;
+  });
+  fn("CancelSummon", () => { answerSummon(false); return 0; });
+  // HasFullControl (0x611600): control not taken away (SMSG_CLIENT_CONTROL_UPDATE) and alive.
+  fn("HasFullControl", (vm) => flag(vm, (host.controlled?.() ?? true) && (world.player.fields.get(F.UNIT_FIELD_HEALTH) ?? 1) > 0));
+  // GetFramerate (0x510470): the frames drawn per second.
+  fn("GetFramerate", (vm) => { vm.pushNumber(host.framerate?.() ?? 0); return 1; });
+  // IsMouseButtonDown([button]) (0x5148b0): a number (1 left, 2 right, 3 middle, 4, 5) or a name; none: any.
+  fn("IsMouseButtonDown", (vm) => {
+    const held = host.heldButtons?.() ?? new Set<string>();
+    const names = ["LeftButton", "RightButton", "MiddleButton", "Button4", "Button5"];
+    if (vm.type(1) === LuaType.Number) return flag(vm, held.has(names[Math.trunc(vm.toNumber(1)!) - 1] ?? ""));
+    if (vm.type(1) === LuaType.String) return flag(vm, held.has(vm.toString(1)!));
+    return flag(vm, held.size > 0);
+  });
+  // GetInventoryAlertStatus(index) (0x5e7fa0): 0 fine, 1 low, 2 broken (InventoryAlerts.ts); 0 out of 1..12.
+  fn("GetInventoryAlertStatus", (vm) => {
+    const index = vm.toNumber(1);
+    if (index === undefined) return vm.raise("Usage: GetInventoryAlertStatus(index)");
+    vm.pushNumber(host.inventoryAlerts?.()[Math.round(index) - 1] ?? 0);
+    return 1;
+  });
+  // GetWeaponEnchantInfo (0x5eaca0): for the main and the off hand (slots 15, 16), with a temporary
+  // enchantment (ITEM_FIELD_ENCHANTMENT_2_1): 1, the milliseconds left (0x707120, from
+  // SMSG_ITEM_ENCHANT_TIME_UPDATE; nil when the slot has no duration field, 0x5e8290) and the charges
+  // (0x5e82c0, ITEM_FIELD_ENCHANTMENT_2_3 as a short); else nil, nil, nil. Not built: the item state bit
+  // 0x2000 its first check reads.
+  fn("GetWeaponEnchantInfo", (vm) => {
+    for (const slot of [15, 16]) {
+      const item = host.inventory?.slot(slot);
+      const fields = item && world.items.get(item.guid);
+      const id = fields?.get(I.ITEM_FIELD_ENCHANTMENT_1_1 + 3) ?? 0;
+      if (!item || !fields || id === 0) { vm.pushNil(); vm.pushNil(); vm.pushNil(); continue; }
+      vm.pushNumber(1);
+      if ((fields.get(I.ITEM_FIELD_ENCHANTMENT_1_1 + 4) ?? 0) === 0) vm.pushNil();
+      else vm.pushNumber(Math.max(0, Math.round((host.enchantExpiry?.(item.guid, 1) ?? 0) - performance.now())));
+      vm.pushNumber(((fields.get(I.ITEM_FIELD_ENCHANTMENT_1_1 + 5) ?? 0) << 16) >> 16);
+    }
+    return 6;
+  });
   fn("GetNumCompanions", zero);
   fn("GetCompanionInfo", nothing);
-  fn("HasPetUI", nil);
   fn("HasPetSpells", nil);
-  fn("PetHasActionBar", nil);
-  fn("GetPetActionInfo", nothing);
-  fn("GetPetActionCooldown", (vm) => { vm.pushNumber(0); vm.pushNumber(0); vm.pushNumber(0); return 3; });
-  fn("GetPetActionsUsable", nil);
-  fn("GetPetHappiness", nil);
   fn("GetNumTrackingTypes", zero);
   fn("GetTrackingInfo", nothing);
   fn("GetTrackingTexture", nil);
@@ -716,14 +1066,12 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("GetActiveTalentGroup", yes);
   fn("GetUnspentTalentPoints", zero);
   fn("GetNumQuestLogEntries", (vm) => { vm.pushNumber(0); vm.pushNumber(0); return 2; });
-  fn("GetNumQuestWatches", zero);
   // There is no quest log or achievement tracking yet: no timed quests, no tracked achievements,
   // nothing to sort, no quests on the map.
   fn("GetQuestTimers", nothing);
   // The stable (PetStable.lua runs on UNIT_PET): no pet and no stable list, which the server sends
   // only at a stable master (SMSG_PET_STABLE_LIST). -1 is "none selected".
   fn("GetSelectedStablePet", (vm) => { vm.pushNumber(-1); return 1; });
-  fn("GetPetIcon", nil);
   fn("GetStablePetInfo", nothing);
   fn("GetStablePetFoodTypes", nothing);
   fn("GetNumStableSlots", zero);
@@ -734,7 +1082,67 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("SetPetStablePaperdoll", nothing);
   fn("GetPetFoodTypes", nothing);
   fn("GetPetTalentTree", nil);
-  fn("UnitCreatureFamily", nil);
+  // UnitCreatureFamily (0x611820): the creature template's family (0x7153e0), CreatureFamily.dbc's name.
+  // RequestRaidInfo (0x500be0): CMSG_REQUEST_RAID_INFO, no body. GetNumSavedInstances (0x4fca50).
+  // GetSavedInstanceInfo(index) (0x4ff2c0): name (Map.dbc), instance id (its low word), seconds to
+  // reset, difficulty + 1, locked, extended, the id's high word, isRaid (instance type 2), max
+  // players (0x634ab0), difficulty name (MapDifficulty's global string); out of range: nil, 0, nil,
+  // 0, false, false, 0, false, 0, "".
+  // Action bar pages (Wow.exe): ChangeActionBarPage(page) 0x5a7f60, 1..6 ("ChangeActionBarPage() needs a
+  // page in the range 1 to 6"), ACTIONBAR_PAGE_CHANGED when it is another; GetActionBarPage 0x5a7fd0.
+  // GetActionBarToggles 0x5a8790: the four extra bars from PLAYER_FIELD_BYTES' third byte (1 or nil
+  // each); SetActionBarToggles 0x5a8290: the four flags (0x815500) as a mask in CMSG_SET_ACTIONBAR_TOGGLES.
+  // Not built: the possess bar's page 1 (0xc1e5a0) and the combat lockdown check (0x5191c0).
+  let actionBarPage = 0;
+  fn("ChangeActionBarPage", (vm) => {
+    const page = Math.trunc(vm.toNumber(1) ?? 0) - 1;
+    if (page < 0 || page > 5) return vm.raise("ChangeActionBarPage() needs a page in the range 1 to 6");
+    if (page !== actionBarPage) { actionBarPage = page; runtime.fireEvent("ACTIONBAR_PAGE_CHANGED"); }
+    return 0;
+  });
+  fn("GetActionBarPage", (vm) => { vm.pushNumber(actionBarPage + 1); return 1; });
+  fn("GetActionBarToggles", (vm) => {
+    const toggles = ((world.player.fields.get(F.PLAYER_FIELD_BYTES) ?? 0) >>> 16) & 0xff;
+    for (let bar = 0; bar < 4; bar++) vm.push((toggles & (1 << bar)) !== 0 ? 1 : undefined);
+    return 4;
+  });
+  fn("SetActionBarToggles", (vm) => {
+    let mask = 0;
+    for (let bar = 0; bar < 4; bar++) if (clientBoolean(vm, bar + 1, false)) mask |= 1 << bar;
+    host.send(OPCODES.CMSG_SET_ACTIONBAR_TOGGLES, Uint8Array.of(mask));
+    return 0;
+  });
+  fn("RequestRaidInfo", () => { host.send(OPCODES.CMSG_REQUEST_RAID_INFO, new Uint8Array()); return 0; });
+  fn("GetNumSavedInstances", (vm) => { vm.pushNumber(host.savedInstances?.().length ?? 0); return 1; });
+  fn("GetSavedInstanceInfo", (vm) => {
+    const index = vm.toNumber(1);
+    if (index === undefined) return vm.raise("Usage: GetSavedInstanceInfo(index)");
+    const saved = host.savedInstances?.()[Math.round(index) - 1];
+    const name = saved && tables.mapName(saved.map);
+    if (!saved || name === undefined) {
+      vm.pushNil(); vm.pushNumber(0); vm.pushNil(); vm.pushNumber(0); vm.pushBoolean(false); vm.pushBoolean(false);
+      vm.pushNumber(0); vm.pushBoolean(false); vm.pushNumber(0); vm.pushString("");
+      return 10;
+    }
+    const difficulty = tables.mapDifficulty(saved.map, saved.difficulty);
+    vm.pushString(name);
+    vm.pushNumber(Number(saved.id & 0xffffffffn));
+    vm.pushNumber(saved.reset);
+    vm.pushNumber(saved.difficulty + 1);
+    vm.pushBoolean(saved.locked);
+    vm.pushBoolean(saved.extended);
+    vm.pushNumber(Number(saved.id >> 32n));
+    vm.pushBoolean(tables.instanceType(saved.map) === 2);
+    vm.pushNumber(difficulty?.maxPlayers ?? tables.mapMaxPlayers(saved.map));
+    vm.pushString(difficulty?.difficultyString ? runtime.globalString(difficulty.difficultyString) ?? "" : "");
+    return 10;
+  });
+  fn("UnitCreatureFamily", (vm) => {
+    const unit = unitString(vm, "UnitCreatureFamily");
+    const family = unit && !isPlayer(unit) && unit.entry ? host.creature?.(unit.entry)?.family : undefined;
+    vm.push(family ? tables.creatureFamilyName(family) : undefined);
+    return 1;
+  });
   fn("GetTrackedAchievements", nothing);
   fn("SortQuestWatches", nothing);
   fn("QuestMapUpdateAllQuests", zero);
@@ -747,43 +1155,27 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   });
 
   // ------------------------------------------------------------------ action bars (empty until the server sends the buttons)
-  fn("GetActionTexture", nil);
-  fn("GetActionInfo", nothing);
-  fn("HasAction", nil);
-  fn("GetActionText", nil);
-  fn("GetActionCount", zero);
-  fn("IsUsableAction", nothing);
-  fn("IsConsumableAction", nil);
-  fn("IsStackableAction", nil);
-  fn("IsAttackAction", nil);
-  fn("IsAutoRepeatAction", nil);
-  fn("IsCurrentAction", nil);
-  fn("IsEquippedAction", nil);
-  fn("IsActionInRange", nil);
-  fn("GetActionBarPage", yes);
-  fn("ChangeActionBarPage", nothing);
+  // GetActionText (0x5a7d90): a macro's or an equipment set's name; neither is built, so nil.
+  // GetActionCount 0x5a7d10, IsConsumableAction 0x5a9c80, IsStackableAction 0x5a8720, IsEquippedAction
+  // 0x5a8bc0 (ActionCounts.ts); each wants a number ("Usage: …(slot)").
+  const counts = host.actionCounts;
+  const slotArg = (vm: Lua, name: string) => (vm.toNumber(1) === undefined ? vm.raise(`Usage: ${name}(slot)`) : Math.trunc(vm.toNumber(1)!));
+  fn("GetActionCount", (vm) => { const slot = slotArg(vm, "GetActionCount"); vm.pushNumber(counts ? actionCount(slot, counts) : 0); return 1; });
+  fn("IsConsumableAction", (vm) => flag(vm, counts !== undefined && isConsumableAction(slotArg(vm, "IsConsumableAction"), counts)));
+  fn("IsStackableAction", (vm) => flag(vm, counts !== undefined && isStackableAction(slotArg(vm, "IsStackableAction"), counts)));
+  fn("IsEquippedAction", (vm) => flag(vm, counts !== undefined && isEquippedAction(slotArg(vm, "IsEquippedAction"), counts)));
   // Which of the four extra bars are shown: none, as for a new character.
-  fn("GetActionBarToggles", nothing);
-  fn("SetActionBarToggles", nothing);
   fn("GetMultiCastTotemSpells", nothing);
   fn("GetMultiCastBarOffset", zero);
 
   // ------------------------------------------------------------------ groups, PvP, queues, instances (none)
-  fn("GetNumPartyMembers", zero);
-  fn("GetNumRaidMembers", zero);
-  fn("GetPartyMember", nil);
-  fn("IsPartyLeader", nil);
-  fn("IsRaidLeader", nil);
-  fn("IsRaidOfficer", nil);
-  fn("GetLootMethod", (vm) => { vm.pushString("freeforall"); return 1; });
-  fn("GetRealNumPartyMembers", zero);
-  fn("GetRealNumRaidMembers", zero);
-  fn("RequestRaidInfo", nothing);
-  fn("GetNumSavedInstances", zero);
   fn("IsInInstance", (vm) => { vm.pushNil(); vm.pushString("none"); return 2; });
   fn("GetZonePVPInfo", nothing);
   fn("GetBattlefieldStatus", (vm) => { vm.pushString("none"); return 1; });
   fn("GetMaxBattlefieldID", zero);
+  // GetBattlefieldInfo() (Wow.exe 0x54d770): the open battlemaster's list (SMSG_BATTLEFIELD_LIST, not
+  // built); with none open it answers nothing, and BattlefieldFrame_Update stops there.
+  fn("GetBattlefieldInfo", () => 0);
   fn("GetNumBattlegroundTypes", zero);
   fn("GetNumWorldStateUI", zero);
   fn("GetWorldStateUIInfo", nothing);
@@ -819,7 +1211,6 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("GetCursorMoney", zero);
   fn("UnitInBattleground", nil);
   fn("RequestBattlefieldPositions", nothing);
-  fn("GetNumBattlefieldPositions", zero);
   fn("GetLFGRoleUpdate", nothing);
   fn("GetLFGRoles", nothing);
   fn("GetLFGDeserterExpiration", nil);
@@ -834,17 +1225,76 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("Sound_ChatSystem_GetNumOutputDrivers", zero);
   fn("HasCompletedAnyAchievement", nil);
   fn("GetPVPSessionStats", (vm) => { vm.pushNumber(0); vm.pushNumber(0); return 2; });
-  fn("OffhandHasWeapon", nil);
-  fn("GetSpellTabInfo", nothing);
-  fn("GetNumSpellTabs", zero);
+  // OffhandHasWeapon (0x5eac10): the off hand slot (16, 0x754390) holds an item of class 2, weapons (Item.dbc
+  // field 1, 0x707220).
+  fn("OffhandHasWeapon", (vm) => {
+    const item = host.inventory?.slot(16);
+    return flag(vm, item !== undefined && host.itemCache.get(item.entry)?.itemClass === 2);
+  });
   fn("GetAdjustedSkillPoints", zero);
-  fn("SelectQuestLogEntry", nothing);
-  fn("GetQuestLogSelection", zero);
-  fn("GetMasterLootCandidate", nil);
+  // Loot rolls (LootRolls.ts): GetLootRollItemInfo(id) 0x5889d0 (texture, name, count, quality,
+  // bindOnPickUp, canNeed, canGreed, canDisenchant, the three reasons, the disenchant skill),
+  // GetLootRollItemLink 0x588c00, GetLootRollTimeLeft 0x588cc0 (ms), RollOnLoot 0x588d60 /
+  // ConfirmLootRoll 0x588dd0. The master looter: GetMasterLootCandidate(index) 0x588920 (the
+  // candidate's name), GiveMasterLoot(slot, index) 0x589600 (CMSG_LOOT_MASTER_GIVE: the loot's
+  // object, the slot, the candidate).
+  const rollOf = (vm: Lua, name: string) => {
+    const id = vm.toNumber(1);
+    if (id === undefined) return vm.raise(`Usage: ${name}(id)`);
+    return host.lootRolls?.rolls.get(Math.round(id));
+  };
+  fn("GetLootRollItemInfo", (vm) => {
+    const roll = rollOf(vm, "GetLootRollItemInfo");
+    const item = roll && host.items.records.get(roll.item);
+    const template = roll && host.itemCache.get(roll.item);
+    if (!roll || !template) return 0;
+    vm.pushString(item?.icon || "Interface\Icons\INV_Misc_QuestionMark");
+    vm.pushString(template.name);
+    vm.pushNumber(roll.count);
+    vm.pushNumber(template.quality);
+    vm.push(template.bonding === 1 ? 1 : undefined);
+    for (const bit of [2, 4, 8]) vm.push((roll.mask & bit) !== 0 ? 1 : undefined);
+    for (const reason of roll.reasons) vm.pushNumber(reason);
+    vm.pushNumber(template.requiredDisenchantSkill);
+    return 12;
+  });
+  fn("GetLootRollItemLink", (vm) => {
+    const roll = rollOf(vm, "GetLootRollItemLink");
+    const template = roll && host.itemCache.get(roll.item);
+    vm.push(roll && template ? `${itemQualityColor(template.quality).hex}|Hitem:${roll.item}:0:0:0:0:0:${roll.property}:0:${world.player.level}|h[${template.name}]|h|r` : undefined);
+    return 1;
+  });
+  fn("GetLootRollTimeLeft", (vm) => {
+    const roll = rollOf(vm, "GetLootRollTimeLeft");
+    vm.pushNumber(roll ? Math.max(0, roll.end - performance.now()) : 0);
+    return 1;
+  });
+  for (const [name, confirmed] of [["RollOnLoot", false], ["ConfirmLootRoll", true]] as const) {
+    fn(name, (vm) => {
+      const id = vm.toNumber(1), type = vm.toNumber(2);
+      if (id === undefined || type === undefined) return vm.raise(`Usage: ${name}(id, rollType)`);
+      host.lootRolls?.roll(Math.round(id), Math.trunc(type), confirmed);
+      return 0;
+    });
+  }
+  fn("GetMasterLootCandidate", (vm) => {
+    const index = vm.toNumber(1);
+    if (index === undefined) return vm.raise("Usage: GetMasterLootCandidate(index)");
+    const guid = host.lootRolls?.candidates[Math.round(index) - 1];
+    vm.push(guid ? host.chat?.nameOf(guid) ?? (guid === world.player.guid ? world.player.name : undefined) : undefined);
+    return 1;
+  });
+  fn("GiveMasterLoot", (vm) => {
+    const slot = vm.toNumber(1), index = vm.toNumber(2);
+    if (slot === undefined || index === undefined) return vm.raise("Usage: GiveMasterLoot(slot, index)");
+    const target = host.lootRolls?.candidates[Math.round(index) - 1];
+    const object = host.loot?.guid;
+    if (target && object !== undefined) host.send(OPCODES.CMSG_LOOT_MASTER_GIVE, new PacketWriter().u64(object).u8(Math.round(slot) - 1).u64(target).toUint8Array());
+    return 0;
+  });
   fn("SetWhoToUI", nothing);
   fn("SetGuildRosterSelection", nothing);
   fn("GetGuildRosterSelection", zero);
-  fn("IsPetAttackAction", nil);
   fn("GetPossessInfo", nothing);
   fn("IsXPUserDisabled", nil);
   // Bank bag slots bought, and whether all are.
@@ -852,8 +1302,6 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("GetTotemInfo", nothing);
   // Tutorials are shown from the server's tutorial flags; none are triggered by the client here.
   fn("TriggerTutorial", nothing);
-  // Primary stats (base, effective, positive, negative) are unknown until the server sends them.
-  fn("UnitStat", (vm) => { for (let index = 0; index < 4; index++) vm.pushNumber(0); return 4; });
   // The base rune of each of the six slots (AzerothCore Player::InitRunes: blood, unholy, frost), counted from 1.
   fn("GetRuneType", (vm) => {
     const rune = vm.toNumber(1) ?? 0;
@@ -909,7 +1357,6 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     return 2;
   });
   // The group's loot threshold; without a group, the default (uncommon).
-  fn("GetLootThreshold", (vm) => { vm.pushNumber(2); return 1; });
   // Server time of day (hours, minutes), from the server's SMSG_LOGIN_SETTIMESPEED.
   fn("GetGameTime", (vm) => {
     const time = world.gameTime();
@@ -923,10 +1370,94 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("CanHearthAndResurrectFromArea", nil);
   fn("GetChannelDisplayInfo", nothing);
   fn("GetNumVoiceSessionMembersBySessionID", zero);
-  // The player's 5-man difficulty setting: normal until the server says otherwise.
-  fn("GetDungeonDifficulty", yes);
-  fn("GetRaidDifficulty", yes);
-  fn("SetAbandonQuest", nothing);
+  // Difficulty (Difficulty.ts): GetDungeonDifficulty 0x515790 / GetRaidDifficulty 0x515810 (the one in
+  // effect + 1, the own + 1), SetDungeonDifficulty 0x526050 / SetRaidDifficulty 0x5261a0 (a number,
+  // else their usage error), ResetInstances 0x515630.
+  const instances = host.instances;
+  fn("GetDungeonDifficulty", (vm) => { vm.pushNumber((instances?.currentDungeon ?? 0) + 1); vm.pushNumber((instances?.dungeon ?? 0) + 1); return 2; });
+  fn("GetRaidDifficulty", (vm) => { vm.pushNumber((instances?.currentRaid ?? 0) + 1); vm.pushNumber((instances?.raid ?? 0) + 1); return 2; });
+  fn("SetDungeonDifficulty", (vm) => {
+    const value = vm.toNumber(1);
+    if (value === undefined) return vm.raise("Usage: SetDungeonDifficulty(difficulty)");
+    instances?.luaSetDungeon(value);
+    return 0;
+  });
+  fn("SetRaidDifficulty", (vm) => {
+    const value = vm.toNumber(1);
+    if (value === undefined) return vm.raise("Usage: SetRaidDifficulty(difficulty)");
+    instances?.luaSetRaid(value);
+    return 0;
+  });
+  fn("ResetInstances", () => { instances?.resetInstances(); return 0; });
+  // The difficulty switch inside a raid (the portrait menu): CanChangePlayerDifficulty (0x52d000)
+  // answers whether the player may (0x52cbc0: the map is a raid, Map.dbc instance type 2, whose
+  // difficulty can be switched inside, flag 0x100 (0x519640), and the player leads the group) and
+  // whether the switch's cooldown is over (0xbd1984, set by SMSG_CHANGEPLAYER_DIFFICULTY_RESULT
+  // code 6: not built, AzerothCore never sends it). ChangePlayerDifficulty(difficulty) (0x52e420 ->
+  // 0x52d8d0): 0 or 1 sends CMSG_CHANGEPLAYER_DIFFICULTY (u32), when allowed. AzerothCore ignores it.
+  const mayChangeDifficulty = () => {
+    const map = world.player.map;
+    const leader = host.group?.leader;
+    return tables.instanceType(map) === 2 && (tables.mapFlags(map) & 0x100) !== 0 && (host.group?.members.length ?? 0) > 0 && leader === world.player.guid;
+  };
+  fn("CanChangePlayerDifficulty", (vm) => { vm.pushBoolean(mayChangeDifficulty()); vm.pushBoolean(true); return 2; });
+  fn("ChangePlayerDifficulty", (vm) => {
+    if (vm.type(1) !== LuaType.Number && vm.type(1) !== LuaType.String) return vm.raise('Usage: SetPlayerDifficulty("difficulty")');
+    const difficulty = Math.trunc(vm.toNumber(1) ?? -1);
+    if (mayChangeDifficulty() && difficulty >= 0 && difficulty < 2) host.send(OPCODES.CMSG_CHANGEPLAYER_DIFFICULTY, new PacketWriter().u32(difficulty).toUint8Array());
+    return 0;
+  });
+  // The lock warning (Instances.ts): GetInstanceLockTimeRemaining 0x516340, RespondInstanceLock 0x613ed0.
+  fn("GetInstanceLockTimeRemaining", (vm) => {
+    const [seconds, extending, total, killed] = instances?.lockRemaining() ?? [0, false, 0, 0];
+    vm.pushNumber(seconds); vm.push(extending); vm.pushNumber(total); vm.pushNumber(killed);
+    return 4;
+  });
+  fn("GetInstanceBootTimeRemaining", (vm) => { vm.pushNumber(instances?.bootRemaining() ?? 0); return 1; });
+  fn("RespondInstanceLock", (vm) => { instances?.respondLock(clientBoolean(vm, 1, false)); return 0; });
+  // SetSavedInstanceExtend(index, extend) (0x50dc10): a number and a boolean, else nothing; a saved
+  // instance's extended flag, the system line RAID_INSTANCE_LOCK_EXTENDED / _NOT_EXTENDED with its
+  // name and difficulty (0x4fe070), and CMSG_SET_SAVED_INSTANCE_EXTEND (u32 map, u32 difficulty, u8).
+  fn("SetSavedInstanceExtend", (vm) => {
+    const index = vm.toNumber(1);
+    if (index === undefined || vm.type(2) !== LuaType.Boolean) return 0;
+    const extend = vm.toBoolean(2);
+    const saved = host.savedInstances?.()[Math.round(index) - 1];
+    if (!saved) return 0;
+    saved.extended = extend;
+    const format = runtime.globalString(extend ? "RAID_INSTANCE_LOCK_EXTENDED" : "RAID_INSTANCE_LOCK_NOT_EXTENDED");
+    if (format) runtime.fireEvent("CHAT_MSG_SYSTEM", formatString(format, host.instanceName?.(saved.map, saved.difficulty) ?? ""), "", "", "", "", "", 0, 0, "", 0, 0, "");
+    host.send(OPCODES.CMSG_SET_SAVED_INSTANCE_EXTEND, new PacketWriter().u32(saved.map).u32(saved.difficulty).u8(extend ? 1 : 0).toUint8Array());
+    return 0;
+  });
+  // UnitInRange("unit") (0x612f10): 1 for a party (0x52d310) or raid (0x573200) member in sight within 40
+  // yards (0xa0ff3c; 3D, at most), else nil. CheckInteractDistance("unit", 1..4) (0x51b240): 1 when the
+  // squared 3D distance is under the index's (0xac8a64..0xac8a70: 1 inspect 900, 2 trade 123.46,
+  // 3 duel 100, 4 follow 900), else nil.
+  const between = (guid: bigint | undefined) => {
+    const a = guid === undefined ? undefined : host.positionOf?.(guid);
+    const b = host.positionOf?.(world.player.guid);
+    return a && b ? (a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2 : undefined;
+  };
+  fn("UnitInRange", (vm) => {
+    const token = vm.toString(1);
+    if (token === undefined) return vm.raise('Usage: UnitInRange("unit")');
+    const guid = world.guidOf(token);
+    const group = host.group;
+    const member = guid !== undefined && group !== undefined && (group.party.includes(guid) || group.raid.some((m) => m.guid === guid));
+    const d2 = member ? between(guid) : undefined;
+    vm.push(d2 !== undefined && Math.sqrt(d2) <= 40 ? 1 : undefined);
+    return 1;
+  });
+  const INTERACT_DISTANCE2 = [900, 123.45677947998047, 100, 900];
+  fn("CheckInteractDistance", (vm) => {
+    const token = vm.toString(1), index = vm.toNumber(2);
+    if (token === undefined || index === undefined) return vm.raise('Usage: CheckInteractDistance("unit", distIndex)');
+    const limit = INTERACT_DISTANCE2[Math.round(index) - 1];
+    const d2 = limit === undefined ? undefined : between(world.guidOf(token));
+    vm.push(d2 !== undefined && d2 < limit! ? 1 : undefined);
+    return 1;
+  });
   fn("GetGuildRosterMOTD", (vm) => { vm.pushString(""); return 1; });
   fn("InitWorldMapPing", nothing);
   fn("GetAttackPowerForStat", zero);
@@ -938,31 +1469,95 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("GetWintergraspWaitTime", nil);
   fn("GetPreviousArenaSeason", zero);
   // name, type, difficulty index, difficulty name, max players, player difficulty, dynamic: the open world.
+  // GetInstanceInfo (0x51a8c0): the map's name, its instance type ("none", "party", "raid", "pvp",
+  // "arena", 0xac8074), the instance's difficulty + 1 (0xbd0894, SMSG_INSTANCE_DIFFICULTY), its
+  // MapDifficulty.dbc row's difficulty string (as a global string) and max players (0x634950: the
+  // row's own, +0x14), the dynamic difficulty (0xbd1980) and whether the map's flag 0x100 lets it
+  // change inside. Without a Map.dbc row: nil, "none", 0, "", 0, 0, nil. GetInstanceDifficulty
+  // (0x515750): the instance's difficulty + 1.
+  const INSTANCE_TYPES = ["none", "party", "raid", "pvp", "arena"];
+  const instanceDifficulty = () => host.instances?.instance ?? 0;
   fn("GetInstanceInfo", (vm) => {
-    vm.push(tables.mapName(world.player.map));
-    vm.pushString("none");
-    vm.pushNumber(0); vm.pushString(""); vm.pushNumber(0); vm.pushNumber(0); vm.pushNil();
+    const map = world.player.map;
+    const type = tables.instanceType(map);
+    if (type === undefined) {
+      vm.pushNil(); vm.pushString("none"); vm.pushNumber(0); vm.pushString(""); vm.pushNumber(0); vm.pushNumber(0); vm.pushNil();
+      return 7;
+    }
+    vm.push(tables.mapName(map));
+    vm.pushString(INSTANCE_TYPES[type] ?? "none");
+    vm.pushNumber(instanceDifficulty() + 1);
+    const row = tables.mapDifficulty(map, instanceDifficulty());
+    vm.pushString(row?.difficultyString ? runtime.globalString(row.difficultyString) ?? "" : "");
+    vm.pushNumber(row?.players ?? 0);
+    vm.pushNumber(host.instances?.player ?? 0);
+    vm.pushBoolean((tables.mapFlags(map) & 0x100) !== 0);
     return 7;
   });
+  fn("GetInstanceDifficulty", (vm) => { vm.pushNumber(instanceDifficulty() + 1); return 1; });
   // The world map is drawn from Milestone 2 on; until then it shows the whole world (WORLDMAP_WORLD_ID 0).
-  fn("GetCurrentMapContinent", zero);
-  fn("GetCurrentMapZone", zero);
-  fn("GetMapZones", nothing);
-  fn("GetMapContinents", nothing);
-  fn("GetUnitMaxHealthModifier", yes);
-  fn("GetUnitHealthRegenRateFromSpirit", zero);
+  // The unit's stat modifiers (0x6127f0 / 0x612870 / 0x612900 / 0x612980 / 0x612a00): for the player or a
+  // pet (UNIT_FIELD_PETNUMBER set), else 0; the argument must be a string.
+  // Health and power: a hunter's pet 1, else the creature's HealthModifier / PowerModifier (0x71b8d0 /
+  // 0x71b960, the creature cache +0x34 / +0x38). Max health: UNIT_FIELD_MAXHEALTHMODIFIER + 1.
+  // Health from spirit (0x71ba60): the first 50 spirit at gtOCTRegenHP, the rest at gtRegenHPPerSpt.
+  // Mana from spirit (0x71b9f0): sqrt(intellect) * spirit * gtRegenMPPerSpt, + 0.001 (0x9e1134).
+  const statUnit = (vm: Lua, name: string): UnitState | undefined => {
+    if (vm.type(1) !== LuaType.String && vm.type(1) !== LuaType.Number) { vm.raise(`Usage: ${name}("unit")`); return undefined; }
+    const unit = unitAt(vm, 1);
+    return unit && (unit === world.player || (unit.fields.get(F.UNIT_FIELD_PETNUMBER) ?? 0) !== 0) ? unit : undefined;
+  };
+  const hunterPetOf = (unit: UnitState): boolean => {
+    if ((unit.fields.get(F.UNIT_FIELD_PETNUMBER) ?? 0) === 0) return false;
+    const creator = (BigInt((unit.fields.get(F.UNIT_FIELD_CREATEDBY + 1) ?? 0) >>> 0) << 32n) | BigInt((unit.fields.get(F.UNIT_FIELD_CREATEDBY) ?? 0) >>> 0);
+    const owner = creator === world.player.guid ? world.player : world.resolveUnit?.(creator);
+    return owner !== undefined && isPlayer(owner) && (((owner.fields.get(F.UNIT_FIELD_BYTES_0) ?? 0) >>> 8) & 0xff) === 3;
+  };
+  const creatureMod = (unit: UnitState, key: "healthMod" | "powerMod") =>
+    hunterPetOf(unit) ? 1 : unit.entry && !isPlayer(unit) ? host.creature?.(unit.entry)?.[key] ?? 0 : 0;
+  const classLevel = (unit: UnitState) => [((unit.fields.get(F.UNIT_FIELD_BYTES_0) ?? 0) >>> 8) & 0xff, unit.fields.get(F.UNIT_FIELD_LEVEL) ?? 1] as const;
+  fn("GetUnitHealthModifier", (vm) => {
+    const unit = statUnit(vm, "GetUnitHealthModifier");
+    vm.pushNumber(unit ? creatureMod(unit, "healthMod") : 0);
+    return 1;
+  });
+  fn("GetUnitPowerModifier", (vm) => {
+    const unit = statUnit(vm, "GetUnitPowerModifier");
+    vm.pushNumber(unit ? creatureMod(unit, "powerMod") : 0);
+    return 1;
+  });
+  fn("GetUnitMaxHealthModifier", (vm) => {
+    const unit = statUnit(vm, "GetUnitMaxHealthModifier");
+    const bits = unit?.fields.get(F.UNIT_FIELD_MAXHEALTHMODIFIER) ?? 0;
+    vm.pushNumber(unit ? new Float32Array(new Uint32Array([bits >>> 0]).buffer)[0]! + 1 : 0);
+    return 1;
+  });
+  fn("GetUnitHealthRegenRateFromSpirit", (vm) => {
+    const unit = statUnit(vm, "GetUnitHealthRegenRateFromSpirit");
+    if (!unit) { vm.pushNumber(0); return 1; }
+    const spirit = Math.max(0, unit.fields.get(F.UNIT_FIELD_STAT4) ?? 0);
+    const base = Math.min(spirit, 50);
+    const [classId, level] = classLevel(unit);
+    vm.pushNumber(base * Math.fround(tables.regenRatio("baseHp", classId, level)) + tables.regenRatio("hp", classId, level) * (spirit - base));
+    return 1;
+  });
+  fn("GetUnitManaRegenRateFromSpirit", (vm) => {
+    const unit = statUnit(vm, "GetUnitManaRegenRateFromSpirit");
+    if (!unit) { vm.pushNumber(0); return 1; }
+    const [classId, level] = classLevel(unit);
+    const spirit = Math.max(0, unit.fields.get(F.UNIT_FIELD_STAT4) ?? 0);
+    const intellect = Math.max(0, unit.fields.get(F.UNIT_FIELD_STAT3) ?? 0);
+    vm.pushNumber(Math.sqrt(intellect) * tables.regenRatio("mp", classId, level) * spirit + Math.fround(0.001));
+    return 1;
+  });
   // Refer-a-friend summoning: not linked, so no cooldown.
   fn("GetSummonFriendCooldown", (vm) => { vm.pushNumber(0); vm.pushNumber(0); return 2; });
-  fn("GetReadyCheckStatus", nil);
   fn("GetCurrentMapDungeonLevel", zero);
   fn("UnitIsTalking", nil);
   fn("GetPVPRankProgress", zero);
   fn("CanPartyLFGBackfill", nil);
-  fn("GetPartyLeaderIndex", zero);
   fn("DungeonUsesTerrainMap", nil);
   fn("IsPVPTimerRunning", nil);
-  // base, effective, armor, positive, negative: not read from the update fields yet.
-  fn("UnitArmor", (vm) => { for (let index = 0; index < 5; index++) vm.pushNumber(0); return 5; });
   // Roles are assigned in a dungeon-finder group; there is none.
   fn("UnitGroupRolesAssigned", (vm) => { vm.pushNil(); vm.pushNil(); vm.pushNil(); return 3; });
   // Tank, healer, damage: the roles each class can take in the 3.3.5 dungeon finder.
@@ -980,14 +1575,14 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   });
   fn("IsActiveBattlefieldArena", nil);
   // Pass on loot rolls: off, the default.
-  fn("GetOptOutOfLoot", nil);
+  fn("GetOptOutOfLoot", (vm) => { vm.push(host.lootRolls?.optOut ? 1 : undefined); return 1; });
+  fn("SetOptOutOfLoot", (vm) => { host.lootRolls?.setOptOut(vm.toBoolean(1)); return 0; });
   fn("IsPartyLFG", nil);
   fn("GetNumFriends", (vm) => { vm.pushNumber(0); vm.pushNumber(0); return 2; });
   fn("GetNumIgnores", zero);
   // Play-time limits (China) are not active.
   fn("PartialPlayTime", nil);
   fn("NoPlayTime", nil);
-  fn("GetMapInfo", nothing);
   fn("GetSendMailPrice", zero);
   fn("GetCritChanceFromAgility", zero);
   fn("GetSpellCritChanceFromIntellect", zero);
@@ -1001,7 +1596,8 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   // ------------------------------------------------------------------ chat windows
   installChatWindowApi(runtime, chatWindows);
   fn("UpdateSpells", nothing);
-  fn("CanExitVehicle", nil);
+  // CanExitVehicle (0x5fb9c0 -> 0x5fb560): seated, and the seat has flag 0x2000000.
+  fn("CanExitVehicle", (vm) => flag(vm, host.vehicle?.()?.seated === true && ((host.vehicleSeat?.()?.seat.flags ?? 0) & 0x2000000) !== 0));
   (host.combatLog ?? new CombatLog()).install(runtime, cvars);
   // The auto attack: AttackTarget toggles it on the target, StartAttack(unit) starts it, StopAttack stops it.
   fn("AttackTarget", () => {
@@ -1015,41 +1611,19 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   // The world map's zoom (Milestone 2 draws the map).
   fn("IsZoomOutAvailable", nil);
   fn("GetNumMapLandmarks", zero);
-  fn("GetNumMapOverlays", zero);
   // No merchant is open: nothing to repair.
   fn("GetRepairAllCost", (vm) => { vm.pushNumber(0); vm.pushNil(); return 2; });
   fn("GetNumMapDebugObjects", zero);
   fn("GetNumDungeonMapLevels", zero);
-  fn("GetCritChance", zero);
-  fn("GetRangedCritChance", zero);
-  fn("GetSpellCritChance", zero);
-  // base, total, positive, negative of a resistance: not read from the update fields yet.
-  fn("UnitResistance", (vm) => { for (let index = 0; index < 4; index++) vm.pushNumber(0); return 4; });
   // The classes with a relic instead of a ranged slot.
   fn("UnitHasRelicSlot", (vm) => {
     const unit = unitAt(vm, 1);
     return flag(vm, unit !== undefined && ["PALADIN", "DRUID", "SHAMAN", "DEATHKNIGHT"].includes(characters.classFile(unit.classId) ?? ""));
   });
-  fn("GetArmorPenetration", zero);
   // Main and off hand expertise: not read from the update fields yet.
   fn("GetExpertise", (vm) => { vm.pushNumber(0); vm.pushNumber(0); return 2; });
   fn("HasDebugZoneMap", nil);
-  // base, positive, negative: not read from the update fields yet.
-  fn("UnitAttackPower", (vm) => { vm.pushNumber(0); vm.pushNumber(0); vm.pushNumber(0); return 3; });
-  fn("UnitRangedAttackPower", (vm) => { vm.pushNumber(0); vm.pushNumber(0); vm.pushNumber(0); return 3; });
-  // Combat ratings (crit, haste, …) are update fields not read yet.
-  fn("GetCombatRating", zero);
-  fn("GetCombatRatingBonus", zero);
-  // min, max, off-hand min, max, positive, negative, percent: not read from the update fields yet.
-  fn("UnitDamage", (vm) => { for (let index = 0; index < 6; index++) vm.pushNumber(0); vm.pushNumber(1); return 7; });
-  // Main and off hand swing time in seconds (UNIT_FIELD_BASEATTACKTIME, milliseconds).
-  fn("UnitAttackSpeed", (vm) => {
-    const unit = unitAt(vm, 1);
-    if (!unit?.attackTime) return 0;
-    vm.pushNumber(unit.attackTime[0] / 1000);
-    vm.push(unit.attackTime[1] ? unit.attackTime[1] / 1000 : undefined);
-    return 2;
-  });
+  // UnitStat, UnitArmor, UnitResistance, UnitAttackPower, UnitDamage, UnitAttackSpeed: StatsApi.ts.
 
   // ------------------------------------------------------------------ chat channels and emotes
   const { channels } = host;
@@ -1079,21 +1653,63 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     return 0;
   });
   // DoEmote(token[, unit]): the target is the unit's, if the client knows it.
+  // DoEmote("emote"[, "target"]) (Wow.exe 0x500980, 0x6dd9e0): an emote that sets a stand state
+  // (Emotes.dbc type 1: sitting, sleeping, kneeling, standing; the states the mask 0xada2e0 = 0x10b
+  // allows) sends CMSG_STANDSTATECHANGE u32 state (0x6dcb40) while the character is alive; asleep
+  // only those. Then CMSG_TEXT_EMOTE (Channels.ts). Not built: the client playing the animation
+  // before the server's SMSG_EMOTE, the emote's sound number in the packet (0x4ceb70), DANCE's studio.
   fn("DoEmote", (vm) => {
+    if (vm.type(1) !== LuaType.String && vm.type(1) !== LuaType.Number) return vm.raise('Usage: DoEmote("emote"[, "target"])');
+    const record = channels.emoteNamed(vm.toString(1) ?? "");
+    if (!record) return 0;
+    const state = record.emote === undefined ? undefined : tables.emoteStandState(record.emote);
+    const current = (world.player.fields.get(F.UNIT_FIELD_BYTES_1) ?? 0) & 0xff;
+    if (current === 3 && state === undefined) return 0;
+    const alive = (world.player.fields.get(F.UNIT_FIELD_HEALTH) ?? 1) > 0;
+    if (state !== undefined && state < 11 && (0x10b >> state) & 1 && alive) {
+      host.send?.(OPCODES.CMSG_STANDSTATECHANGE, new PacketWriter().u32(state).toUint8Array());
+    }
     const unit = vm.toString(2) ? world.unit(vm.toString(2)!) : undefined;
-    vm.push(channels.emote(vm.argString(1), unit?.guid ?? 0n) ? 1 : undefined);
-    return 1;
+    channels.emote(record.token, unit && unit.guid !== world.player.guid ? unit.guid : 0n);
+    return 0;
   });
 
   // Last, so they replace any empty answer defined above: the character's spells, action bar and stats.
   installSpellApi(runtime, host.spells, host.items, {
+    ...(host.macros ? { macros: host.macros } : {}),
     power: (type) => world.player.power.get(type) ?? 0,
     form: () => world.player.shapeshiftForm,
-    bonusBar: (form) => tables.bonusBar(form),
+    // GetBonusBarOffset (0x5a7f20 / 0x5a83c0): 5 while the vehicle or possess bar is active, else the form's.
+    bonusBar: (form) => (host.petBar?.active ? 5 : tables.bonusBar(form)),
+    currentSpell: () => host.casting.cast?.spellId ?? host.casting.channel?.spellId,
+    pendingSpell: (id) => host.casting.pending.has(id),
+    autoAttacking: () => host.melee?.attacking !== undefined,
+    unitGuid: (token) => world.guidOf(token),
+    cursorSpell: () => (host.cursor?.action?.type === 0 ? host.cursor.action.id : undefined),
+    holdSpell: (id) => host.cursor?.holdAction(0, id),
+    clearCursor: () => host.cursor?.clear(),
+    rangeCaster: () => {
+      const at = host.positionOf?.(world.player.guid);
+      return at && { ...at, combatReach: floatField(world.player, F.UNIT_FIELD_COMBATREACH), moving: ((host.playerMoveFlags?.() ?? 0) & 0x100d) !== 0 };
+    },
+    rangeTarget: (token) => {
+      const unit = token === undefined ? (world.target === undefined ? undefined : world.resolveUnit?.(world.target)) : world.unit(token);
+      const at = unit && host.positionOf?.(unit.guid);
+      if (!unit || !at) return undefined;
+      const r = reactionOf(world.player, unit);
+      const group = host.group;
+      return {
+        ...at, combatReach: floatField(unit, F.UNIT_FIELD_COMBATREACH), moving: host.unitMoving?.(unit.guid) ?? false,
+        health: unit.fields.get(F.UNIT_FIELD_HEALTH) ?? 0, dynamicFlags: unit.fields.get(F.UNIT_DYNAMIC_FLAGS) ?? 0,
+        unitFlags: unit.fields.get(F.UNIT_FIELD_FLAGS) ?? 0, creatureType: creatureOf(unit)?.type ?? 0, isPlayer: isPlayer(unit),
+        friendly: (r ?? 0) >= 5, attackable: r !== undefined && r <= 4 && !(isPlayer(unit) && r === 4),
+        inParty: unit === world.player || (group?.party.includes(unit.guid) ?? false), inRaid: group?.raid.some((m) => m.guid === unit.guid) ?? false,
+      };
+    },
   });
   installSkillApi(runtime, world, tables);
   installItemApi(runtime, {
-    world, items: host.items, cache: host.itemCache, spells: host.spells, tables, characters, inventoryTypes: host.engine.inventoryTypes, inventory: host.inventory, cursor: host.cursor,
+    world, items: host.items, cache: host.itemCache, spells: host.spells, tables, characters, inventoryTypes: host.engine.inventoryTypes, inventory: host.inventory, cursor: host.cursor, ...(host.macros ? { macros: host.macros } : {}),
     send: (opcode, payload) => host.send(opcode, payload), ...(host.loot ? { loot: host.loot } : {}), ...(host.merchant ? { merchant: host.merchant } : {}),
   });
   // Logout (game menu), Exit Game and their countdown dialogs (src/world/Logout.ts).
@@ -1104,8 +1720,45 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("ForceLogout", () => { logout?.force(); return 0; });
   fn("ForceQuit", () => { logout?.quitNow(); return 0; });
   installCastApi(runtime, {
-    casting: host.casting, spells: host.spells, inventory: host.inventory, cache: host.itemCache, send: (opcode, payload) => host.send(opcode, payload), target: () => world.target,
+    casting: host.casting, spells: host.spells, inventory: host.inventory, cache: host.itemCache, cursor: host.cursor, ...(host.petBar ? { petBar: host.petBar } : {}), ...(host.macros ? { macros: host.macros } : {}), send: (opcode, payload) => host.send(opcode, payload), target: () => world.target,
     sell: (item) => { if (!host.merchant?.open) return false; host.merchant.sell(item); return true; },
+  });
+  // A spellbook spell by name, "Name(Rank n)" for one rank, else the highest (0x540200).
+  const spellByName = (text: string): number | undefined => {
+    const match = /^(.*?)\s*(?:\((.*)\))?$/.exec(text.trim());
+    const name = (match?.[1] ?? "").toLowerCase();
+    const rank = match?.[2]?.toLowerCase();
+    let best: { id: number; level: number } | undefined;
+    for (const id of host.spells.known) {
+      const record = host.spells.records.get(id);
+      if (!record || record.name.toLowerCase() !== name) continue;
+      if (rank !== undefined) { if (record.rank.toLowerCase() === rank) return id; continue; }
+      const level = Number(/\d+/.exec(record.rank)?.[0] ?? 0);
+      if (!best || level > best.level) best = { id, level };
+    }
+    return best?.id;
+  };
+  if (host.macros) {
+    installMacroApi(runtime, {
+      macros: host.macros, cursor: host.cursor, action: (slot) => host.spells.action(slot), icons: () => host.macroIcons?.(),
+      spellByName, itemByName: (name) => host.itemCache.byName(name)?.entry,
+      slotItem: (numbers) => numbers.length === 1 ? host.inventory.slot(numbers[0]! - 1)?.entry
+        : numbers.length === 2 ? host.inventory.bagItem(numbers[0]!, numbers[1]!)?.entry : undefined,
+      spellName: (id) => { const record = host.spells.records.get(id); return record ? { name: record.name, rank: record.rank } : undefined; },
+      itemName: (id) => { const template = host.itemCache.get(id); return template ? { name: template.name, link: `${itemQualityColor(template.quality).hex}|Hitem:${id}:0:0:0:0:0:0:0:${world.player.level}|h[${template.name}]|h|r` } : undefined; },
+    });
+  }
+  installPetApi(runtime, {
+    world, petBar: host.petBar, spell: (id) => host.spells.records.get(id),
+    familyIcon: (family) => tables.creatureFamilyIcon(family), personality: (id) => tables.petPersonality(id),
+    petCooldown: (id) => host.casting.petCooldown(id),
+    family: (guid) => { const unit = world.resolveUnit?.(guid); return unit?.entry ? host.creature?.(unit.entry)?.family : undefined; },
+    canAttack: (guid) => {
+      const unit = world.resolveUnit?.(guid);
+      const r = reactionOf(world.player, unit);
+      return r !== undefined && r <= 4 && !(isPlayer(world.player) && isPlayer(unit) && r === 4);
+    },
+    send: (opcode, payload) => host.send(opcode, payload), emit: (event, ...args) => runtime.fireEvent(event, ...args),
   });
   if (host.quests) installQuestApi(runtime, {
     quests: host.quests, playerLevel: () => world.player.level,

@@ -75,17 +75,32 @@ export interface ChatHost {
   readonly session: SessionPort;
   /** The player's own GUID and name (known without asking). */
   readonly player: { guid: bigint; name: string };
+  /** A player's name (and race, gender, class) arrived. */
+  named?: (guid: bigint) => void;
   /** A language's name (Languages.dbc) by id. */
   languageName(id: number): string | undefined;
   /** Fires an interface event, or holds it until the interface runs. */
   emit(event: string, ...args: (string | number | undefined)[]): void;
   /** A joined channel by its full name: its number and zone channel id. */
   channel?(name: string): { number: number; zoneId: number } | undefined;
+  /** An add-on message (LANG_ADDON): its prefix, text, channel and sender, as CHAT_MSG_ADDON names them. */
+  addon?(prefix: string, text: string, channel: string, sender: string): void;
 }
+
+/** CHAT_MSG_ADDON's channel by the message's chat type (Wow.exe 0x50a0a0). */
+const ADDON_CHANNELS = new Map<number, string>([
+  [T.CHAT_MSG_PARTY, "PARTY"], [T.CHAT_MSG_PARTY_LEADER, "PARTY"],
+  [T.CHAT_MSG_RAID, "RAID"], [T.CHAT_MSG_RAID_LEADER, "RAID"], [T.CHAT_MSG_RAID_WARNING, "RAID"],
+  [T.CHAT_MSG_GUILD, "GUILD"], [T.CHAT_MSG_OFFICER, "GUILD"],
+  [T.CHAT_MSG_BATTLEGROUND, "BATTLEGROUND"], [T.CHAT_MSG_BATTLEGROUND_LEADER, "BATTLEGROUND"],
+  [T.CHAT_MSG_WHISPER, "WHISPER"],
+]);
 
 export class Chat {
   readonly #host: ChatHost;
   readonly #names = new Map<bigint, string>();
+  readonly #details = new Map<bigint, { race: number; gender: number; classId: number }>();
+  readonly #asked = new Set<bigint>();
   /** Messages waiting for their author's name. */
   readonly #waiting = new Map<bigint, ChatMessage[]>();
   #lineId = 0;
@@ -110,10 +125,19 @@ export class Chat {
       const guid = readPackedGuid(reader);
       const unknown = reader.u8() !== 0;
       const name = unknown ? undefined : reader.cString();
-      if (name !== undefined) this.#names.set(guid, name);
+      if (name !== undefined) {
+        this.#names.set(guid, name);
+        // Then the realm, u8 race, u8 gender, u8 class (AzerothCore SendNameQueryOpcode).
+        reader.cString();
+        this.#details.set(guid, { race: reader.u8(), gender: reader.u8(), classId: reader.u8() });
+        this.#host.named?.(guid);
+      }
       const waiting = this.#waiting.get(guid) ?? [];
       this.#waiting.delete(guid);
       for (const message of waiting) this.#show(message, name ?? "");
+      const callbacks = this.#whenNamed.get(guid) ?? [];
+      this.#whenNamed.delete(guid);
+      if (name !== undefined) for (const callback of callbacks) callback(name);
     });
   }
 
@@ -127,6 +151,31 @@ export class Chat {
     return this.#names.get(guid);
   }
 
+  /** Race, gender and class of a player whose name the client asked for. */
+  detailsOf(guid: bigint): { race: number; gender: number; classId: number } | undefined {
+    return this.#details.get(guid);
+  }
+
+  readonly #whenNamed = new Map<bigint, ((name: string) => void)[]>();
+
+  /** `then` with the player's name: now when known, else once the name query answers (as 0x67d770 waits). */
+  whenNamed(guid: bigint, then: (name: string) => void): void {
+    const known = this.#names.get(guid);
+    if (known !== undefined) return then(known);
+    const list = this.#whenNamed.get(guid) ?? [];
+    list.push(then);
+    this.#whenNamed.set(guid, list);
+    this.#asked.delete(guid);
+    this.query(guid);
+  }
+
+  /** Asks the server for a player's name (and race, gender, class), unless known or asked already. */
+  query(guid: bigint): void {
+    if (this.#names.has(guid) || this.#asked.has(guid)) return;
+    this.#asked.add(guid);
+    this.#host.session.send(OPCODES.CMSG_NAME_QUERY, new PacketWriter().u64(guid).toUint8Array());
+  }
+
   /** `SendChatMessage`: `type` is the client's chat type name (SAY, YELL, WHISPER, CHANNEL, …). */
   send(text: string, type: string, language: number, target: string | undefined): void {
     const code = (T as Record<string, number>)[`CHAT_MSG_${type.toUpperCase()}`];
@@ -137,7 +186,7 @@ export class Chat {
   }
 
   #receive(message: ChatMessage): void {
-    if (message.language === -1) return; // LANG_ADDON: add-on traffic, no add-ons run here
+    if (message.language === -1) return this.#addon(message);
     if (message.senderName !== undefined || message.sender === 0n || NAMED_TYPES.has(message.type)) {
       this.#show(message, message.senderName ?? "");
       return;
@@ -150,6 +199,21 @@ export class Chat {
       this.#waiting.set(message.sender, [message]);
       this.#host.session.send(OPCODES.CMSG_NAME_QUERY, new PacketWriter().u64(message.sender).toUint8Array());
     }
+  }
+
+  /**
+   * Add-on traffic (LANG_ADDON): CHAT_MSG_ADDON (event 0xbe, Wow.exe 0x50a0a0) with the prefix (the
+   * text before its first tab), the rest, the channel by chat type (PARTY, RAID, GUILD, BATTLEGROUND,
+   * WHISPER, else UNKNOWN) and the sender's name. Nothing is shown in the chat.
+   */
+  #addon(message: ChatMessage): void {
+    const tab = message.text.indexOf("	");
+    if (tab < 0) return;
+    const prefix = message.text.slice(0, tab), text = message.text.slice(tab + 1);
+    const channel = ADDON_CHANNELS.get(message.type) ?? "UNKNOWN";
+    const sender = message.senderName ?? this.#names.get(message.sender) ?? "";
+    this.#host.addon?.(prefix, text, channel, sender);
+    this.#host.emit("CHAT_MSG_ADDON", prefix, text, channel, sender);
   }
 
   #show(message: ChatMessage, author: string): void {

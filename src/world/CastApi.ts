@@ -8,6 +8,7 @@
 // Equipping is CMSG_AUTOEQUIP_ITEM (bag, slot). Positions are the server's (ItemCursor.serverPosition).
 // Installed after the spell and item functions: these answers replace theirs.
 
+import { macroIdOf, type Macros } from "./Macros.ts";
 import { OPCODES } from "../generated/protocol.ts";
 import { LuaType, type Lua } from "../lua/Lua.ts";
 import { PacketWriter } from "../net/PacketWriter.ts";
@@ -15,10 +16,13 @@ import type { UiRuntime } from "../ui/UiRuntime.ts";
 import type { Casting, Cooldown } from "./Casting.ts";
 import { useSpell, type ItemCache } from "./ItemCache.ts";
 import { BACKPACK, WORN_BAGS, type Inventory, type InventoryItem } from "./Inventory.ts";
-import { serverPosition, type ItemLocation } from "./ItemCursor.ts";
-import { ACTION_TYPE, type Spells } from "./Spells.ts";
+import { cursorHoldsAction, needsBindConfirm, placeAction, serverPosition, type ItemCursor, type ItemLocation } from "./ItemCursor.ts";
+import { ACTION_TYPE, TARGET_FLAG, type Spells } from "./Spells.ts";
+import type { PetBar } from "./PetBar.ts";
 
 export interface CastApiHost {
+  /** The macros a macro action runs (Macros.ts). */
+  readonly macros?: Macros;
   readonly casting: Casting;
   readonly spells: Spells;
   readonly inventory: Inventory;
@@ -26,6 +30,10 @@ export interface CastApiHost {
   send(opcode: number, payload: Uint8Array): void;
   /** The selected unit's GUID (its cast bar). */
   target?(): bigint | undefined;
+  /** The controlled unit's bar: its slots cast as that unit. */
+  readonly petBar?: PetBar;
+  /** The cursor: UseAction puts down what it holds. */
+  readonly cursor?: ItemCursor;
   /** With a vendor's window open a bag item is sold instead of used (answers whether it was). */
   sell?(item: bigint): boolean;
 }
@@ -69,14 +77,32 @@ export function installCastApi(runtime: UiRuntime, host: CastApiHost): void {
     const spell = useSpell(template);
     if (!spell) {
       if (template.inventoryType > 0 && "bag" in location) {
-        host.send(OPCODES.CMSG_AUTOEQUIP_ITEM, new PacketWriter().u8(position[0]).u8(position[1]).toUint8Array());
+        const payload = new PacketWriter().u8(position[0]).u8(position[1]).toUint8Array();
+        // An unbound bind-on-equip item asks first (Wow.exe 0x6dfda6..0x6dfe31: AUTOEQUIP_BIND_CONFIRM 0x110 with
+        // the pending index; on the yes CMSG_AUTOEQUIP_ITEM, 0x6dfe89), ItemCursor.needsBindConfirm.
+        if (host.cursor && needsBindConfirm(item, template.bonding)) {
+          runtime.fireEvent("AUTOEQUIP_BIND_CONFIRM", host.cursor.queue({ opcode: OPCODES.CMSG_AUTOEQUIP_ITEM, payload }));
+          return;
+        }
+        host.send(OPCODES.CMSG_AUTOEQUIP_ITEM, payload);
       }
       return;
     }
     const cooldown = casting.cooldown(spell.id, spell);
     if (cooldown) return; // the client refuses a cooling item itself
-    host.send(OPCODES.CMSG_USE_ITEM, useItemPayload(position, spells.nextCastCount(), spell.id, item.guid));
-    casting.sent(spell.id, spell);
+    // A use spell aimed at an item or a spot waits for one (targeting mode, Spells.startTargeting).
+    const aim = (record: { targets: number } | undefined) => {
+      const mask = record?.targets ?? 0;
+      if ((mask & (TARGET_FLAG.destination | TARGET_FLAG.item | TARGET_FLAG.tradeItem)) !== 0) {
+        spells.startTargeting(spell.id, mask, { position, guid: item.guid });
+        return;
+      }
+      host.send(OPCODES.CMSG_USE_ITEM, useItemPayload(position, spells.nextCastCount(), spell.id, item.guid));
+      casting.sent(spell.id, spell);
+    };
+    const record = spells.records.get(spell.id);
+    if (record) aim(record);
+    else void spells.want([spell.id]).then(() => aim(spells.records.get(spell.id)), () => aim(undefined));
   };
 
   // name, rank, display name, icon, start (ms), end (ms), trade skill, cast id, not interruptible
@@ -121,7 +147,12 @@ export function installCastApi(runtime: UiRuntime, host: CastApiHost): void {
   });
   fn("GetActionCooldown", (vm) => {
     const action = spells.action(vm.toNumber(1) ?? 0);
-    const cooldown = action?.type === ACTION_TYPE.spell ? casting.cooldown(action.id) : action?.type === ACTION_TYPE.item ? itemCooldown(action.id) : undefined;
+    // A macro's spell or item (Macros.resolveMacro) gives the macro's cooldown.
+    const macroId = macroIdOf(action);
+    const macro = macroId === undefined ? undefined : host.macros?.byId(macroId);
+    const shown = macro ? host.macros!.resolve(macro) : undefined;
+    const cooldown = shown ? (shown.spell !== undefined ? casting.cooldown(shown.spell) : shown.item !== undefined ? itemCooldown(shown.item) : undefined)
+      : action?.type === ACTION_TYPE.spell ? casting.cooldown(action.id) : action?.type === ACTION_TYPE.item ? itemCooldown(action.id) : undefined;
     return pushCooldown(vm, cooldown);
   });
   fn("GetContainerItemCooldown", (vm) => pushCooldown(vm, itemCooldown(inventory.bagItem(vm.toNumber(1) ?? -99, vm.toNumber(2) ?? 0)?.entry)));
@@ -138,8 +169,36 @@ export function installCastApi(runtime: UiRuntime, host: CastApiHost): void {
     return 0;
   });
   // UseAction(slot): a spell is cast, an item used from the bags.
+  // UseAction(slot[, unit[, button]]) (0x5ac000 -> 0x5abbc0): with something on the cursor it is PlaceAction
+  // (0x5ab120); else the slot's spell is cast or its item used.
   fn("UseAction", (vm) => {
-    const action = spells.action(vm.toNumber(1) ?? 0);
+    const slot = Math.trunc(vm.toNumber(1) ?? 0);
+    if (host.cursor && cursorHoldsAction(host.cursor) && (slot - 1 < 0x78 || slot - 1 > 0x83)) { placeAction(host.cursor, spells, slot); return 0; }
+    // A vehicle or possess bar slot (121-130 while PetBar is active) is the controlled unit's own cast
+    // (0x5abbc0 -> 0x5d4210): CMSG_PET_CAST_SPELL (u64 caster, u8 cast count, u32 spell, u8 cast flags,
+    // the targets: the target unit, else none). Not built: its own checks and targeting mode.
+    const vehicleSpell = host.petBar?.spellAt(slot);
+    if (vehicleSpell !== undefined && host.petBar) {
+      // One aimed at a spot (Targets 0x40) waits for it, as a cast of the vehicle's own.
+      const mask = spells.records.get(vehicleSpell)?.targets ?? 0;
+      if ((mask & TARGET_FLAG.destination) !== 0) {
+        spells.startTargeting(vehicleSpell, mask, undefined, host.petBar.guid);
+        return 0;
+      }
+      const target = host.target?.();
+      const packet = new PacketWriter().u64(host.petBar.guid).u8(spells.nextCastCount()).u32(vehicleSpell).u8(0);
+      if (target !== undefined) packet.u32(0x2).packedGuid(target); else packet.u32(0);
+      host.send(OPCODES.CMSG_PET_CAST_SPELL, packet.toUint8Array());
+      return 0;
+    }
+    const action = spells.action(slot);
+    // A macro action runs its macro (0x5abbc0 -> 0x564db0).
+    const macroId = macroIdOf(action);
+    if (macroId !== undefined) {
+      const macro = host.macros?.byId(macroId);
+      if (macro) host.macros!.run(macro.body, macro, vm.toString(3) ?? undefined);
+      return 0;
+    }
     if (action?.type === ACTION_TYPE.spell) spells.cast(action.id);
     else if (action?.type === ACTION_TYPE.item) {
       const location = findItem(action.id);

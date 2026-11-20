@@ -7,14 +7,15 @@
 // a ScrollFrame's child subtree, which the client draws as a tree walk at its ScrollFrame's place,
 // and the texture-handle sort inside a layer.
 
+import { colorWheelPixels } from "../ui/colorSelect.ts";
 import { COOLDOWN_EDGE, COOLDOWN_FLASH_RGB, COOLDOWN_STAR, COOLDOWN_SWIPE_ALPHA, cooldownPaint, cooldownState, type QuadUvs } from "../ui/cooldowns.ts";
 import type { DecodedTexture } from "./Blp.ts";
 import type { TextRenderer } from "./Text.ts";
 import type { Layout, Rect } from "../ui/Layout.ts";
 import { DRAW_LAYERS, FontObject, FontString, Frame, STRATA, Texture, type Color, type Region } from "../ui/objects.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
-import { UNIT_NAME_FONT, type WorldLabel } from "../world3d/UnitNames.ts";
-import { arrowTriangles, blipTriangles, minimapTriangles, type MinimapView } from "./MinimapDraw.ts";
+import { RAID_TARGET_ICONS, UNIT_NAME_FONT, type WorldLabel } from "../world3d/UnitNames.ts";
+import { arrowTriangles, blipTriangles, groupArrowTriangles, minimapTriangles, type MinimapView } from "./MinimapDraw.ts";
 
 /** A frame ready to draw: its rectangle, alpha and the button state textures that show. */
 interface PreparedFrame {
@@ -105,6 +106,7 @@ export class UiRenderer {
   /** Text the 3D world puts under the interface (unit names above heads), asked for each frame. */
   worldLabels: (() => readonly WorldLabel[]) | undefined;
   readonly #labels = new Map<string, FontString>();
+  #iconTexture: Texture | undefined;
 
   constructor(canvas: HTMLCanvasElement, runtime: UiRuntime, layout: Layout, text: TextRenderer,
     load: (path: string) => Promise<DecodedTexture | undefined>) {
@@ -112,6 +114,7 @@ export class UiRenderer {
     if (!gl) throw new Error("WebGL2 is not available in this browser");
     this.#gl = gl;
     this.#runtime = runtime;
+    runtime.caretOf = (frame) => this.caretOf(frame);
     this.#layout = layout;
     this.#text = text;
     this.#load = load;
@@ -168,9 +171,23 @@ export class UiRenderer {
     return { texture, width: decoded.width, height: decoded.height };
   }
 
+  readonly #generated = new Map<string, GpuTexture>();
+
+  /** The client's own images (colorSelect.ts): the colour wheel, and the value bar's white. */
+  #generatedTexture(kind: "colorWheel" | "colorValue"): GpuTexture {
+    let gpu = this.#generated.get(kind);
+    if (!gpu) {
+      gpu = kind === "colorWheel"
+        ? this.#upload({ width: 128, height: 128, pixels: colorWheelPixels(), format: "bgra" })
+        : this.#upload({ width: 8, height: 8, pixels: new Uint8Array(8 * 8 * 4).fill(255), format: "bgra" });
+      this.#generated.set(kind, gpu);
+    }
+    return gpu;
+  }
+
   /** The texture for a client file, loading it on first use (drawn from the frame it arrives). */
-  #texture(file: string): GpuTexture | undefined {
-    const key = texturePath(file).toLowerCase();
+  #texture(file: string, round = false): GpuTexture | undefined {
+    const key = texturePath(file).toLowerCase() + (round ? "|round" : "");
     const cached = this.#textures.get(key);
     if (cached !== undefined) return typeof cached === "string" ? undefined : cached;
     this.#textures.set(key, "pending");
@@ -180,7 +197,7 @@ export class UiRenderer {
         this.missing.add(file);
         return;
       }
-      if (!this.#disposed) this.#textures.set(key, this.#upload(decoded));
+      if (!this.#disposed) this.#textures.set(key, this.#upload(round ? roundCut(decoded) : decoded));
     }, () => {
       this.#textures.set(key, "missing");
       this.missing.add(file);
@@ -235,8 +252,8 @@ export class UiRenderer {
   }
 
   /** Triangles of (x, y, u, v) points in screen units, in one color. */
-  #triangles(points: readonly (readonly [number, number, number, number])[], texture: GpuTexture, color: Color, blend: string): void {
-    this.#batch(texture, blend, points.some(([, , u, v]) => u < 0 || u > 1 || v < 0 || v > 1));
+  #triangles(points: readonly (readonly [number, number, number, number])[], texture: GpuTexture, color: Color, blend: string, clamp = false): void {
+    this.#batch(texture, blend, !clamp && points.some(([, , u, v]) => u < 0 || u > 1 || v < 0 || v > 1));
     while ((this.#count + points.length) * FLOATS > this.#vertices.length) {
       const grown = new Float32Array(this.#vertices.length * 2);
       grown.set(this.#vertices);
@@ -337,6 +354,15 @@ export class UiRenderer {
   #drawLabels(labels: readonly WorldLabel[], unitPixels: number): void {
     const seen = new Set<string>();
     for (const label of labels) {
+      if (label.icon !== undefined) {
+        // A raid target icon: its cell of the four by four texture.
+        const icon = this.#iconTexture ??= new Texture(undefined);
+        icon.file = RAID_TARGET_ICONS;
+        const [u, v] = [(label.icon & 3) * 0.25, (label.icon >> 2) * 0.25];
+        icon.texCoord = [u, v, u, v + 0.25, u + 0.25, v, u + 0.25, v + 0.25];
+        this.#drawTexture(icon, { left: label.x - label.height / 2, bottom: label.y, width: label.height, height: label.height }, 1);
+        continue;
+      }
       // Sizes in steps of a quarter unit, so a moving camera does not draw the text anew each frame.
       const size = Math.round(label.height * 4) / 4;
       if (size * unitPixels < 4) continue;
@@ -344,7 +370,9 @@ export class UiRenderer {
       if (!text) this.#labels.set(label.key, (text = new FontString(undefined)));
       seen.add(label.key);
       text.text = label.text;
-      Object.assign(text.font.props, { file: UNIT_NAME_FONT, height: size, color: { ...label.color, a: 1 }, justifyH: "CENTER", justifyV: "BOTTOM" });
+      const alpha = label.alpha ?? 1;
+      Object.assign(text.font.props, { file: UNIT_NAME_FONT, height: size, color: { ...label.color, a: alpha }, justifyH: "CENTER", justifyV: "BOTTOM" },
+        label.shadow ? { shadowColor: { r: 0, g: 0, b: 0, a: alpha / 2 }, shadowOffset: { x: 1, y: -1 } } : {});
       const width = Math.ceil(this.#text.width(text)) + 2;
       this.#drawText(text, { left: label.x - width / 2, bottom: label.y, width, height: size * 1.3 }, 1, unitPixels);
     }
@@ -468,6 +496,22 @@ export class UiRenderer {
       const texture = this.#texture(file);
       if (texture) this.#triangles(points, texture, color, "BLEND");
     }
+    const groupArrow = view.groupBlips?.length ? this.#texture("Interface\\Minimap\\Rotating-MinimapGroupArrow") : undefined;
+    if (groupArrow) {
+      const radius = Math.min(rect.width, rect.height) / 2;
+      for (const blip of view.groupBlips ?? []) {
+        const points = groupArrowTriangles(view, blip, cx, cy, radius);
+        if (points) this.#triangles(points, groupArrow, color, "BLEND", true);
+      }
+    }
+    const dots = view.groupBlips?.length ? this.#texture("Interface\\Minimap\\PartyRaidBlips") : undefined;
+    if (dots) {
+      const radius = Math.min(rect.width, rect.height) / 2;
+      for (const blip of view.groupBlips ?? []) {
+        const points = blipTriangles(view, blip, cx, cy, radius, 4);
+        if (points) this.#triangles(points, dots, color, "BLEND");
+      }
+    }
     const icons = view.blips?.length ? this.#texture("Interface\\Minimap\\ObjectIcons") : undefined;
     if (icons) {
       const radius = Math.min(rect.width, rect.height) / 2;
@@ -576,9 +620,13 @@ export class UiRenderer {
       if (!portrait) return;
       gpu = { texture: portrait, width: 128, height: 128 };
     } else {
-      // A texture without an image draws nothing, unless it is a color (SetTexture(r, g, b) or <Color>).
-      if (!texture.file && !texture.solid) return;
-      gpu = texture.file ? this.#texture(texture.file) : this.#white;
+      // A texture without an image draws nothing, unless it is a color (SetTexture(r, g, b) or <Color>)
+      // or an image the client makes (a ColorSelect's wheel and value bar).
+      if (texture.generated && !texture.file) gpu = this.#generatedTexture(texture.generated);
+      else {
+        if (!texture.file && !texture.solid) return;
+        gpu = texture.file ? this.#texture(texture.file, texture.round) : this.#white;
+      }
     }
     if (!gpu) return;
     const base = texture.solid ?? WHITE;
@@ -623,12 +671,42 @@ export class UiRenderer {
     this.#quad(rect, cached.gpu, FULL, [color, color, color, color], "BLEND");
   }
 
+  /** The text an edit box draws, as a font string: from its top when multi-line, else in its middle. */
+  #editProxy(frame: Frame, shown: string): FontString {
+    const font = frame.state.get("font") as FontObject | undefined;
+    const multiLine = Boolean(frame.state.get("multiLine"));
+    const proxy = new FontString(undefined);
+    proxy.text = shown;
+    proxy.font.parentFont = font;
+    proxy.font.props.justifyH = font?.resolve("justifyH") ?? "LEFT";
+    proxy.font.props.justifyV = multiLine ? "TOP" : "MIDDLE";
+    proxy.wordWrap = multiLine;
+    return proxy;
+  }
+
+  /** A box's caret (x, y, w, h) in its own units: y down from the text's top, negative; w 2. */
+  #caret(frame: Frame, innerWidth: number): [number, number, number, number] {
+    const value = (frame.state.get("text") as string | undefined) ?? "";
+    const shown = frame.state.get("password") ? "*".repeat([...value].length) : value;
+    const proxy = this.#editProxy(frame, shown);
+    const cursor = Math.min((frame.state.get("cursor") as number | undefined) ?? [...shown].length, [...shown].length);
+    const caret = this.#text.caret(proxy, cursor, frame.state.get("multiLine") ? innerWidth : undefined);
+    return [caret.x, -caret.row * caret.lineHeight, 2, caret.lineHeight];
+  }
+
+  /** The runtime's caret measure (UiRuntime.caretOf): the box's caret from its placed rectangle. */
+  caretOf(frame: Frame): [number, number, number, number] | undefined {
+    const rect = this.#layout.rect(frame);
+    if (!rect) return undefined;
+    const insets = (frame.state.get("textInsets") as number[] | undefined) ?? [0, 0, 0, 0];
+    return this.#caret(frame, rect.width / this.#layout.scaleOf(frame) - insets[0]! - insets[1]!);
+  }
+
   #drawEditBox(frame: Frame, rect: Rect, alpha: number, state: InteractionState, unitPixels: number): void {
     const value = (frame.state.get("text") as string | undefined) ?? "";
     const focused = this.#runtime.focused === frame;
     const blink = focused && Math.floor(state.now / 500) % 2 === 0;
-    const shown = (frame.state.get("password") ? "*".repeat([...value].length) : value) + (blink ? "|" : "");
-    if (!shown) return;
+    const shown = frame.state.get("password") ? "*".repeat([...value].length) : value;
     const font = frame.state.get("font") as FontObject | undefined;
     const insets = (frame.state.get("textInsets") as number[] | undefined) ?? [0, 0, 0, 0];
     const scale = this.#layout.scaleOf(frame);
@@ -636,17 +714,41 @@ export class UiRenderer {
       left: rect.left + insets[0]! * scale, bottom: rect.bottom + insets[3]! * scale,
       width: rect.width - (insets[0]! + insets[1]!) * scale, height: rect.height - (insets[2]! + insets[3]!) * scale,
     };
-    const proxy = new FontString(undefined);
-    proxy.text = shown;
-    proxy.font.parentFont = font;
-    proxy.font.props.justifyH = font?.resolve("justifyH") ?? "LEFT";
-    proxy.wordWrap = Boolean(frame.state.get("multiLine"));
+    const multiLine = Boolean(frame.state.get("multiLine"));
+    const proxy = this.#editProxy(frame, shown);
     const width = inner.width * unitPixels;
     const height = inner.height * unitPixels;
     if (width < 1 || height < 1) return;
     // The font size and the wrap width carry the frame's effective scale, as the rectangle does.
-    this.#drawTextTexture(frame, `${shown}\u0001${width}\u0001${height}\u0001${font?.resolve("file")}\u0001${scale}`,
-      () => this.#text.draw(proxy, width, height, unitPixels * scale), inner, alpha);
+    if (shown) {
+      this.#drawTextTexture(frame, `${shown}\u0001${width}\u0001${height}\u0001${font?.resolve("file")}\u0001${scale}\u0001${multiLine}`,
+        () => this.#text.draw(proxy, width, height, unitPixels * scale), inner, alpha);
+    }
+    // The caret where the cursor is: after the text before it, wrapped the same way.
+    const caret = this.#caret(frame, inner.width / scale);
+    const [caretX, caretY] = caret;
+    const key = caret.join("|");
+    if (frame.state.get("caretFired") !== key) {
+      frame.state.set("caretFired", key);
+      this.#runtime.cursorChanged(frame, ...caret);
+    }
+    if (!blink) return;
+    const rowHeight = caret[3] * scale;
+    const top = multiLine ? inner.bottom + inner.height + caretY * scale : inner.bottom + (inner.height + rowHeight) / 2;
+    // One caret text per box (its texture cached apart from the box's text).
+    let bar = frame.state.get("caretText") as FontString | undefined;
+    if (!bar) {
+      bar = new FontString(undefined);
+      bar.text = "|";
+      bar.font.props.justifyH = "LEFT";
+      bar.font.props.justifyV = "TOP";
+      frame.state.set("caretText", bar);
+    }
+    bar.font.parentFont = font;
+    const caretText = bar;
+    const caretRect = { left: inner.left + caretX * scale - 1 * scale, bottom: top - rowHeight, width: rowHeight, height: rowHeight };
+    this.#drawTextTexture(caretText, `caret\u0001${rowHeight}\u0001${font?.resolve("file")}\u0001${scale}`,
+      () => this.#text.draw(caretText, caretRect.width * unitPixels, caretRect.height * unitPixels, unitPixels * scale), caretRect, alpha);
   }
 
   #drawBackdrop(frame: Frame, rect: Rect, alpha: number): void {
@@ -710,4 +812,17 @@ export class UiRenderer {
     }
     return undefined;
   }
+}
+
+/** A copy of an image cut round: outside the circle in its square transparent (SetPortraitToTexture). */
+function roundCut(decoded: DecodedTexture): DecodedTexture {
+  const { width, height } = decoded;
+  const pixels = new Uint8Array(decoded.pixels);
+  const [cx, cy, r] = [width / 2, height / 2, Math.min(width, height) / 2];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 > r * r) pixels[(y * width + x) * 4 + 3] = 0;
+    }
+  }
+  return { ...decoded, pixels };
 }

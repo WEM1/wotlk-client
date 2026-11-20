@@ -61,6 +61,8 @@ export interface Lighting {
   fogColor: [number, number, number];
   /** Fog start and end, yards from the eye. */
   fog: [number, number];
+  /** More directional lights, added to the sun (models only: a Model frame's merged light sets). */
+  lights?: { direction: readonly number[]; color: readonly number[] }[];
 }
 
 export const DEFAULT_LIGHTING: Lighting = {

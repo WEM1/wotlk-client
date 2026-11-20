@@ -3,14 +3,14 @@
 // on the page's canvas before the interface.
 
 import { STEP_SLACK, STEP_UP_HEIGHT } from "./Mover.ts";
-import { Camera, PIVOT_HEIGHT } from "./Camera.ts";
+import { Camera, CollisionArm, PIVOT_HEIGHT } from "./Camera.ts";
 import { invert, transformPoint } from "./Matrix.ts";
 import { adtPath, heightAt, parseAdt, parseWdt, tileOf, wdtPath, type Adt, type Wdt } from "./Adt.ts";
 import { DEFAULT_LIGHTING, TerrainRenderer, type Lighting } from "./TerrainRenderer.ts";
 import { WorldTextures } from "./WorldTextures.ts";
 import { WmoRenderer } from "./WmoRenderer.ts";
 import { M2Renderer } from "./M2Renderer.ts";
-import { UnitRenderer, type Placed } from "./UnitRenderer.ts";
+import { UnitRenderer, type Placed, type Seat } from "./UnitRenderer.ts";
 import { ModelTables } from "../data/ModelTables.ts";
 import { CharacterModels } from "../data/CharacterModels.ts";
 import { LightTables, sunDirection, type OutdoorLight } from "../data/LightTables.ts";
@@ -18,6 +18,7 @@ import { SkyRenderer } from "./Sky.ts";
 import { WaterRenderer } from "./WaterRenderer.ts";
 import { ParticleRenderer } from "./Particles.ts";
 import { SpellEffects } from "./SpellEffects.ts";
+import { BlendedQueue } from "./BatchOrder.ts";
 import { DeathEffect } from "./DeathEffect.ts";
 import { Portraits } from "./Portraits.ts";
 import type { WorldObject } from "../world/WorldState.ts";
@@ -49,8 +50,12 @@ export interface WorldViewHost {
   unitAlpha?(guid: bigint): number;
   /** The animation a casting unit plays (a spell kit's), if any. */
   kitAnimation?(guid: bigint): { id: number; since: number; loop: boolean } | undefined;
+  /** An emote's animation (Emotes.dbc field 2). */
+  emoteAnimation?(emote: number): number | undefined;
   /** Whether a unit auto attacks (its weapons drawn). */
   engaged?(guid: bigint): boolean;
+  /** The seat a unit rides on a vehicle (UnitRenderer.seat). */
+  seat?(object: WorldObject): Seat | undefined;
 }
 
 export class WorldView {
@@ -61,6 +66,8 @@ export class WorldView {
   readonly #wmos: WmoRenderer;
   readonly #doodads: M2Renderer;
   readonly #units: UnitRenderer;
+  /** Goes up as terrain tiles arrive (with the buildings' and doodads' counters: UnitRenderer's ground cache). */
+  #terrainGeometry = 0;
   #modelTables: ModelTables | undefined;
   #characterModels: CharacterModels | undefined;
   #lights: LightTables | undefined;
@@ -68,6 +75,8 @@ export class WorldView {
   readonly #water: WaterRenderer;
   readonly #particles: ParticleRenderer;
   readonly #effects: SpellEffects;
+  /** The frame's blended M2 batches (BatchOrder.ts). */
+  readonly #queue = new BlendedQueue();
   readonly #death: DeathEffect;
   readonly #portraits: Portraits;
   readonly #timings = new Map<string, number>();
@@ -95,13 +104,16 @@ export class WorldView {
     this.#units.itemLook = (entry) => host.itemLook?.(entry);
     this.#units.marker = (guid) => host.marker?.(guid);
     this.#units.kitAnimation = (guid) => host.kitAnimation?.(guid);
+    this.#units.emoteAnimation = (emote) => host.emoteAnimation?.(emote);
     this.#units.engaged = (guid) => host.engaged?.(guid) ?? false;
+    this.#units.seat = (object) => host.seat?.(object);
     this.#particles = new ParticleRenderer(host.gl, this.textures);
     this.#effects = new SpellEffects(this.#units, this.#particles);
     this.#death = new DeathEffect(host.gl);
     this.#portraits = new Portraits(host.gl, this.#units);
     this.#units.unitAlpha = (guid) => host.unitAlpha?.(guid) ?? 1;
     this.#units.floor = (x, y, z) => this.groundAt(x, y, z);
+    this.#units.groundVersion = () => this.#terrainGeometry + this.#wmos.geometry + this.#doodads.geometry;
     this.#units.waterLevel = (x, y) => this.#water.levelAt(x, y);
     this.#sky = new SkyRenderer(host.gl);
     this.#water = new WaterRenderer(host.gl, this.textures, host.read, (message, error) => host.log(message, error));
@@ -179,6 +191,7 @@ export class WorldView {
           if (!bytes || this.#map !== map) return;
           const adt = parseAdt(bytes, wdt.flags);
           this.#adts.set(key, adt);
+          this.#terrainGeometry++;
           this.#terrain.add(key, adt);
           this.#wmos.addTile(key, adt.wmos);
           this.#doodads.addTile(key, adt.doodads);
@@ -189,6 +202,36 @@ export class WorldView {
   }
 
   /** Where a segment first meets a building (0..1 of its length), for walls and the camera. */
+  /** Where the camera sat in the last frame, after collision (checks read it). */
+  cameraSeated = 0;
+  /** The camera's distance after collision (the zoom kept apart), and when it was last stepped. */
+  readonly #arm = new CollisionArm();
+  #armAt: number | undefined;
+
+  /**
+   * Where a segment first goes under the terrain, as a fraction 0..1 of the way (marched in half
+   * yards and refined by halving, as groundPoint does); undefined when it stays above it.
+   */
+  #terrainSegment(from: readonly number[], to: readonly number[]): number | undefined {
+    const length = Math.hypot(to[0]! - from[0]!, to[1]! - from[1]!, to[2]! - from[2]!);
+    if (length === 0) return undefined;
+    const below = (t: number) => {
+      const x = from[0]! + (to[0]! - from[0]!) * t, y = from[1]! + (to[1]! - from[1]!) * t, z = from[2]! + (to[2]! - from[2]!) * t;
+      const ground = this.groundAt(x, y);
+      return ground !== undefined && z <= ground;
+    };
+    if (below(0)) return undefined;
+    const step = 0.5 / length;
+    for (let t = step; t < 1 + step; t += step) {
+      const at = Math.min(1, t);
+      if (!below(at)) continue;
+      let lo = at - step, hi = at;
+      for (let i = 0; i < 8; i++) { const mid = (lo + hi) / 2; if (below(mid)) hi = mid; else lo = mid; }
+      return Math.max(0, lo);
+    }
+    return undefined;
+  }
+
   blocked(from: readonly number[], to: readonly number[]): number | undefined {
     const building = this.#wmos.segment(from, to);
     const doodad = this.#doodads.segment(from, to);
@@ -208,6 +251,38 @@ export class WorldView {
     const d = [far[0]! - near[0]!, far[1]! - near[1]!, far[2]! - near[2]!];
     const length = Math.hypot(d[0]!, d[1]!, d[2]!) || 1;
     return this.#units.pick(near, d.map((v) => v / length), skip);
+  }
+
+  /**
+   * The ground point under a point of the screen (a ground-targeted spell's spot): the camera's ray
+   * against the buildings and doodads (their segment test) and the terrain (marched in half yards
+   * and refined by halving), whichever it meets first, within `reach` yards. Undefined over nothing.
+   */
+  groundPoint(x: number, y: number, screenWidth: number, reach = 150): [number, number, number] | undefined {
+    const inverse = invert(this.camera.viewProjection(screenWidth / 768));
+    if (!inverse) return undefined;
+    const ndc = [(x / screenWidth) * 2 - 1, (y / 768) * 2 - 1];
+    const near = transformPoint(inverse, [ndc[0]!, ndc[1]!, -1]);
+    const far = transformPoint(inverse, [ndc[0]!, ndc[1]!, 1]);
+    const d = [far[0]! - near[0]!, far[1]! - near[1]!, far[2]! - near[2]!];
+    const length = Math.hypot(d[0]!, d[1]!, d[2]!) || 1;
+    const dir = d.map((v) => v / length);
+    const at = (t: number) => [near[0]! + dir[0]! * t, near[1]! + dir[1]! * t, near[2]! + dir[2]! * t];
+    const end = at(reach);
+    const hit = this.blocked(near, end);
+    let limit = hit === undefined ? reach : hit * reach;
+    // The terrain: the first step whose point is below the ground.
+    const below = (t: number) => { const p = at(t); const ground = this.groundAt(p[0]!, p[1]!); return ground !== undefined && p[2]! <= ground; };
+    for (let t = 0.5; t <= limit; t += 0.5) {
+      if (!below(t)) continue;
+      let lo = t - 0.5, hi = t;
+      for (let i = 0; i < 12; i++) { const mid = (lo + hi) / 2; if (below(mid)) hi = mid; else lo = mid; }
+      limit = hi;
+      break;
+    }
+    if (hit === undefined && limit === reach) return undefined;
+    const p = at(limit);
+    return [p[0]!, p[1]!, p[2]!];
   }
 
   /** A world point on the screen, in interface units (undefined behind the camera). */
@@ -257,12 +332,16 @@ export class WorldView {
     gl.cullFace(gl.BACK);
     gl.frontFace(gl.CCW);
     gl.disable(gl.BLEND);
-    // The camera comes in front of a wall between it and the character (a little short of the wall):
+    // The camera comes in front of what lies between it and the character (a little short of it):
     // the ray to the eye and to the corners of a box around it as wide as the near plane and a margin,
-    // so no wall beside the line cuts into the view. Buildings' faces the camera may pass (MOPY
-    // NOCAMCOLLIDE) are left out; doodads with a collision mesh count too.
+    // so no wall beside the line cuts into the view (the client's own trace is a bare ray). It meets
+    // buildings (less their MOPY NOCAMCOLLIDE faces), doodads and game objects with a collision mesh,
+    // and the terrain. A hit pulls it in at once; it goes back out over two seconds (CollisionArm).
     const pivot = [this.camera.target[0], this.camera.target[1], this.camera.target[2] + PIVOT_HEIGHT];
     const wanted = this.camera.distance;
+    const now = performance.now();
+    const seconds = this.#armAt === undefined ? 0 : Math.min(0.25, (now - this.#armAt) / 1000);
+    this.#armAt = now;
     if (wanted > 0) {
       const eyeAt = this.camera.eye();
       const forward = [eyeAt[0]! - pivot[0]!, eyeAt[1]! - pivot[1]!, eyeAt[2]! - pivot[2]!];
@@ -274,10 +353,14 @@ export class WorldView {
         const end = [eyeAt[0]! + side[0]! * s * margin, eyeAt[1]! + side[1]! * s * margin, eyeAt[2]! + up * margin * 0.7];
         const building = this.#wmos.segment(pivot, end, true);
         const doodad = this.#doodads.segment(pivot, end);
-        for (const t of [building, doodad]) if (t !== undefined && (hit === undefined || t < hit)) hit = t;
+        const object = this.#units.segment(pivot, end);
+        const ground = this.#terrainSegment(pivot, end);
+        for (const t of [building, doodad, object, ground]) if (t !== undefined && (hit === undefined || t < hit)) hit = t;
       }
-      if (hit !== undefined) this.camera.distance = Math.max(0.3, wanted * hit - 0.3);
+      const open = hit === undefined ? wanted : Math.max(0.3, wanted * hit - 0.3);
+      this.camera.distance = this.#arm.step(open, wanted, seconds);
     }
+    this.cameraSeated = this.camera.distance;
     const viewProjection = this.camera.viewProjection(width / height);
     const eye = this.camera.eye();
     const viewMatrix = this.camera.view();
@@ -298,18 +381,34 @@ export class WorldView {
     time("terrain");
     this.#wmos.render(viewProjection, eye, this.lighting);
     time("wmos");
-    this.#doodads.render(viewProjection, eye, this.lighting);
+    // The M2s' blended batches (doodads, units, held items, effect models) go into one list, drawn
+    // after all their opaque batches, back to front (BatchOrder.ts), before the particles.
+    const queue = this.#queue;
+    this.#doodads.render(viewProjection, eye, this.lighting, queue);
     time("doodads");
+    this.#units.queue = queue;
     this.#units.render(this.#host.objects(), viewProjection, eye, this.lighting);
     time("units");
+    let flushed = false;
+    const flush = () => {
+      if (flushed) return;
+      flushed = true;
+      queue.flush();
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+      gl.bindVertexArray(null);
+      time("blended");
+    };
     const visuals = this.#host.spellVisuals?.();
     if (visuals) {
       this.#effects.render(visuals.kits, visuals.missiles, {
         viewProjection, right: [viewMatrix[0]!, viewMatrix[4]!, viewMatrix[8]!], up: [viewMatrix[1]!, viewMatrix[5]!, viewMatrix[9]!],
-      });
+      }, flush);
       gl.enable(gl.DEPTH_TEST);
       time("effects");
     }
+    flush();
+    this.#units.queue = undefined;
     this.#water.render(viewProjection, eye, this.lighting, this.outdoorLight, performance.now());
     time("water");
     if (this.#host.ghost?.()) {
@@ -321,9 +420,9 @@ export class WorldView {
   }
 
   /** What is loaded, for checks. */
-  stats(): { tiles: string[]; wmos: ReturnType<WmoRenderer["count"]>; doodads: ReturnType<M2Renderer["count"]>; units: number; effects: { models: number; particles: number }; water: ReturnType<WaterRenderer["count"]>; missingTextures: number; cpuMs: Record<string, number> } {
+  stats(): { tiles: string[]; wmos: ReturnType<WmoRenderer["count"]>; doodads: ReturnType<M2Renderer["count"]>; units: number; blended: number; effects: { models: number; particles: number }; water: ReturnType<WaterRenderer["count"]>; missingTextures: number; cpuMs: Record<string, number> } {
     return {
-      tiles: this.#terrain.keys(), wmos: this.#wmos.count(), doodads: this.#doodads.count(), units: this.#units.drawn, effects: this.#effects.drawn, water: this.#water.count(), missingTextures: this.textures.missing.size,
+      tiles: this.#terrain.keys(), wmos: this.#wmos.count(), doodads: this.#doodads.count(), units: this.#units.drawn, blended: this.#queue.drawn, effects: this.#effects.drawn, water: this.#water.count(), missingTextures: this.textures.missing.size,
       cpuMs: Object.fromEntries([...this.#timings].map(([part, ms]) => [part, Math.round(ms * 100) / 100])),
     };
   }

@@ -14,7 +14,7 @@ const HEARTHSTONE = 8690;
 const FROSTBOLT = 116;
 
 const record = (id: number, name: string, text: Partial<SpellRecord["text"]>): SpellRecord => ({
-  id, name, rank: "", icon: "", attributes: 0, attributesEx4: 0, school: 1, powerType: 0, manaCost: 0, castTime: 0, minRange: 0, maxRange: 0,
+  id, name, rank: "", icon: "", attributes: 0, attributesEx4: 0, attributesEx5: 0, school: 1, powerType: 0, manaCost: 0, castTime: 0, minRange: 0, maxRange: 0, reagents: [], attributesEx2: 0, attributesEx6: 0, targets: 0, targetCreatureType: 0, implicitTargets: [], range: undefined,
   shapeshiftForm: 0, visual: 0, speed: 0, auraVision: 0, skillLines: [],
   text: { description: "", duration: 0, durationPerLevel: 0, maxDuration: 0, procChance: 101, procCharges: 0, stackAmount: 0,
     recoveryTime: 0, categoryRecoveryTime: 0, category: 0, startRecoveryCategory: 0, startRecoveryTime: 0, maxTargets: 0, effects: [], ...text },
@@ -95,6 +95,28 @@ test("casts of others are ignored; SMSG_SPELL_COOLDOWN overrides a spell's recov
   assert.equal(events.length, 0);
   receive(OPCODES.SMSG_SPELL_COOLDOWN, new PacketWriter().u64(PLAYER).u8(0).u32(FROSTBOLT).u32(8000));
   assert.deepEqual(casting.cooldown(FROSTBOLT), { start: now(), duration: 8000 });
+  // SMSG_CLEAR_COOLDOWN (0x804010 -> 0x802970: u32 spell, u64 GUID) ends it.
+  receive(OPCODES.SMSG_CLEAR_COOLDOWN, new PacketWriter().u32(FROSTBOLT).u64(PLAYER));
+  assert.equal(casting.cooldown(FROSTBOLT), undefined);
+});
+
+test("the pet's cooldowns are kept apart (0x806dd0 with the pet's GUID): PET_BAR_UPDATE_COOLDOWN", () => {
+  const PET = 0xf140000003000002n;
+  const handlers = new Map<number, (packet: WorldPacket) => void>();
+  const events: unknown[][] = [];
+  const casting = new Casting({
+    session: { on: (opcode, handler) => { handlers.set(opcode, handler); return () => {}; } },
+    player: { guid: PLAYER }, spell: (id) => SPELLS.get(id), emit: (...args) => events.push(args), now: () => 1000, pet: () => PET,
+  });
+  const receive = (opcode: number, payload: PacketWriter) => handlers.get(opcode)!({ opcode, payload: payload.toUint8Array() });
+  receive(OPCODES.SMSG_SPELL_COOLDOWN, new PacketWriter().u64(PET).u8(0).u32(17253).u32(10000));
+  assert.deepEqual([casting.petCooldown(17253), casting.cooldown(17253)], [{ start: 1000, duration: 10000 }, undefined]);
+  assert.deepEqual(events, [["PET_BAR_UPDATE_COOLDOWN"]]);
+  receive(OPCODES.SMSG_CLEAR_COOLDOWN, new PacketWriter().u32(17253).u64(PET));
+  assert.equal(casting.petCooldown(17253), undefined);
+  // Another unit's cooldowns are not the client's.
+  receive(OPCODES.SMSG_SPELL_COOLDOWN, new PacketWriter().u64(0xf130000001000001n).u8(0).u32(17253).u32(10000));
+  assert.equal(casting.petCooldown(17253), undefined);
 });
 
 test("SMSG_INITIAL_SPELLS: running cooldowns come back back-dated to their full recovery", async () => {
@@ -122,4 +144,20 @@ test("channels: MSG_CHANNEL_START and _UPDATE, the player's channel events and i
   receive(OPCODES.MSG_CHANNEL_UPDATE, new PacketWriter().packedGuid(PLAYER).u32(0));
   assert.equal(events.at(-1)![0], "UNIT_SPELLCAST_CHANNEL_STOP");
   assert.equal(casting.channel, undefined);
+});
+
+test("SMSG_PET_SPELLS' cooldowns seed the pet's store (0x5d6b90 -> 0x805b10)", () => {
+  const PET = 0xf140000003000002n;
+  const handlers = new Map<number, (packet: WorldPacket) => void>();
+  const casting = new Casting({
+    session: { on: (opcode, handler) => { handlers.set(opcode, handler); return () => {}; } },
+    player: { guid: PLAYER }, spell: (id) => SPELLS.get(id), emit: () => {}, now: () => 1000, pet: () => PET,
+  });
+  const packet = new PacketWriter().u64(PET).u16(1).u32(0).u32(0x0101);
+  for (let i = 0; i < 10; i++) packet.u32(0);
+  packet.u8(1).u32(17253).u8(1).u32(17253).u16(0).u32(4000).u32(0x80000000);
+  handlers.get(OPCODES.SMSG_PET_SPELLS)!({ opcode: OPCODES.SMSG_PET_SPELLS, payload: packet.toUint8Array() });
+  assert.deepEqual(casting.petCooldown(17253), { start: 1000, duration: 4000 });
+  handlers.get(OPCODES.SMSG_PET_SPELLS)!({ opcode: OPCODES.SMSG_PET_SPELLS, payload: new PacketWriter().u64(0n).toUint8Array() });
+  assert.equal(casting.petCooldown(17253), undefined, "no pet: the store starts over");
 });

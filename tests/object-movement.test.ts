@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PacketReader } from "../src/net/PacketReader.ts";
 import { PacketWriter } from "../src/net/PacketWriter.ts";
-import { currentPosition, groundedZ, makePath, pathFacing, pathSpeed, readMonsterMove, unpackPoint } from "../src/world/ObjectMovement.ts";
+import { currentPosition, groundedZ, makePath, ownMovement, pathFacing, pathSpeed, readMonsterMove, stopPath, unpackPoint } from "../src/world/ObjectMovement.ts";
 import type { WorldObject } from "../src/world/WorldState.ts";
 
 type Point = { x: number; y: number; z: number };
@@ -90,6 +90,22 @@ test("a stop and an empty path", () => {
   assert.deepEqual(move.points, []);
 });
 
+test("a stop as Wow.exe 0x73c8e0 follows it: put there within pathDistTol, else sent there at 4 x run speed, 28 yd/s at least", () => {
+  // Patchwerk's stop at his death in Naxxramas (live, AzerothCore): where the server had him, 82 yards
+  // from where a client that had missed his patrol drew him.
+  const hex = "dba8059c3e30f1009eb74745346e46c50a089343707c4b0201";
+  const move = readMonsterMove(new PacketReader(Uint8Array.from(hex.match(/../g)!.map((b) => parseInt(b, 16)))))!;
+  assert.equal(move.guid, 0xf130003e9c0005a8n);
+  assert.equal(move.stopped, true);
+  assert.deepEqual([Math.round(move.start.x), Math.round(move.start.y)], [3195, -3175]);
+  assert.equal(stopPath({ x: 3195.2, y: -3174.5, z: 294 }, move.start, 7, 0, 1), undefined, "half a yard off: put there");
+  const path = stopPath({ x: 3256.36, y: -3230.33, z: 294.06 }, move.start, 7, 1000, 1)!;
+  const length = Math.hypot(3256.36 - move.start.x, -3230.33 - move.start.y, 294.06 - move.start.z);
+  assert.equal(path.duration, Math.round((length / 28) * 1000));
+  assert.equal(pathFacing(path, 1000 + path.duration), 1, "the facing it had");
+  assert.equal(stopPath({ x: 0, y: 0, z: 0 }, { x: 20, y: 0, z: 0 }, 10, 0, 0)!.duration, 500, "4 x 10 yd/s");
+});
+
 test("a creature is drawn on the floor below it, unless in water or out of reach", () => {
   assert.equal(groundedZ(80.4, 80, undefined), 80); // the navigation mesh above the drawn ground
   assert.equal(groundedZ(79.5, 80, undefined), 80); // and below it
@@ -124,4 +140,26 @@ test("a unit coming into view mid-walk: the spline of its block, followed from w
   assert.deepEqual(currentPosition(unit(path), 10_000), { x: 10, y: 0, z: 0 });
   assert.deepEqual(currentPosition(unit(path), 12_000), { x: 10, y: 10, z: 0 });
   assert.equal(splinePath({ ...spline, timePassed: 4000 }, 10_000), undefined, "a walk already over");
+});
+
+test("SMSG_MONSTER_MOVE_TRANSPORT (0x73f590 with 0x2ae): the mover, its vehicle, the seat, and a move relative to it", async () => {
+  const { readTransportMove } = await import("../src/world/ObjectMovement.ts");
+  // Webtest boarding a Grizzly Bear (vehicle 53, seat 882), recorded live from AzerothCore.
+  const hex = "0102dbb866fb6950f100000000803e000000009a9999bec672af0204000000000000800001000000010000000000803e000000009a9999be";
+  const { move, transport, seat } = readTransportMove(new PacketReader(Uint8Array.from(hex.match(/../g)!.map((b) => parseInt(b, 16)))));
+  assert.deepEqual([move!.guid, transport, seat], [2n, 0xf1500069fb0066b8n, 0]);
+  assert.deepEqual([move!.end!.x, move!.end!.y, Math.round(move!.end!.z * 10) / 10], [0.25, 0, -0.3], "the seat's offset on the bear");
+});
+
+test("a forward under SPLINE_ENABLED is the server path's, not a walk of the unit's own", () => {
+  // A bot's heartbeat while it follows a server path carries 0x8000001 (AzerothCore MoveSplineInit::Launch).
+  assert.equal(ownMovement(0x8000001), 0x8000000);
+  assert.equal(ownMovement(0x8001001), 0x8001000); // falling stays
+  assert.equal(ownMovement(0x1), 0x1); // a player's own walk forward
+  // After the path: the unit stays where it is instead of being pushed on along its facing.
+  const object: WorldObject = { ...unit(undefined), moveFlags: 0x8000001, movedAt: 0 };
+  assert.deepEqual(currentPosition(object, 500), { x: 0, y: 0, z: 0 });
+  // A player walking forward is carried on between its packets.
+  const walker: WorldObject = { ...unit(undefined), moveFlags: 0x1, movedAt: 0 };
+  assert.ok(currentPosition(walker, 500)!.x > 3);
 });

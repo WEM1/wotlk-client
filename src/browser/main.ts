@@ -2,16 +2,18 @@
 // it like the engine does, drawing every frame. When a character enters the world, GlueXML is torn
 // down and the client's FrameXML is started in a fresh Lua state, as the native client does.
 
-import { parseTranslate, questBlipCell } from "../render/MinimapDraw.ts";
+import { groupBlipCell, parseTranslate, questBlipCell } from "../render/MinimapDraw.ts";
 import { OPCODES, UNIT_FIELDS } from "../generated/protocol.ts";
 import { PacketWriter } from "../net/PacketWriter.ts";
 import { Mouseover } from "../world/Mouseover.ts";
+import { currentPosition, ownMovement } from "../world/ObjectMovement.ts";
 import { idleInput, type InputState, type VideoCaps } from "../client/CommonApi.ts";
 import { CharacterTables } from "../data/CharacterTables.ts";
 import { WorldTables } from "../data/WorldTables.ts";
 import { CVars } from "../glue/CVars.ts";
 import { installGlueApi } from "../glue/GlueApi.ts";
 import { GlueSession } from "../glue/GlueSession.ts";
+import { CreationTables } from "../glue/CharacterCreation.ts";
 import { isClientLocale, type ClientLocale } from "../locale/ClientLocale.ts";
 import { WebSocketByteStream } from "../net/ByteStream.ts";
 import { decodeBlp } from "../render/Blp.ts";
@@ -20,22 +22,31 @@ import { Fonts, TextRenderer } from "../render/Text.ts";
 import { UiRenderer } from "../render/UiRenderer.ts";
 import { createInterface } from "../ui/Interface.ts";
 import { Layout } from "../ui/Layout.ts";
-import { FontString, Frame, Texture, type Region } from "../ui/objects.ts";
+import { FontString, Frame, Texture, isA, type Region } from "../ui/objects.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
 import { installWorldApi, worldStart } from "../world/WorldApi.ts";
 import type { EngineTables } from "../gateway/EngineTables.ts";
 import type { SpellRecord } from "../gateway/SpellRecords.ts";
 import type { ItemRecord } from "../gateway/ItemRecords.ts";
+import { macroIconLists } from "../world/Macros.ts";
+import { accountDataOf } from "../world/AccountData.ts";
 import type { WorldClient } from "../world/WorldClient.ts";
 import { TYPE_ID, type WorldObject } from "../world/WorldState.ts";
 import { isBossCreature, reaction, selectionColor } from "../world/Units.ts";
 import { TabTargeting, UNIT_FLAGS_NEVER_ATTACKABLE } from "../world/TabTarget.ts";
-import { unitLabels } from "../world3d/UnitNames.ts";
+import { unitLabels, type WorldLabel } from "../world3d/UnitNames.ts";
+import { FloatingTexts, floatingState } from "../world3d/FloatingText.ts";
 import { AddOns, type AddOnEntry } from "../world/AddOns.ts";
 import { Bindings } from "../world/Bindings.ts";
 import { Automation } from "./Automation.ts";
 import { linkAgent } from "./AgentLink.ts";
 import { WorldView } from "../world3d/WorldView.ts";
+import { formatString } from "../world/UnitTooltip.ts";
+import { Cursors, DEFAULT_CURSOR } from "./Cursors.ts";
+import { cursorFileById } from "../ui/cursorFiles.ts";
+import { worldCursor } from "../world/WorldCursor.ts";
+import { ModelScene, type SceneFrame } from "../world3d/ModelScene.ts";
+import type { ModelState } from "../ui/modelFrames.ts";
 import { SpellVisuals } from "../world/SpellVisuals.ts";
 import { SpellVisualTables } from "../data/SpellVisualTables.ts";
 import { LoadingScreen } from "./LoadingScreen.ts";
@@ -45,6 +56,15 @@ import { greyLevel } from "../world/QuestApi.ts";
 import { Dbc } from "../data/Dbc.ts";
 import { Mover } from "../world3d/Mover.ts";
 import { installMovementApi } from "../world3d/MovementApi.ts";
+import { installTrainingPanel } from "./TrainingPanel.ts";
+import { installPlaybookEditor, type LiveUnit, type Playbook } from "./PlaybookEditor.ts";
+
+/** Lord Marrowgar's creature entry, the tactics editor's boss. */
+const MARROWGAR = 36612;
+/** RAID_CLASS_COLORS by class id, for the tactics editor's map. */
+const CLASS_COLORS: Record<number, string> = {
+  1: "#c79c6e", 2: "#f58cba", 3: "#abd473", 4: "#fff569", 5: "#ffffff", 6: "#c41f3b", 7: "#0070de", 8: "#69ccf0", 9: "#9482c9", 11: "#ff7d0a",
+};
 
 const LOCALE_KEY = "wotlk-web.locale";
 
@@ -92,12 +112,29 @@ function chooseLocale(): void {
   }
 }
 
+/** The shown Model frames with a model, bottom first, in canvas pixels (the layout's units are 768 per canvas height). */
+function modelFrames(shown: Mounted): SceneFrame[] {
+  const frames: SceneFrame[] = [];
+  const unit = shown.renderer.gl.drawingBufferHeight / 768;
+  for (const frame of shown.ui.runtime.frames) {
+    if (!isA(frame.type, "Model")) continue;
+    const state = frame.state.get("model") as ModelState | undefined;
+    if (!state?.path || !frame.isVisible()) continue;
+    const rect = shown.layout.rect(frame);
+    if (!rect) continue;
+    frames.push({ state, x: Math.round(rect.left * unit), y: Math.round(rect.bottom * unit), width: Math.round(rect.width * unit), height: Math.round(rect.height * unit) });
+  }
+  return frames;
+}
+
 /** One running interface (GlueXML or FrameXML) on the page's canvas. */
 interface Mounted {
   readonly screen: "glue" | "world";
   /** The 3D world under the world interface (Milestone 2), and the player's own movement in it. */
   world3d?: WorldView;
   mover?: Mover;
+  /** The glue screens' Model frames in 3D (the login and character select backgrounds). */
+  scene?: ModelScene | undefined;
   readonly ui: ReturnType<typeof createInterface>;
   readonly layout: Layout;
   readonly renderer: UiRenderer;
@@ -130,9 +167,17 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     return response ? new Uint8Array(await response.arrayBuffer()) : undefined;
   };
 
+  // The client's own mouse pointer images, and the world's choice for the unit under the pointer.
+  const cursors = new Cursors(readBytes);
+  let worldCursorOf: ((guid: bigint) => number | string | undefined) | undefined;
+  let attacksOnInteract: (guid: bigint) => boolean = () => false;
+
   show("Loading…");
   // Race, class and zone names of the character list, in this locale.
   const tables = CharacterTables.load(locale, readBytes);
+  // Character creation's tables load in the background; the create screen comes after a login.
+  let creationTables: CreationTables | undefined;
+  CreationTables.load(readBytes).then((loaded) => { creationTables = loaded; }, (error: unknown) => report("glue", "character creation tables", error));
   const defaults = fetch(`${gateway}/v1/${locale}/cvar-defaults`).then(async (response) => {
     if (!response.ok) throw new Error(`gateway answered ${response.status} for the CVar defaults`);
     return new Map(Object.entries(await response.json() as Record<string, string>));
@@ -153,8 +198,12 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
   const screen = () => ({ width: canvas.width, height: canvas.height });
   let current: Mounted | undefined;
   let worldClient: WorldClient | undefined;
+  /** The Marrowgar training panel's disposer while in the world. */
+  let trainingPanel: (() => void) | undefined;
   /** The client's placement count the 3D world last took (WorldClient.placements). */
   let placementsSeen = 0;
+  /** The unit the mover moved last frame (a driven vehicle), to notice the control passing. */
+  let drivenSeen: bigint | undefined;
   /** After the 3D world is drawn each frame: what follows it (the nameplates). */
   let afterWorldRender: (() => void) | undefined;
   /** A language switch waits for the character to leave the game (Running.quit). */
@@ -202,9 +251,11 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       return bytes ? decodeBlp(bytes, path) : undefined;
     });
     const input = new Input(canvas, ui.runtime, renderer, inputState);
+    const scene = screen === "glue" ? new ModelScene(renderer.gl, readBytes) : undefined;
+    if (scene) scene.log = (message, error) => report("glue models", message, error);
     return {
-      screen, ui, layout, renderer, input,
-      dispose: () => { input.dispose(); renderer.dispose(); ui.runtime.close(); },
+      screen, ui, layout, renderer, input, scene,
+      dispose: () => { input.dispose(); scene?.dispose(); renderer.dispose(); ui.runtime.close(); },
     };
   };
 
@@ -232,8 +283,44 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     glueRuntime = undefined;
     glue?.dispose();
     const [characters, worldTables, engine] = await Promise.all([tables, WorldTables.load(locale, readBytes), engineTables]);
+    // The Marrowgar training panel (src/browser/TrainingPanel.ts): commands go out as the player's
+    // chat lines in his race's language, as SendChatMessage sends them.
+    trainingPanel?.();
+    // The tactics editor (src/browser/PlaybookEditor.ts) opens from the panel once the 3D view is there.
+    let openTactics: (() => void) | undefined;
+    trainingPanel = installTrainingPanel({
+      openTactics: () => openTactics?.(),
+      say: (text) => client.chat.send(text, "SAY", characters.raceLanguage(client.world.player.race) ?? 0, undefined),
+      playerGuid: () => `0x${client.world.player.guid.toString(16).toUpperCase().padStart(16, "0")}`,
+      onCombatLog: (listener) => { client.combatLog.listeners.add(listener); return () => { client.combatLog.listeners.delete(listener); }; },
+      onAddon: (listener) => {
+        const watcher = (event: string, args: readonly (string | number | undefined)[]) => { if (event === "CHAT_MSG_ADDON") listener(String(args[0]), String(args[1])); };
+        client.watchers.add(watcher);
+        return () => { client.watchers.delete(watcher); };
+      },
+      spellNames: async (ids) => {
+        await client.spells.want(ids);
+        const names = new Map<number, string>();
+        for (const id of ids) { const name = client.spells.records.get(id)?.name; if (name) names.set(id, name); }
+        return names;
+      },
+    });
     loading.progress = 0.25;
     client.languageName = (id) => worldTables.languageName(id);
+    // An instance's name with its difficulty (Wow.exe 0x4fe070): DUNGEON_NAME_WITH_DIFFICULTY when the map has a difficulty name.
+    client.instanceName = (map, difficulty) => {
+      const name = worldTables.mapName(map);
+      const key = worldTables.mapDifficulty(map, difficulty)?.difficultyString;
+      const shown = key ? client.text?.(key) : undefined;
+      const format = shown ? client.text?.("DUNGEON_NAME_WITH_DIFFICULTY") : undefined;
+      return name && format && shown ? formatString(format, name, shown) : name;
+    };
+    client.maps = {
+      flags: (map) => worldTables.mapFlags(map), instanceType: (map) => worldTables.instanceType(map), name: (map) => worldTables.mapName(map),
+      difficultyKey: (map, difficulty) => worldTables.mapDifficulty(map, difficulty)?.difficultyString,
+      encounters: (map, difficulty, mask) => worldTables.encounters(map, difficulty, mask),
+      vehicle: (id) => worldTables.vehicle(id), vehicleSeat: (id) => worldTables.vehicleSeat(id), vehicleIndicator: (id) => worldTables.vehicleIndicator(id),
+    };
     client.reaction = (ours, theirs) => reaction(worldTables, ours, theirs);
     client.cvar = (name) => cvars.get(name);
     client.channels.configure(worldTables.chatChannels(), worldTables.emotes());
@@ -258,6 +345,10 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     // The movement and camera functions reach these once the 3D world runs (below).
     const controls: { mover?: Mover; view?: WorldView; nearest?: (mode: number, reverse: boolean) => void; interact?: (guid: bigint) => void } = {};
     const self: WorldObject = { guid: client.world.player.guid, type: TYPE_ID.player, fields: client.world.player.fields, position: undefined, path: undefined };
+    // The macro icon lists (Macros.macroIconLists) from the gateway's listing of Interface\Icons.
+    let macroIcons: { macro: string[]; item: string[] } | undefined;
+    void fetch(`${gateway}/v1/${locale}/icons`).then((response) => (response.ok ? response.json() as Promise<string[]> : []))
+      .then((files) => { macroIcons = macroIconLists(files); }, (error: unknown) => report("macro icons", "the icon list", error));
     const world = await mount("world", "Interface\\FrameXML\\FrameXML.toc", (runtime) => { installWorldApi(runtime, {
       locale, cvars, input: inputState, screen, videoCaps: () => videoCaps(canvas),
       world: client.world, characters, tables: worldTables, latency: () => client.session.latency,
@@ -266,8 +357,24 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       nearest: (mode, reverse) => controls.nearest?.(mode, reverse),
       setFocus: (guid) => client.setFocus(guid), cvar: (name) => cvars.get(name),
       interact: (guid) => controls.interact?.(guid),
-      combatLog: client.combatLog, melee: client.melee, auras: client.auras, threat: client.threat, loot: client.loot, quests: client.quests, merchant: client.merchant, trainer: client.trainer, death: client.death, position: () => client.position,
-      send: (opcode, payload) => client.session.send(opcode, payload),
+      combatLog: client.combatLog, melee: client.melee, auras: client.auras, threat: client.threat, loot: client.loot, lootRolls: client.lootRolls, quests: client.quests, merchant: client.merchant, trainer: client.trainer, death: client.death, position: () => client.position,
+      playerMoveFlags: () => client.playerMoveFlags?.() ?? 0,
+      unitMoving: (guid) => {
+        const object = client.world.objects.get(guid);
+        if (!object) return false;
+        const now = performance.now();
+        return (object.path !== undefined && now < object.path.start + object.path.duration) || (ownMovement(object.moveFlags ?? 0) & 0x100d) !== 0;
+      },
+      positionOf: (guid) => {
+        if (guid === client.world.player.guid) return client.position;
+        const object = client.world.objects.get(guid);
+        return object && (currentPosition(object, performance.now()) ?? object.position);
+      },
+      send: (opcode, payload) => client.session.send(opcode, payload), group: client.group, savedInstances: () => client.savedInstances, instances: client.instances, macros: client.macros, macroIcons: () => macroIcons, actionCounts: client.actionCounts, combo: () => client.combo, inventoryAlerts: () => client.inventoryAlerts, enchantExpiry: (item, slot) => client.enchantExpiry.get(item)?.[slot],
+      summon: () => client.summon, petBar: client.petBar, vehicle: () => client.vehicle, vehicleSeat: () => client.vehicleSeat(), exitVehicle: () => client.exitVehicle(), switchSeat: (seat) => client.switchSeat(seat),
+      vehicleIndicator: (id) => client.maps?.vehicleIndicator(id),
+      transportOf: (guid) => client.world.objects.get(guid)?.transport?.guid, controlled: () => client.controlled, framerate: () => framerate, heldButtons: () => world.input.heldButtons, instanceName: (map, difficulty) => client.instanceName?.(map, difficulty),
+      playerSpeed: () => controls.mover?.currentSpeed() ?? 0,
     });
       installMovementApi(runtime, { mover: () => controls.mover, camera: () => controls.view?.camera, cvar: (name) => cvars.get(name) });
     }, async (ui) => {
@@ -283,6 +390,11 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       bindings = new Bindings(ui.runtime, bindingsXml, defaultKeys);
       bindings.setModifiers(() => inputState);
       bindings.install();
+      // The account's and the character's keys (account data 2 and 3), once the character is in.
+      bindings.attach(accountDataOf(client.session));
+      // The account's and the character's CVars (account data 0 and 1).
+      const scopes = await fetch(`${gateway}/v1/cvar-scopes`).then((response) => (response.ok ? response.json() as Promise<Record<string, number>> : {}), () => ({}));
+      cvars.attachAccountData(accountDataOf(client.session), new Map(Object.entries(scopes)));
     });
     loading.progress = 0.6;
     world.input.bindings = (key, down) => bindings?.press(key, down) ?? false;
@@ -302,6 +414,8 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     // What spells show: kits, missiles and casting animations (from the client's SpellVisual tables).
     let spellTables: SpellVisualTables | undefined;
     void SpellVisualTables.load(readBytes).then((tables) => { spellTables = tables; }, (error: unknown) => report("world3d", "spell visual tables", error));
+    /** Units playing an emote (SMSG_EMOTE): its animation, from when. */
+    const emotes = new Map<bigint, { id: number; since: number; loop: boolean }>();
     const spellVisuals = new SpellVisuals({
       session: client.session, now: () => performance.now(),
       spell: (id) => client.spells.records.get(id),
@@ -318,8 +432,24 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       spellVisuals: () => { spellVisuals.update(); return spellVisuals; },
       ghost: () => client.death.state === "ghost",
       unitAlpha: (guid) => spellVisuals.alpha(guid),
-      kitAnimation: (guid) => spellVisuals.animation(guid),
+      kitAnimation: (guid) => spellVisuals.animation(guid) ?? emotes.get(guid),
+      emoteAnimation: (emote) => worldTables.emoteAnimation(emote),
       engaged: (guid) => client.melee.engaged(guid),
+      // The seat a unit rides: its transport's vehicle record seat (the player's own from the boarding).
+      seat: (object) => {
+        const own = object.guid === client.world.player.guid ? client.vehicle : undefined;
+        const ride = own ? { guid: own.guid, seat: own.seat, facing: own.offset.facing }
+          : object.transport && { guid: object.transport.guid, seat: object.transport.seat, facing: object.transport.offset.facing };
+        if (!ride) return undefined;
+        const vehicleId = client.world.objects.get(ride.guid)?.vehicleId;
+        const seatId = vehicleId === undefined ? undefined : worldTables.vehicle(vehicleId)?.seats[ride.seat];
+        const row = seatId ? worldTables.vehicleSeat(seatId) : undefined;
+        if (!row) return undefined;
+        return {
+          vehicle: ride.guid, attachment: row.attachment, offset: row.offset, yaw: row.yaw, pitch: row.pitch, roll: row.roll,
+          passengerAttachment: row.passengerAttachment, facing: ride.facing, rideAnimation: (row.flags & 0x2) !== 0 ? row.rideAnimation : undefined,
+        };
+      },
       gl: world.renderer.gl, read: readBytes, mapDirectory: (id) => worldTables.mapDirectory(id),
       log: (message, error) => report("world3d", message, error),
       objects: () => {
@@ -350,6 +480,51 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
         return time && (time.hours * 60 + time.minutes) * 2;
       },
     });
+    // The tactics editor's view of the world: the room's floor, the boss facing his tank, the raid.
+    let tactics: (() => void) | undefined;
+    openTactics = () => {
+      tactics?.();
+      tactics = installPlaybookEditor({
+        load: async (boss) => { const response = await fetch(`/__playbook/${boss}`); if (!response.ok) throw new Error(await response.text()); return (await response.json()) as Playbook; },
+        save: async (boss, playbook) => { const response = await fetch(`/__playbook/${boss}`, { method: "POST", body: JSON.stringify(playbook) }); if (!response.ok) throw new Error(await response.text()); },
+        groundAt: (x, y) => view.groundAt(x, y, (client.position?.z ?? 42) + 8),
+        units: () => {
+          const out: LiveUnit[] = [];
+          for (const object of client.world.objects.values()) {
+            if (!object.position) continue;
+            if (object.type === TYPE_ID.unit && object.fields.get(3) === MARROWGAR && (object.fields.get(UNIT_FIELDS.UNIT_FIELD_HEALTH) ?? 0) > 0) out.push({ name: "boss", x: object.position.x, y: object.position.y, kind: "boss" });
+            else if (object.type === TYPE_ID.player && object.guid !== client.world.player.guid) {
+              const at = currentPosition(object, performance.now()) ?? object.position;
+              out.push({ name: client.chat.nameOf(object.guid) ?? "", x: at.x, y: at.y, kind: "member", color: CLASS_COLORS[((object.fields.get(UNIT_FIELDS.UNIT_FIELD_BYTES_0) ?? 0) >>> 8) & 0xff] });
+            }
+          }
+          if (client.position) out.push({ name: "you", x: client.position.x, y: client.position.y, kind: "self" });
+          return out;
+        },
+        bossFrame: () => {
+          for (const object of client.world.objects.values()) {
+            if (object.type !== TYPE_ID.unit || object.fields.get(3) !== MARROWGAR || !object.position || (object.fields.get(UNIT_FIELDS.UNIT_FIELD_HEALTH) ?? 0) <= 0) continue;
+            const target = (BigInt((object.fields.get(UNIT_FIELDS.UNIT_FIELD_TARGET + 1) ?? 0) >>> 0) << 32n) | BigInt((object.fields.get(UNIT_FIELDS.UNIT_FIELD_TARGET) ?? 0) >>> 0);
+            const victim = target ? client.world.objects.get(target)?.position : undefined;
+            // Without a target (between runs) the editor faces him towards the tanks' spot.
+            const facing = victim ? Math.atan2(victim.y - object.position.y, victim.x - object.position.x) : undefined;
+            return { x: object.position.x, y: object.position.y, facing };
+          }
+          return undefined;
+        },
+        // The training module's "slots Name=slot,..." (addon whisper WTRAIN): who fills which slot.
+        onSlots: (listener) => {
+          const watcher = (event: string, args: readonly (string | number | undefined)[]) => {
+            const text = String(args[1] ?? "");
+            if (event !== "CHAT_MSG_ADDON" || args[0] !== "WTRAIN" || !text.startsWith("slots ")) return;
+            listener(new Map(text.slice(6).split(",").filter(Boolean).map((pair) => pair.split("=") as [string, string])));
+          };
+          client.watchers.add(watcher);
+          return () => { client.watchers.delete(watcher); };
+        },
+        requestSlots: () => client.chat.send(".mgt slots", "SAY", characters.raceLanguage(client.world.player.race) ?? 0, undefined),
+      }, "marrowgar");
+    };
     if (client.position) view.place(client.position, true);
     // Names above heads, drawn under the interface.
     const unitFacts = (guid: bigint) => {
@@ -361,6 +536,32 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       const toPlayer = guid === self.guid ? 5 : reaction(worldTables, object.fields.get(UNIT_FIELDS.UNIT_FIELD_FACTIONTEMPLATE) ?? 0, client.world.player.fields.get(UNIT_FIELDS.UNIT_FIELD_FACTIONTEMPLATE) ?? 0);
       const creature = player ? undefined : client.creatures.get(object.fields.get(3) ?? 0, guid);
       return { unit, object, player, toPlayer, creature };
+    };
+    // A right click attacks what the pointer shows as attackable: hostile or neutral, but not a neutral
+    // creature with NPC flags (a vendor, a vehicle to board), which is interacted with (0x4f7a50's order).
+    attacksOnInteract = (guid) => {
+      const facts = unitFacts(guid);
+      const toPlayer = facts?.toPlayer ?? 5;
+      const npcFlags = facts?.object.fields.get(UNIT_FIELDS.UNIT_NPC_FLAGS) ?? 0;
+      return toPlayer <= 4 && !(toPlayer >= 4 && !facts?.player && npcFlags !== 0);
+    };
+    worldCursorOf = (guid) => {
+      const facts = unitFacts(guid);
+      if (!facts || guid === self.guid) return undefined;
+      const fields = facts.object.fields;
+      const at = facts.object.position, me = client.position;
+      const distance2 = at && me ? (at.x - me.x) ** 2 + (at.y - me.y) ** 2 + (at.z - me.z) ** 2 : Infinity;
+      const toPlayer = facts.toPlayer ?? 5;
+      const unitFlags = fields.get(UNIT_FIELDS.UNIT_FIELD_FLAGS) ?? 0;
+      const float = (field: number) => new Float32Array(Uint32Array.of(fields.get(field) ?? 0).buffer)[0]!;
+      const playerReach = new Float32Array(Uint32Array.of(self.fields.get(UNIT_FIELDS.UNIT_FIELD_COMBATREACH) ?? 0).buffer)[0]!;
+      return worldCursor({
+        npcFlags: fields.get(UNIT_FIELDS.UNIT_NPC_FLAGS) ?? 0, dynamicFlags: fields.get(UNIT_FIELDS.UNIT_DYNAMIC_FLAGS) ?? 0, unitFlags,
+        combatReach: float(UNIT_FIELDS.UNIT_FIELD_COMBATREACH), dead: (fields.get(UNIT_FIELDS.UNIT_FIELD_HEALTH) ?? 0) === 0,
+        friendly: toPlayer >= 4, attackable: toPlayer <= 4 && !(facts.player && toPlayer === 4) && (unitFlags & UNIT_FLAGS_NEVER_ATTACKABLE) === 0 && !(toPlayer >= 4 && !facts.player && (fields.get(UNIT_FIELDS.UNIT_NPC_FLAGS) ?? 0) !== 0),
+        distance2, questStatus: client.quests.statuses.get(guid) ?? 0,
+        icon: facts.player ? undefined : client.creatures.get(fields.get(3) ?? 0, guid)?.icon,
+      }, playerReach, cvars.get("autoLootDefault") === "1");
     };
     // The minimap: tiles by md5translate.trs, the player's place and facing, the Minimap frame's zoom.
     let translate: Map<string, string> | undefined;
@@ -384,10 +585,55 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
         const where = cell === undefined ? undefined : client.world.objects.get(guid)?.position;
         if (cell !== undefined && where) blips.push({ x: where.x, y: where.y, cell });
       }
-      return { tile: (tx, ty) => files.get(`${directory}\\map${tx}_${ty}.blp`.toLowerCase()), x: at.x, y: at.y, facing: at.facing, zoom, blips };
+      // The group's dots (0x7f4390 / 0x7f3f40): the raid's others outside the player's subgroup, then
+      // the party slots; a member in sight where its unit is, else where SMSG_PARTY_MEMBER_STATS put it
+      // (online, not status 0x20, its zone on this map); the class the unit's, else the name query's.
+      const groupBlips: { x: number; y: number; cell: number }[] = [];
+      const group = client.group;
+      const me = client.world.player.guid;
+      const rows: [bigint, boolean][] = [
+        ...group.raid.filter((member) => member.subgroup !== group.subgroup && member.guid !== me).slice(0, 40).map((member): [bigint, boolean] => [member.guid, true]),
+        ...group.party.filter((guid) => guid !== 0n).map((guid): [bigint, boolean] => [guid, false]),
+      ];
+      for (const [guid, raid] of rows) {
+        const object = client.world.objects.get(guid);
+        let where: { x: number; y: number } | undefined = object?.position;
+        if (!where) {
+          const stats = group.stats.get(guid);
+          const onMap = stats?.zone !== undefined && characters.areaMap(stats.zone) === client.world.player.map;
+          if (stats?.position && onMap && ((stats.status ?? 0) & 0x1) && !((stats.status ?? 0) & 0x20)) where = stats.position;
+        }
+        const classId = object ? ((object.fields.get(UNIT_FIELDS.UNIT_FIELD_BYTES_0) ?? 0) >>> 8) & 0xff : client.chat.detailsOf(guid)?.classId ?? 0;
+        const cell = groupBlipCell(classId, raid);
+        if (where && cell !== undefined) groupBlips.push({ x: where.x, y: where.y, cell });
+      }
+      return { tile: (tx, ty) => files.get(`${directory}\\map${tx}_${ty}.blp`.toLowerCase()), x: at.x, y: at.y, facing: at.facing, zoom, blips, groupBlips };
     };
-    world.renderer.worldLabels = () => unitLabels({
+    // Floating combat text (FloatingText.ts): the damage numbers rise from the unit's name point.
+    const floating = new FloatingTexts();
+    client.damageShown = (guid, kind, text, color) => floating.spawn(guid, kind, text, color, performance.now());
+    const floatingLabels = (width: number): WorldLabel[] => {
+      const now = performance.now();
+      floating.prune(now);
+      const places = new Map<bigint, { x: number; y: number; z: number; top: number }>();
+      for (const [object, at] of view.placedUnits()) places.set(object.guid, at);
+      const out: WorldLabel[] = [];
+      floating.texts.forEach((text, index) => {
+        const at = places.get(text.guid);
+        const state = floatingState(text.kind, now - text.start);
+        if (!at || !state) return;
+        const point = view.project([at.x, at.y, at.top + 0.25 - 1 / 3 + state.rise], width);
+        if (!point) return;
+        out.push({ key: `float:${index}:${text.start}`, text: text.text, x: point.x, y: point.y, height: state.size * 768, color: text.color, alpha: state.alpha, shadow: true });
+      });
+      return out;
+    };
+    // Names and floating text over units: gone while SetUIVisibility is off (0x745140 for each object;
+    // that it covers the floating text is taken, not traced).
+    world.renderer.worldLabels = () => (client.world.uiVisible ? [...floatingLabels(768 * canvas.width / canvas.height), ...unitLabelsNow()] : []);
+    const unitLabelsNow = () => unitLabels({
       placed: () => view.placedUnits(),
+      icon: (guid) => { const icon = client.group.iconOf(guid); return icon < 8 ? icon : undefined; },
       project: (point, width) => view.project(point, width),
       subject: (guid) => {
         // A unit with a plate shows no name over its head (the client's ShouldShowName).
@@ -413,7 +659,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     // Tab and the other TargetNearest* functions (src/world/TabTarget.ts): the candidates are the units
     // drawn last frame (the client's "model in the scene, not culled"), with the mode's filter.
     // InteractUnit: what a right click on the unit in the world does.
-    controls.interact = (guid) => client.interact(guid, (unitFacts(guid)?.toPlayer ?? 5) <= 4);
+    controls.interact = (guid) => client.interact(guid, attacksOnInteract(guid));
     const tab = new TabTargeting();
     const passesNearest = (guid: bigint, mode: number): boolean => {
       const facts = unitFacts(guid);
@@ -455,11 +701,28 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     };
     const start = client.position ?? { map: 0, x: 0, y: 0, z: 0, facing: 0 };
     const mover = new Mover({
-      guid: client.world.player.guid, send: (opcode, payload) => client.session.send(opcode, payload),
+      get guid() { return client.moving ?? client.world.player.guid; }, send: (opcode, payload) => client.session.send(opcode, payload),
       ground: (x, y, z) => view.groundAt(x, y, z), blocked: (from, to) => view.blocked(from, to), now: () => performance.now(),
     }, start);
     controls.mover = mover;
     world.mover = mover;
+    client.playerMoveFlags = () => mover.flags;
+    client.speedForced = (kind, speed, counter, ack) => mover.forceSpeed(kind, speed, counter, ack);
+    client.knockedBack = (cos, sin, xySpeed, zspeed, counter) => mover.knockBack(cos, sin, xySpeed, zspeed, counter, OPCODES.CMSG_MOVE_KNOCK_BACK_ACK);
+    client.rooted = (on, counter) => mover.root(on, counter, on ? OPCODES.CMSG_FORCE_MOVE_ROOT_ACK : OPCODES.CMSG_FORCE_MOVE_UNROOT_ACK);
+    client.moveState = (flag, on, counter, ack) => mover.setState(flag, on, counter, ack);
+    client.collisionHeight = (height, counter) => mover.setCollisionHeight(height, counter, OPCODES.CMSG_MOVE_SET_COLLISION_HGT_ACK);
+    // SMSG_EMOTE (Wow.exe 0x73ab90): the emote's animation (Emotes.dbc field 2, below 0x1fa) plays
+    // once, unless the unit is dead or moving (the kneel and sit animations 0xc0 and 200 even then).
+    client.emoted = (guid, emote) => {
+      const animation = worldTables.emoteAnimation(emote);
+      if (animation === undefined || animation <= 0 || animation >= 0x1fa) return;
+      const object = guid === self.guid ? self : client.world.objects.get(guid);
+      if (!object || (object.fields.get(UNIT_FIELDS.UNIT_FIELD_HEALTH) ?? 1) === 0) return;
+      const moving = object.path !== undefined && performance.now() < object.path.start + object.path.duration;
+      if (moving && animation !== 0xc0 && animation !== 200) return;
+      emotes.set(guid, { id: animation, since: performance.now(), loop: false });
+    };
     // Area triggers (instance portals, inns, places to explore): checked every 100 ms as the client does.
     let areaTriggers: AreaTriggers | undefined;
     void readBytes("DBFilesClient\\AreaTrigger.dbc").then((bytes) => {
@@ -486,9 +749,10 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     const nameplates = new Nameplates({
       runtime: world.ui.runtime, cvar: (name) => cvars.get(name), playerLevel: () => client.world.player.level ?? 1, greyLevel,
       target: () => client.world.target,
+      uiVisible: () => client.world.uiVisible,
       hover: (guid) => mouseover.set(guid),
       click: (guid, button) => {
-        if (button === "RightButton") client.interact(guid, (unitFacts(guid)?.toPlayer ?? 5) <= 4);
+        if (button === "RightButton") client.interact(guid, attacksOnInteract(guid));
         else client.select(guid);
       },
     });
@@ -531,13 +795,31 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
         view.camera.turn(-dx * LOOK_SPEED, dy * LOOK_SPEED);
         if (buttons.has("RightButton")) mover.face(view.camera.yaw);
       },
-      press: (button, down) => { if (down && button === "RightButton") mover.face(view.camera.yaw); },
+      press: (button, down, looking) => {
+        if (down && button === "RightButton") mover.face(view.camera.yaw);
+        // Both buttons held: run forward (Mover.mouseRun), facing the camera as the right button does.
+        mover.mouseRun(looking.has("LeftButton") && looking.has("RightButton"));
+      },
       // A left click on a unit selects it; on nothing it clears the target (not yet compared with the
       // native client). A right click interacts: loots a corpse, selects and attacks an enemy.
       click: (button, x, y, width) => {
+        // While a spell is aimed (Spells.targeting): a left click gives it the ground spot under the
+        // pointer, or the unit for a spell that wants one; a right click lets it go.
+        const aimed = client.spells.targeting;
+        if (aimed) {
+          if (button === "RightButton") { client.spells.stopTargeting(); return; }
+          if ((aimed.mask & 0x40) !== 0) {
+            const point = view.groundPoint(x, y, width);
+            if (point) client.spells.castAt(point);
+          } else {
+            const target = view.pick(x, y, width, undefined);
+            if (target !== undefined) client.spells.castOnUnit(target);
+          }
+          return;
+        }
         const guid = view.pick(x, y, width, client.world.player.guid);
         if (button === "LeftButton") client.select(guid);
-        else if (button === "RightButton" && guid !== undefined) client.interact(guid, (unitFacts(guid)?.toPlayer ?? 5) <= 4);
+        else if (button === "RightButton" && guid !== undefined) client.interact(guid, attacksOnInteract(guid));
       },
       hover: (at) => mouseover.set(at ? view.pick(at.x, at.y, at.screenWidth, client.world.player.guid) : undefined),
       wheel: (notches) => {
@@ -595,9 +877,10 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
   });
   /** Runs GlueXML on a screen, as the engine starts it (FRAMES_LOADED, SET_GLUE_SCREEN). */
   const startGlue = async (glueScreen: "login" | "charselect") => {
+    const characterTables = await tables;
     const glue = await mount("glue", "Interface\\GlueXML\\GlueXML.toc", (runtime) => {
       glueRuntime = runtime;
-      installGlueApi(runtime, { locale, cvars, input: inputState, session, screen, videoCaps: () => videoCaps(canvas) });
+      installGlueApi(runtime, { locale, cvars, input: inputState, session, screen, videoCaps: () => videoCaps(canvas), creationTables: () => creationTables, characterTables });
     });
     glue.ui.runtime.fireEvent("FRAMES_LOADED");
     glue.ui.runtime.fireEvent("SET_GLUE_SCREEN", glueScreen);
@@ -605,7 +888,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     status.hidden = true;
     for (const [event, args] of heldEvents.splice(0)) glue.ui.runtime.fireEvent(event, ...args);
     // For checks from the browser console.
-    Object.assign(window, { wotlk: { ui: glue.ui, renderer: glue.renderer, layout: glue.layout, cvars, session, agent: automation } });
+    Object.assign(window, { wotlk: { ui: glue.ui, renderer: glue.renderer, layout: glue.layout, scene: glue.scene, cvars, session, agent: automation } });
     return glue;
   };
   /**
@@ -616,6 +899,8 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
   const leaveWorld = async (glueScreen: "login" | "charselect") => {
     const client = worldClient;
     worldClient = undefined;
+    trainingPanel?.();
+    trainingPanel = undefined;
     client?.close();
     if (glueScreen === "login") session.disconnect();
     show("Loading…");
@@ -649,14 +934,29 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
   const frame = (now: number) => {
     if (stopped) return;
     const elapsed = Math.min(0.25, (now - last) / 1000);
+    if (now > last) framerate = framerate === 0 ? 1000 / (now - last) : framerate * 0.9 + (1000 / (now - last)) * 0.1;
     last = now;
     const shown = current;
     if (shown) {
       // An item on the cursor is drawn as the cursor; the system pointer hides meanwhile.
+      // So is a spell or an action bar item (its icon, 0x6165b0 / 0x616720).
       const held = worldClient?.cursor.held;
-      const heldIcon = held ? worldClient?.items.records.get(held.item.entry)?.icon || "Interface\\Icons\\INV_Misc_QuestionMark" : undefined;
+      const action = worldClient?.cursor.action;
+      const heldEntry = held?.item.entry ?? (action?.type === 0x80 ? action.id : undefined);
+      const heldIcon = heldEntry !== undefined ? worldClient?.items.records.get(heldEntry)?.icon || "Interface\\Icons\\INV_Misc_QuestionMark"
+        : action?.type === 0 ? worldClient?.spells.records.get(action.id)?.icon || undefined : undefined;
       shown.renderer.cursor = heldIcon ? { icon: heldIcon, x: inputState.cursorX, y: inputState.cursorY } : undefined;
-      canvas.style.cursor = heldIcon ? "none" : "";
+      // Over the world the engine picks the pointer for the unit under it (WorldCursor.ts).
+      let pointer = shown.ui.runtime.cursorFile;
+      // An aimed spell shows the cast pointer (CAST_CURSOR, id 2).
+      if (!pointer && worldClient?.spells.targeting) pointer = cursorFileById(2);
+      const overWorld = !shown.input.hover || shown.input.hover.name === "WorldFrame";
+      const mouseover = overWorld && shown.screen === "world" ? worldClient?.world.mouseover : undefined;
+      if (!pointer && mouseover !== undefined) {
+        const id = worldCursorOf?.(mouseover);
+        if (id !== undefined) pointer = typeof id === "string" ? id : cursorFileById(id);
+      }
+      canvas.style.cursor = heldIcon ? "none" : cursors.css(pointer ?? DEFAULT_CURSOR);
       const work = performance.now();
       let moved = 0;
       shown.input.now = now;
@@ -672,8 +972,35 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
           mover.placed(worldClient.position);
           view.place(worldClient.position, true);
         }
+        // Driving a vehicle (SMSG_CLIENT_CONTROL_UPDATE): the mover takes over the vehicle's place and run
+        // speed when the control passes, and moves it; the character rides on it as a passenger.
+        const driven = worldClient.moving !== undefined ? worldClient.world.objects.get(worldClient.moving) : undefined;
+        if (worldClient.moving !== drivenSeen) {
+          drivenSeen = worldClient.moving;
+          const place = driven?.position;
+          if (place) {
+            mover.placed({ map: worldClient.world.player.map, ...(currentPosition(driven, performance.now()) ?? place), facing: place.facing });
+            if (driven.runSpeed) mover.speeds = { ...mover.speeds, run: driven.runSpeed };
+          } else if (worldClient.position) {
+            mover.speeds = { ...mover.speeds, run: 7 };
+          }
+        }
         const facing = mover.position.facing;
         mover.update(elapsed);
+        if (driven) {
+          driven.position = { x: mover.position.x, y: mover.position.y, z: mover.position.z, facing: mover.position.facing };
+          driven.path = undefined;
+        }
+        // A passenger rides its vehicle: at the vehicle's place plus its seat offset, turned with it.
+        const ride = worldClient.vehicle;
+        const vehicle = ride ? worldClient.world.objects.get(ride.guid) : undefined;
+        if (ride && vehicle?.position && !driven) {
+          const at = currentPosition(vehicle, performance.now()) ?? vehicle.position;
+          const turn = vehicle.position.facing;
+          const [c, s] = [Math.cos(turn), Math.sin(turn)];
+          mover.placed({ ...mover.position, x: at.x + ride.offset.x * c - ride.offset.y * s, y: at.y + ride.offset.x * s + ride.offset.y * c,
+            z: at.z + ride.offset.z, facing: turn + ride.offset.facing });
+        }
         moved = performance.now();
         // The camera stays behind as the character turns with the keys.
         view.camera.yaw += mover.position.facing - facing;
@@ -684,8 +1011,10 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
         view.render(canvas.width, canvas.height);
         afterWorldRender?.();
       } else if (view) view.render(canvas.width, canvas.height);
+      // The glue screens' shown Model frames, under the interface.
+      if (shown.scene) shown.scene.render(modelFrames(shown), canvas.width, canvas.height);
       const afterWorld = performance.now();
-      shown.renderer.render(canvas.width, canvas.height, shown.input, !view);
+      shown.renderer.render(canvas.width, canvas.height, shown.input, !view && !shown.scene);
       const end = performance.now();
       automation?.frameTime(end - work, { lua: afterLua - work, mover: moved ? moved - afterLua : 0, world: afterWorld - (moved || afterLua), interface: end - afterWorld });
       automation?.afterRender();
@@ -732,6 +1061,8 @@ const resize = () => {
 resize();
 window.addEventListener("resize", resize);
 
+/** Frames drawn per second, smoothed (GetFramerate). */
+let framerate = 0;
 let active: Running | undefined;
 let switching = false;
 
@@ -746,7 +1077,8 @@ function report(source: string, message: string, error?: unknown): void {
   console.error(`[${source}] ${message}`, ...(error === undefined ? [] : [error]));
   automation?.error(source, error === undefined ? message : `${message}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
 }
-if (automation && gateway) linkAgent(gateway, automation);
+// The page logged in with ?autologin=2 answers the agent as page 2 (node tools/agent.ts --page 2 …).
+if (automation && gateway) linkAgent(gateway, automation, new URLSearchParams(location.search).get("autologin") === "2" ? "2" : "1");
 
 /**
  * The language switch (SPEC-M1 4.3): like /reload in the other language. On the glue screens at
@@ -812,7 +1144,9 @@ function showLocaleSwitch(locale: ClientLocale, shown: Mounted | undefined): voi
  * AccountLogin_Login clears the password box itself.
  */
 async function autoLogin(runtime: UiRuntime): Promise<void> {
-  const response = await fetch(`${gateway}/v1/dev/test-login`);
+  // ?autologin=2: the second test account (a second page, to group with the first).
+  const slot = new URLSearchParams(location.search).get("autologin") === "2" ? "2" : "1";
+  const response = await fetch(`${gateway}/v1/dev/test-login?slot=${slot}`);
   if (!response.ok) {
     console.warn(`[autologin] the gateway has no test login (${response.status}); start it with --test-login`);
     return;

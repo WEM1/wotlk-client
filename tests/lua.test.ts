@@ -175,6 +175,7 @@ test("colours and alphas are the client's bytes; GetText answers nil for no text
       local _, _, _, kept = t:GetVertexColor()
       t:SetAlpha(0.333)
       local fs = f:CreateFontString()
+      fs:SetFont("Fonts\FRIZQT__.TTF", 12)
       fs:SetText("x") fs:SetText("")
       local empty = fs:GetText()
       fs:SetText(nil)
@@ -213,6 +214,223 @@ test("IsModifiedClick: Bindings.xml's modified clicks against the held modifiers
     assert.equal(bindings.isModifiedClick("FOCUSCAST"), false, "NONE never");
     assert.equal(bindings.isModifiedClick("ONLYBUTTON"), true, "a button alone: the last one pressed");
     assert.equal(bindings.isModifiedClick("UNKNOWN"), false);
+  } finally {
+    ui.runtime.close();
+  }
+});
+
+test("EditBox text as Wow.exe 0x965960: limits, numeric, OnTextSet now and OnTextChanged in the next update", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const ui = createInterface();
+  try {
+    const lua = ui.runtime.lua;
+    lua.run(`
+      LOG = {}
+      local e = CreateFrame("EditBox", "TestEdit")
+      e:SetScript("OnTextSet", function() LOG[#LOG + 1] = "set" end)
+      e:SetScript("OnTextChanged", function(_, userInput) LOG[#LOG + 1] = "changed " .. tostring(userInput) end)
+      e:SetMaxBytes(4)
+      e:SetText("äbcd")
+      CUT, BYTES = e:GetText(), e:GetMaxBytes()
+      e:SetText("äb")
+      LOG[#LOG + 1] = "same"
+      e:SetMaxBytes(0) e:SetMaxLetters(5)
+      e:SetCursorPosition(1)
+      e:Insert("XYZW")
+      INSERTED, CURSOR = e:GetText(), e:GetUTF8CursorPosition()
+      local n = CreateFrame("EditBox")
+      n:SetNumeric(true)
+      n:SetText("12a")
+      NUMERIC = n:GetText()
+      n:Insert("3") n:Insert("x")
+      NUMERIC2 = n:GetText()
+      OK = pcall(e.SetText, e, nil)`, "=test");
+    const global = (name: string) => { lua.getGlobal(name); const value = lua.toString(-1) ?? String(lua.toBoolean(-1)); lua.pop(1); return value; };
+    // "äbcd" is 5 bytes; SetMaxBytes(4) keeps 3: "äb". GetMaxBytes answers 4.
+    assert.equal(global("CUT"), "äb");
+    assert.equal(global("BYTES"), "4");
+    // Five letters at most: "ä" + "XYZ" + "b" (one of "XYZW" has no room); the cursor after it.
+    assert.equal(global("INSERTED"), "äXYZb");
+    assert.equal(global("CURSOR"), "4");
+    assert.equal(global("NUMERIC"), "");
+    assert.equal(global("NUMERIC2"), "3");
+    assert.equal(global("OK"), "false");
+    lua.run(`BEFORE = table.concat(LOG, ",")`, "=test");
+    assert.equal(global("BEFORE"), "set,same");
+    ui.runtime.update(0.016);
+    lua.run(`AFTER = table.concat(LOG, ",")`, "=test");
+    assert.equal(global("AFTER"), "set,same,changed true");
+  } finally {
+    ui.runtime.close();
+  }
+});
+
+test("a font string without a font refuses SetText (Wow.exe 0x48d780)", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const ui = createInterface();
+  try {
+    ui.runtime.lua.run(`
+      local fs = CreateFrame("Frame"):CreateFontString("TestNoFont")
+      OK, MESSAGE = pcall(fs.SetText, fs, "x")
+      TEXT = tostring(fs:GetText())`, "=test");
+    const global = (name: string) => { ui.runtime.lua.getGlobal(name); const value = ui.runtime.lua.toString(-1) ?? String(ui.runtime.lua.toBoolean(-1)); ui.runtime.lua.pop(1); return value; };
+    assert.equal(global("OK"), "false");
+    assert.match(global("MESSAGE"), /TestNoFont:SetText\(\): Font not set$/);
+    assert.equal(global("TEXT"), "nil");
+  } finally {
+    ui.runtime.close();
+  }
+});
+
+test("AddMessage as Wow.exe 0x972f20 / 0x9747c0: optional colour, the font's colour, backFill, usage", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const { messageState } = await import("../src/ui/messageFrames.ts");
+  const ui = createInterface();
+  try {
+    ui.runtime.lua.run(`
+      local s = CreateFrame("ScrollingMessageFrame", "TestScroll")
+      s:SetTextColor(0, 1, 0)
+      s:SetMaxLines(2)
+      s:AddMessage("plain", 7, nil, 9)
+      s:AddMessage("red", 2, 0, 0, 5)
+      s:AddMessage("old", 0, 0, 1, 1, true)
+      s:AddMessage("")
+      OK = pcall(s.AddMessage, s, nil)
+      local m = CreateFrame("MessageFrame", "TestMessages")
+      m:AddMessage("half", 1, 0)
+      m:AddMessage({})`, "=test");
+    const frame = (name: string) => ui.runtime.frames.find((each) => each.name === name)!;
+    const scroll = messageState(frame("TestScroll")).messages.map(({ text, r, g, b, id, accessID }) => ({ text, r, g, b, id, accessID }));
+    // Full at 2: the backFilled "old" took the oldest's ("plain") place.
+    assert.deepEqual(scroll, [
+      { text: "old", r: 0, g: 0, b: 1, id: 1, accessID: 0 },
+      { text: "red", r: 1, g: 0, b: 0, id: 5, accessID: 0 },
+    ]);
+    const messages = messageState(frame("TestMessages")).messages.map(({ text, r, g, b }) => ({ text, r, g, b }));
+    assert.deepEqual(messages, [{ text: "half", r: 1, g: 1, b: 1 }]);
+    ui.runtime.lua.getGlobal("OK");
+    assert.equal(ui.runtime.lua.toBoolean(-1), false);
+  } finally {
+    ui.runtime.close();
+  }
+});
+
+test("AddMessage without a colour takes the font's and reads typeID from argument 3", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const { messageState } = await import("../src/ui/messageFrames.ts");
+  const ui = createInterface();
+  try {
+    ui.runtime.lua.run(`
+      local s = CreateFrame("ScrollingMessageFrame", "TestScroll2")
+      s:SetTextColor(0, 1, 0)
+      s:AddMessage("plain", 7, false, 3, 4)`, "=test");
+    const [message] = messageState(ui.runtime.frames.find((each) => each.name === "TestScroll2")!).messages;
+    assert.deepEqual({ ...message, age: 0 }, { text: "plain", r: 0, g: 1, b: 0, a: 1, id: 7, accessID: 3, extraData: 4, age: 0 });
+  } finally {
+    ui.runtime.close();
+  }
+});
+
+test("RegisterForClicks as Wow.exe 0x9781d0 / 0x96e9c0: LeftButtonUp by default, names ignore case, the call replaces", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const { answersClick } = await import("../src/ui/clicks.ts");
+  const ui = createInterface();
+  try {
+    ui.runtime.lua.run(`
+      CreateFrame("Button", "TestNew")
+      local b = CreateFrame("Button", "TestClicks")
+      b:RegisterForClicks("leftbuttondown", "RightButtonUp", "Nonsense")
+      local c = CreateFrame("CheckButton", "TestAny")
+      c:RegisterForClicks("LeftButtonUp") c:RegisterForClicks("AnyDown")
+      local n = CreateFrame("Button", "TestNone") n:RegisterForClicks()`, "=test");
+    const frame = (name: string) => ui.runtime.frames.find((each) => each.name === name)!;
+    const answers = (name: string) => ["LeftButton", "RightButton", "Button5"].flatMap((button) =>
+      [true, false].filter((down) => answersClick(frame(name), button, down)).map((down) => `${button}${down ? "Down" : "Up"}`));
+    assert.deepEqual(answers("TestNew"), ["LeftButtonUp"]);
+    assert.deepEqual(answers("TestClicks"), ["LeftButtonDown", "RightButtonUp"]);
+    assert.deepEqual(answers("TestAny"), ["LeftButtonDown", "RightButtonDown", "Button5Down"]);
+    assert.deepEqual(answers("TestNone"), []);
+  } finally {
+    ui.runtime.close();
+  }
+});
+
+test("CreateFrame as Wow.exe 0x81bb20: the id, and the client's errors", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const ui = createInterface();
+  try {
+    ui.runtime.lua.run(`
+      local function err(...) local ok, message = pcall(CreateFrame, ...) return ok and "ok" or message:gsub("^.-: ", "", 0) end
+      local f = CreateFrame("button", "TestId", UIParent, nil, 7.9)
+      ID = f:GetID()
+      local fs = f:CreateFontString()
+      E = table.concat({ err(nil), err("Frame", nil, 5), err("Frame", nil, {}), err("Frame", nil, fs),
+        err("Frame", nil, nil, "NoSuchTemplate"), err("Nonsense") }, "|")`, "=test");
+    ui.runtime.lua.getGlobal("ID");
+    assert.equal(ui.runtime.lua.toNumber(-1), 7);
+    ui.runtime.lua.getGlobal("E");
+    assert.deepEqual(ui.runtime.lua.toString(-1)!.split("|").map((message) => message.replace(/^\[string "=test"\]:\d+: /, "")), [
+      'Usage: CreateFrame("frameType" [, "name"] [, parent] [, "template"] [, id])',
+      'Usage: CreateFrame("frameType" [, "name"] [, parent] [, "template"] [, id])',
+      "CreateFrame: Couldn't find 'this' in parent object",
+      "CreateFrame: Wrong parent object type, expected frame",
+      'CreateFrame(): Couldn\'t find inherited node "NoSuchTemplate"',
+      "CreateFrame: Unknown frame type 'Nonsense'",
+    ]);
+  } finally {
+    ui.runtime.close();
+  }
+});
+
+test("SetPoint as Wow.exe 0x49db10: $parent names, offsets as a pair, the client's errors", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const ui = createInterface();
+  try {
+    ui.runtime.lua.run(`
+      local function err(r, ...) local ok, message = pcall(r.SetPoint, r, ...) return ok and "ok" or message end
+      local box = CreateFrame("Frame", "TestBox")
+      local mid = CreateFrame("Frame", nil, box)
+      local a = CreateFrame("Frame", "TestA", mid)
+      local b = CreateFrame("Frame", "TestBoxB", mid)
+      a:SetPoint("LEFT", "$parentB", "RIGHT", 5)
+      local p, rel, rp, x, y = a:GetPoint(1)
+      R = table.concat({ p, rel:GetName(), rp, x, y }, " ")
+      local c = CreateFrame("Frame", "TestC") c:SetPoint("TOP", a)
+      E = table.concat({ err(a, "MIDDLE"), err(a, "LEFT", "NoSuchFrame"), err(a, "LEFT", a), err(a, "TOP", c), err(a, "TOP", b, "UP"), err(a, 7) }, "|")`, "=test");
+    ui.runtime.lua.getGlobal("R");
+    assert.equal(ui.runtime.lua.toString(-1), "LEFT TestBoxB RIGHT 0 0");
+    ui.runtime.lua.getGlobal("E");
+    assert.deepEqual(ui.runtime.lua.toString(-1)!.split("|").map((message) => message.replace(/^\[string "=test"\]:\d+: /, "")), [
+      "TestA:SetPoint(): Unknown region point",
+      "TestA:SetPoint(): Couldn't find region named 'NoSuchFrame'",
+      "TestA:SetPoint(): trying to anchor to itself",
+      "TestA:SetPoint(): TestC is dependent on this",
+      "TestA:SetPoint(): Unknown region point",
+      "TestA:SetPoint(): Unknown region point",
+    ]);
+  } finally {
+    ui.runtime.close();
+  }
+});
+
+test("SetFontObject as Wow.exe 0x48d380 / 0x4a3790: fonts only, by name, nil clears, no loops", async () => {
+  const { createInterface } = await import("../src/ui/Interface.ts");
+  const ui = createInterface();
+  try {
+    ui.runtime.lua.run(`
+      local function err(o, ...) local ok, message = pcall(o.SetFontObject, o, ...) return ok and "ok" or message end
+      local a = CreateFont("TestFontA") local b = CreateFont("TestFontB")
+      b:SetFontObject("TestFontA")
+      local fs = CreateFrame("Frame"):CreateFontString("TestString")
+      E = table.concat({ err(fs, "TestFontB"), err(fs, nil), err(fs), err(fs, fs), err(fs, "NoFont"), err(a, b) }, "|")`, "=test");
+    ui.runtime.lua.getGlobal("E");
+    assert.deepEqual(ui.runtime.lua.toString(-1)!.split("|"), [
+      "ok", "ok",
+      'Usage: TestString:SetFontObject(font or "font" or nil)',
+      "TestString:SetFontObject(): Wrong object type, expected font",
+      "TestString:SetFontObject(): Couldn't find font named NoFont",
+      "TestFontA:SetFontObject(): Can't create a font object loop",
+    ]);
   } finally {
     ui.runtime.close();
   }

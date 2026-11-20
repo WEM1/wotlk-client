@@ -21,7 +21,7 @@ import { Dbc } from "../data/Dbc.ts";
 import type { ClientLocale } from "../locale/ClientLocale.ts";
 import type { ClientFiles } from "./ClientFiles.ts";
 
-const SPELL = { attributes: 4, attributesEx4: 8, castTime: 28, powerType: 41, manaCost: 42, range: 46, speed: 47, aura: 95, misc: 110, visual: 131, icon: 133, name: 136, rank: 153, auraVision: 221, school: 225 } as const;
+const SPELL = { reagent: 52, reagentCount: 60, attributes: 4, attributesEx2: 6, attributesEx6: 10, targets: 16, targetCreatureType: 17, implicitTargetA: 86, attributesEx4: 8, attributesEx5: 9, castTime: 28, powerType: 41, manaCost: 42, range: 46, speed: 47, aura: 95, misc: 110, visual: 131, icon: 133, name: 136, rank: 153, auraVision: 221, school: 225 } as const;
 const TEXT = {
   recovery: 29, categoryRecovery: 30, procChance: 35, procCharges: 36, duration: 40, stack: 49, effect: 71, dieSides: 74,
   pointsPerLevel: 77, basePoints: 80, radius: 92, amplitude: 98, multiple: 101, chain: 104, trigger: 116, perComboPoint: 119,
@@ -40,6 +40,8 @@ export interface SpellRecord {
   attributes: number;
   /** AttributesEx4 (0x8000: not in the spellbook). */
   attributesEx4: number;
+  /** AttributesEx5 (0x8 / 0x20000 / 0x40000: usable while stunned / fleeing / confused). */
+  attributesEx5: number;
   /** SchoolMask (field 225): 1 physical, 2 holy, 4 fire, 8 nature, 16 frost, 32 shadow, 64 arcane. */
   school: number;
   powerType: number;
@@ -48,6 +50,17 @@ export interface SpellRecord {
   castTime: number;
   minRange: number;
   maxRange: number;
+  /** What the range test reads (src/world/SpellRange.ts): AttributesEx2 / Ex6 (fields 6, 10), Targets (16),
+   * TargetCreatureType (17), EffectImplicitTargetA (86-88), and SpellRange.dbc's row (1-4 min/max
+   * hostile/friendly, 5 flags). */
+  /** Reagent (52-59) and ReagentCount (60-67): the items a cast uses up (an id 0 or -2 and counts below 1 skipped). */
+  reagents: { item: number; count: number }[];
+  attributesEx2: number;
+  attributesEx6: number;
+  targets: number;
+  targetCreatureType: number;
+  implicitTargets: number[];
+  range: { minHostile: number; minFriendly: number; maxHostile: number; maxFriendly: number; flags: number } | undefined;
   /** The shapeshift form the spell puts on (stances, druid forms), 0 for none. */
   shapeshiftForm: number;
   /** What it shows (SpellVisual.dbc), 0 for nothing. */
@@ -120,12 +133,24 @@ export class SpellRecords {
         icon: iconRow === undefined ? "" : t.icons.string(iconRow, 1),
         attributes: t.spells.u32(row, SPELL.attributes),
         attributesEx4: t.spells.u32(row, SPELL.attributesEx4),
+        attributesEx5: t.spells.u32(row, SPELL.attributesEx5),
         school: t.spells.u32(row, SPELL.school),
         powerType: t.spells.i32(row, SPELL.powerType),
         manaCost: t.spells.u32(row, SPELL.manaCost),
         castTime: castRow === undefined ? 0 : t.castTimes.i32(castRow, 1),
         minRange: rangeRow === undefined ? 0 : t.ranges.f32(rangeRow, 1),
         maxRange: rangeRow === undefined ? 0 : t.ranges.f32(rangeRow, 3),
+        reagents: [0, 1, 2, 3, 4, 5, 6, 7].map((i) => ({ item: t.spells.i32(row, SPELL.reagent + i), count: t.spells.i32(row, SPELL.reagentCount + i) }))
+          .filter((r) => r.item !== 0 && r.item !== -2 && r.count > 0),
+        attributesEx2: t.spells.u32(row, SPELL.attributesEx2),
+        attributesEx6: t.spells.u32(row, SPELL.attributesEx6),
+        targets: t.spells.u32(row, SPELL.targets),
+        targetCreatureType: t.spells.u32(row, SPELL.targetCreatureType),
+        implicitTargets: [0, 1, 2].map((effect) => t.spells.u32(row, SPELL.implicitTargetA + effect)),
+        range: rangeRow === undefined ? undefined : {
+          minHostile: t.ranges.f32(rangeRow, 1), minFriendly: t.ranges.f32(rangeRow, 2),
+          maxHostile: t.ranges.f32(rangeRow, 3), maxFriendly: t.ranges.f32(rangeRow, 4), flags: t.ranges.u32(rangeRow, 5),
+        },
         visual: t.spells.u32(row, SPELL.visual),
         speed: t.spells.f32(row, SPELL.speed),
         auraVision: auraVision(t.spells, row),

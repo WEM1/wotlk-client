@@ -22,8 +22,8 @@ const ROOTS: readonly [root: string, extensions: ReadonlySet<string>][] = [
   ["creature\\", new Set([".m2", ".skin", ".anim", ".blp"])],
   ["item\\", new Set([".m2", ".skin", ".anim", ".blp"])],
   ["spells\\", new Set([".m2", ".skin", ".anim", ".blp"])],
-  // Particle and effect textures (Particles\Green_Glow3.blp & co.).
-  ["particles\\", new Set([".blp"])],
+  // Particle and effect textures and models (Particles\Green_Glow3.blp, the teleport's Particles\LoginFX.m2).
+  ["particles\\", new Set([".m2", ".skin", ".anim", ".blp"])],
   ["environments\\", new Set([".m2", ".skin", ".anim", ".blp"])],
 ];
 /** Single archive files outside those roots (read from the MPQ chain, never from the client's WTF folder). */
@@ -88,6 +88,19 @@ export class ClientFiles {
       if (parts.length === 4) list.push({ name: parts[2]!, toc });
     }
     return list.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** The icon files in this locale's archives (`Interface\Icons\*.blp` / `.tga`), their names without the folder. */
+  async icons(locale: ClientLocale): Promise<string[]> {
+    const chain = await this.chain(locale);
+    const names = new Set<string>();
+    for (const mask of ["Interface\\Icons\\*.blp", "Interface\\Icons\\*.tga"]) {
+      for (const file of chain.search(mask)) {
+        const parts = file.split("\\");
+        if (parts.length === 3) names.add(parts[2]!);
+      }
+    }
+    return [...names];
   }
 
   async read(locale: ClientLocale, path: string): Promise<Uint8Array | undefined> {

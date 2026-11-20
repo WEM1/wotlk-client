@@ -56,6 +56,7 @@ export interface AutomationView {
   readonly world3d?: {
     stats(): unknown; camera: { yaw: number; pitch: number; distance: number }; project(point: readonly number[], screenWidth: number): { x: number; y: number } | undefined;
     groundAt(x: number, y: number, z: number): number | undefined; blocked(from: readonly number[], to: readonly number[]): number | undefined;
+    placedUnits(): ReadonlyMap<unknown, { z: number; top: number }>;
   } | undefined;
   readonly mover?: { readonly position: { x: number; y: number; z: number }; face(facing: number): void } | undefined;
 }
@@ -152,7 +153,8 @@ export class Automation {
     this.#sessions.add(session);
     session.packetObservers.add((dir, opcode, payload) => this.packets.push({
       dir, opcode: opcodeName(opcode), size: payload.byteLength,
-      hex: [...payload.subarray(0, 256)].map((byte) => byte.toString(16).padStart(2, "0")).join(""),
+      // Whole payloads up to 4 KiB (a compressed update object must inflate from the log).
+      hex: [...payload.subarray(0, 4096)].map((byte) => byte.toString(16).padStart(2, "0")).join(""),
     }));
   }
 
@@ -267,7 +269,10 @@ export class Automation {
         if (!found) throw new Error(`no unit "${wanted}" nearby`);
         const box = this.#host.canvas.getBoundingClientRect();
         const width = 768 * box.width / box.height;
-        const point = world.project([found.at.x, found.at.y, found.at.z + 1], width);
+        // Half the model's drawn height (the pick hits the mesh itself, so a small creature needs it).
+        const placed = world.placedUnits().get(found.object);
+        const middle = placed ? Math.max(0.1, (placed.top - placed.z) / 2) : 1;
+        const point = world.project([found.at.x, found.at.y, found.at.z + middle], width);
         if (!point || point.x < 0 || point.x > width || point.y < 0 || point.y > 768) throw new Error("the unit is not on the screen (camera --at it first)");
         this.#dispatch(point.x, point.y, "move", "LeftButton");
         const at = { x: Math.round(point.x), y: Math.round(point.y) };

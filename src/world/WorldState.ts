@@ -73,16 +73,30 @@ export interface WorldObject {
   /** A player's movement flags from its last movement packet, and when it came (performance.now()). */
   moveFlags?: number;
   movedAt?: number;
+  /** Its run speed (yards per second): the create block's, then SMSG_SPLINE_SET_RUN_SPEED's. */
+  runSpeed?: number;
+  /** On a vehicle or transport: its GUID, the offset on it and the seat (movement block, transport moves). */
+  transport?: { guid: bigint; offset: { x: number; y: number; z: number; facing: number }; seat: number } | undefined;
+  /** A vehicle's Vehicle.dbc id (UPDATEFLAG_VEHICLE). */
+  vehicleId?: number;
 }
 
 /** UNIT_FIELD_TARGET (OBJECT_END + 0x0C), the GUID a unit has selected. */
 const UNIT_FIELD_TARGET = 0x12;
+/** UNIT_FIELD_CHARM / UNIT_FIELD_SUMMON (OBJECT_END + 0x00 / + 0x02): the "pet" token. */
+const UNIT_FIELD_CHARM = 0x6, UNIT_FIELD_SUMMON = 0x8;
 
 export class WorldState {
   /** Units, other players and game objects in range, by GUID. */
   readonly objects = new Map<bigint, WorldObject>();
   /** The selected unit (CMSG_SET_SELECTION), if any. */
   target: bigint | undefined;
+  /**
+   * SetUIVisibility (Wow.exe 0x517c20, the flag at 0xac80a8, on by default): off, the engine's drawing
+   * into the 3D world goes: the nameplates (0x72b060 tests it at 0x72b0a0) and each object's world
+   * text (0x745140 for every object).
+   */
+  uiVisible = true;
   /** The unit under the pointer in the 3D world ("mouseover"), if any. */
   mouseover: bigint | undefined;
   /** The NPC the player talks to ("npc", "questnpc"), while a gossip or quest panel is open. */
@@ -125,14 +139,40 @@ export class WorldState {
   /**
    * The GUID a unit token names (Wow.exe 0x60abf0): player, target, mouseover, focus, npc, questnpc,
    * none, each followed by any number of "target" (the unit's UNIT_FIELD_TARGET: "targettarget",
-   * "focustarget"). Not built: vehicle, pet, party, raid and arena tokens, names.
+   * "focustarget"); "pet" is the player's UNIT_FIELD_CHARM, else its UNIT_FIELD_SUMMON (0x60acac).
+   * Not built: vehicle, partypet, raidpet and arena tokens.
    */
+  /**
+   * The encounter's units (boss1-4, the client's list at 0xc24300): SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT
+   * adds (with a priority), removes and reorders them; sorted by priority, then by when they came
+   * (0x5ed750, 0x5ed590).
+   */
+  encounter: { guid: bigint; priority: number }[] = [];
+
+  /** The player's party or raid, when in the world (WorldClient sets it). */
+  group: { readonly party: readonly bigint[]; readonly raid: readonly { guid: bigint; name: string }[]; readonly members: readonly { guid: bigint; name: string }[] } | undefined;
+
   guidOf(token: string): bigint | undefined {
     const lower = token.toLowerCase();
-    const base = /^(player|target|mouseover|focus|questnpc|npc|none)/.exec(lower)?.[1];
-    if (!base) return undefined;
+    // party1-4, raid1-40 and boss1-4 (the client's unit tokens, 0x60abf0), and their "target" chains.
+    const grouped = /^(party|raid|boss)(\d+)/.exec(lower);
+    if (grouped) {
+      const index = Number(grouped[2]) - 1;
+      let guid = grouped[1] === "party" ? (index < 4 ? this.group?.party[index] : undefined)
+        : grouped[1] === "boss" ? this.encounter[index]?.guid : this.group?.raid[index]?.guid;
+      if (!guid) return undefined;
+      let rest = lower.slice(grouped[0].length);
+      while (rest.startsWith("target") && guid !== undefined) {
+        guid = this.targetOf(guid);
+        rest = rest.slice("target".length);
+      }
+      return rest === "" ? guid : undefined;
+    }
+    const base = /^(player|pet|target|mouseover|focus|questnpc|npc|none)/.exec(lower)?.[1];
+    if (!base) return this.#byName(token);
     let guid: bigint | undefined;
     if (base === "player") guid = this.player.guid;
+    else if (base === "pet") guid = this.pet();
     else if (base === "target") guid = this.target;
     else if (base === "mouseover") guid = this.mouseover;
     else if (base === "focus") guid = this.focus;
@@ -143,6 +183,33 @@ export class WorldState {
       rest = rest.slice("target".length);
     }
     return rest === "" ? guid : undefined;
+  }
+
+  /**
+   * A unit by name, when the text is no token (Wow.exe 0x60a630): the player's own name, else a raid
+   * member's (or a party member's), compared exactly; "-target" after the name follows its target.
+   */
+  #byName(token: string): bigint | undefined {
+    const dash = token.indexOf("-");
+    const name = dash < 0 ? token : token.slice(0, dash);
+    if (name === "") return undefined;
+    let guid: bigint | undefined;
+    if (name === this.player.name) guid = this.player.guid;
+    else guid = (this.group?.raid.length ? this.group.raid : this.group?.members ?? []).find((each) => each.name === name)?.guid;
+    let rest = dash < 0 ? "" : token.slice(dash).toLowerCase();
+    while (rest.startsWith("-target") && guid !== undefined) {
+      guid = this.targetOf(guid);
+      rest = rest.slice("-target".length);
+    }
+    return rest === "" ? guid : undefined;
+  }
+
+  /** The player's pet (the "pet" token, 0x60acac): UNIT_FIELD_CHARM, else UNIT_FIELD_SUMMON. */
+  pet(): bigint | undefined {
+    const word = (field: number) => (BigInt(this.player.fields.get(field + 1) ?? 0) << 32n) | BigInt((this.player.fields.get(field) ?? 0) >>> 0);
+    const charm = word(UNIT_FIELD_CHARM);
+    const guid = charm !== 0n ? charm : word(UNIT_FIELD_SUMMON);
+    return guid === 0n ? undefined : guid;
   }
 
   /** The unit a unit has selected (UNIT_FIELD_TARGET, two words), if any. */
@@ -156,6 +223,7 @@ export class WorldState {
   /** The token the interface knows a unit by ("player", "target", "mouseover"), if any. */
   tokenOf(guid: bigint): string | undefined {
     if (guid === this.player.guid) return "player";
+    if (guid === this.pet()) return "pet";
     if (guid === this.target) return "target";
     if (guid === this.mouseover) return "mouseover";
     if (guid === this.focus) return "focus";
@@ -179,4 +247,20 @@ export function playerFromCharacter(character: {
     health: undefined, maxHealth: undefined, powerType: undefined, power: new Map(), maxPower: new Map(), attackTime: undefined, shapeshiftForm: 0, fields: new Map(),
     money: undefined, xp: undefined, nextLevelXp: undefined, restedXp: undefined,
   };
+}
+
+/**
+ * An encounter unit change (SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT, Wow.exe 0x5ed930): 0 engage (at most
+ * 16), 1 disengage, 2 a new priority, 7 sort again; the list is sorted by priority, equal ones in the
+ * order they came (0x5ed750, 0x5ed590). Answers whether INSTANCE_ENCOUNTER_ENGAGE_UNIT follows.
+ */
+export function updateEncounter(list: { guid: bigint; priority: number }[], type: number, guid: bigint, priority: number): boolean {
+  const at = list.findIndex((each) => each.guid === guid);
+  if (type === 0 && at < 0 && list.length < 16) list.push({ guid, priority });
+  else if (type === 1 && at >= 0) list.splice(at, 1);
+  else if (type === 2 && at >= 0) list[at] = { guid, priority };
+  else if (type !== 7) return false;
+  const sorted = list.map((each, index) => ({ each, index })).sort((a, b) => a.each.priority - b.each.priority || a.index - b.index).map(({ each }) => each);
+  list.splice(0, list.length, ...sorted);
+  return true;
 }

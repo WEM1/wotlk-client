@@ -45,7 +45,7 @@ export const HANDLER_PARAMS: Readonly<Record<string, readonly string[]>> = {
   OnScrollRangeChanged: ["xrange", "yrange"], OnMouseWheel: ["delta"], OnEnter: ["motion"], OnLeave: ["motion"],
   OnTextChanged: ["userInput"], OnHyperlinkClick: ["link", "text", "button"], OnHyperlinkEnter: ["link", "text"],
   OnHyperlinkLeave: ["link", "text"], OnMovieShowSubtitle: ["text"], OnSizeChanged: ["width", "height"],
-  OnAttributeChanged: ["name", "value"],
+  OnAttributeChanged: ["name", "value"], OnCursorChanged: ["x", "y", "w", "h"],
 };
 /** Handlers that also receive the event's (or call's) extra arguments as `...`. */
 const VARARG_HANDLERS = new Set(["OnEvent", "OnLoad", "OnShow", "OnHide"]);
@@ -61,6 +61,10 @@ export class UiRuntime {
   readonly animator = new Animator(this);
   /** Per-frame work of widget types (message fading); run after the OnUpdate scripts. */
   readonly updaters = new Set<(elapsed: number) => void>();
+  /** The pointer in UIParent's units, as GetCursorPosition answers it (the common API sets it). */
+  cursor: () => { x: number; y: number } | undefined = () => undefined;
+  /** The pointer's image SetCursor chose (a file under Interface\Cursor or another texture); undefined: the default. */
+  cursorFile: string | undefined;
   /** GetTime's clock, seconds (installLuaEnvironment sets it). */
   clock: () => number = () => performance.now() / 1000;
   readonly #objects = new Map<number, UiObject>();
@@ -440,10 +444,45 @@ export class UiRuntime {
     if (frame) this.callScript(frame, "OnEditFocusGained");
   }
 
-  /** One frame tick: OnUpdate of every visible frame that has one. */
+  /**
+   * An edit box's text changed: OnTextChanged(self, userInput) follows in the box's next frame update
+   * (Wow.exe 0x967670 -> 0x967020 -> 0x965460, after its OnUpdate), so only while it is shown.
+   * userInput is the last change's: typing and Insert set it, SetText clears it (0x965960, bit 8).
+   */
+  textChanged(frame: Frame, userInput: boolean): void { this.#textChanges.set(frame, userInput); }
+  readonly #textChanges = new Map<Frame, boolean>();
+
+  /**
+   * An edit box's caret moved (its layout, Wow.exe 0x964d31 -> 0x9627e0): OnCursorChanged(self, x, y,
+   * w, h) in the box's units (y downward negative from the text's top) in the next frame update.
+   */
+  cursorChanged(frame: Frame, x: number, y: number, w: number, h: number): void { this.#cursorChanges.set(frame, [x, y, w, h]); }
+  /** The renderer's caret measure: a box's caret now (x, y, w, h), for OnCursorChanged ahead of OnTextChanged. */
+  caretOf: ((frame: Frame) => [number, number, number, number] | undefined) | undefined;
+  readonly #cursorChanges = new Map<Frame, [number, number, number, number]>();
+
+  /** One frame tick: OnUpdate of every visible frame that has one, then an edit box's text change. */
   update(elapsed: number): void {
     for (const frame of this.frames) {
-      if (frame.scripts.has("OnUpdate") && frame.isVisible()) this.callScript(frame, "OnUpdate", elapsed);
+      if (!frame.isVisible()) continue;
+      if (frame.scripts.has("OnUpdate")) this.callScript(frame, "OnUpdate", elapsed);
+      const userInput = this.#textChanges.get(frame);
+      if (userInput !== undefined) {
+        this.#textChanges.delete(frame);
+        // The new text's layout places the caret first (0x964d31 -> 0x9627e0), then OnTextChanged.
+        const caret = this.caretOf?.(frame);
+        if (caret) {
+          this.#cursorChanges.delete(frame);
+          frame.state.set("caretFired", caret.join("|"));
+          this.callScript(frame, "OnCursorChanged", ...caret);
+        }
+        this.callScript(frame, "OnTextChanged", userInput);
+      }
+      const caret = this.#cursorChanges.get(frame);
+      if (caret) {
+        this.#cursorChanges.delete(frame);
+        this.callScript(frame, "OnCursorChanged", ...caret);
+      }
     }
     this.animator.update(elapsed);
     for (const updater of this.updaters) updater(elapsed);

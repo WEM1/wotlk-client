@@ -8,7 +8,7 @@ import type { WorldPacket } from "../src/net/WorldConnection.ts";
 import type { SpellVisual, SpellVisualKit, SpellVisualTables } from "../src/data/SpellVisualTables.ts";
 import { SpellVisuals } from "../src/world/SpellVisuals.ts";
 import { sampleLife, type EmitterDef } from "../src/world3d/M2Effects.ts";
-import { ParticleEmitter } from "../src/world3d/Particles.ts";
+import { ParticleEmitter, Vertices } from "../src/world3d/Particles.ts";
 import type { Track } from "../src/world3d/M2Animation.ts";
 
 const CASTER = 0x2an, TARGET = 0xf130_0000_4500_0001n;
@@ -129,7 +129,7 @@ test("M2 particles: rate · dt births on a plane (length along y, width along x 
   burst.update(0.016, IDENTITY, 0, 0, [], false);
   assert.equal(burst.particles.length, 7);
   // Quads: two triangles per live particle.
-  const vertices: number[] = [];
+  const vertices = new Vertices();
   burst.quads(IDENTITY, [1, 0, 0], [0, 0, 1], 1, 1, vertices);
   assert.equal(vertices.length, 7 * 6 * 9);
 });

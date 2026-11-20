@@ -3,7 +3,8 @@
 // Logs in with TEST_ACCOUNT/TEST_PASSWORD from `.env` (never printed), through an in-process gateway.
 // Does nothing if the account already has a character.
 //
-// Usage: node tools/create-test-character.ts [--name Webtest]
+// Usage: node tools/create-test-character.ts [--name Webtest] [--slot 2]
+// --slot 2: on the second test account (TEST_ACCOUNT_2 / TEST_PASSWORD_2).
 
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -25,9 +26,11 @@ const name = nameIndex >= 0 ? process.argv[nameIndex + 1]! : "Webtest";
 if (!/^[A-Z][a-z]{1,11}$/.test(name)) throw new Error("The name must be 2-12 letters, first upper case, the rest lower case");
 
 const env = parseEnvFile(readFileSync(resolve(import.meta.dirname, "../.env"), "utf8"));
-const account = env.get("TEST_ACCOUNT");
-const password = env.get("TEST_PASSWORD");
-if (!account || !password) throw new Error("No TEST_ACCOUNT/TEST_PASSWORD in .env (tools/create-test-account.ts)");
+const slotIndex = process.argv.indexOf("--slot");
+const suffix = slotIndex >= 0 && process.argv[slotIndex + 1] === "2" ? "_2" : "";
+const account = env.get(`TEST_ACCOUNT${suffix}`);
+const password = env.get(`TEST_PASSWORD${suffix}`);
+if (!account || !password) throw new Error(`No TEST_ACCOUNT${suffix}/TEST_PASSWORD${suffix} in .env (tools/create-test-account.ts)`);
 
 const config = loadGatewayConfig();
 const files = new ClientFiles(config.clientDirectory);

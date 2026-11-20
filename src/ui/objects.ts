@@ -14,6 +14,8 @@ export interface Anchor {
   point: FramePoint;
   /** The region this anchor is relative to; `undefined` means the parent (or the screen). */
   relativeTo: Region | undefined;
+  /** Relative to the screen itself (a frame being moved, frameMoving.ts), not the parent. */
+  relativeToScreen?: boolean;
   /** A `relativeTo` name that did not exist yet when the anchor was made; resolved at layout. */
   relativeName?: string | undefined;
   relativePoint: FramePoint;
@@ -106,12 +108,16 @@ export class Texture extends Region {
   solid: Color | undefined;
   /** The unit whose portrait it shows (SetPortraitTexture), when set. */
   portrait: bigint | undefined;
+  /** Its file shown cut round (SetPortraitToTexture, Wow.exe 0x619330's round copy). */
+  round = false;
   /** UL, LL, UR, LR corners as (x, y) pairs. */
   texCoord: number[] = [0, 0, 0, 1, 1, 0, 1, 1];
   vertexColor: Color = { r: 1, g: 1, b: 1, a: 1 };
   blendMode = "BLEND";
   desaturated = false;
   gradient: { orientation: string; min: Color; max: Color } | undefined;
+  /** An image the client makes itself instead of a file: a ColorSelect's wheel or value bar (colorSelect.ts). */
+  generated: "colorWheel" | "colorValue" | undefined = undefined;
 
   constructor(name: string | undefined) {
     super("Texture", name);

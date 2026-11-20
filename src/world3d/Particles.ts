@@ -17,7 +17,7 @@
 // Not yet: spline emitters (spawned as planes), twinkle, model particles (geometry and recursion
 // models), ground snapping, motion inheritance, the emission distance LOD, ribbons.
 
-import { scalarAt, sampleLife, type EmitterDef } from "./M2Effects.ts";
+import { scalarAt, sampleLifeComponent, type EmitterDef } from "./M2Effects.ts";
 import { link } from "./TerrainRenderer.ts";
 import type { WorldTextures } from "./WorldTextures.ts";
 import type { Mat4 } from "./Matrix.ts";
@@ -132,7 +132,7 @@ export class ParticleEmitter {
    * `frame` places particles that live in the emitter's frame, `right`/`up` are the camera's axes,
    * `scale` the instance's size for an emitter that scales with it (flag 0x20).
    */
-  quads(frame: Mat4, right: readonly number[], up: readonly number[], scale: number, alphaScale: number, out: number[]): void {
+  quads(frame: Mat4, right: readonly number[], up: readonly number[], scale: number, alphaScale: number, out: Vertices): void {
     const def = this.def;
     const local = (def.flags & 0x10) !== 0;
     const sizeScale = def.flags & 0x20 ? scale : 1;
@@ -141,73 +141,96 @@ export class ParticleEmitter {
     const tail = (def.flags & 0x40000) !== 0;
     const flat = (def.flags & 0x1000) !== 0;
     const cols = def.columns, rows = def.rows;
+    const cellCount = cols * rows;
+    // A flat particle lies in the frame's x-y plane; the others face the camera.
+    let fx0 = right[0]!, fx1 = right[1]!, fx2 = right[2]!, fy0 = up[0]!, fy1 = up[1]!, fy2 = up[2]!;
+    if (flat) {
+      const lx = Math.hypot(m[0]!, m[1]!, m[2]!) || 1, ly = Math.hypot(m[4]!, m[5]!, m[6]!) || 1;
+      [fx0, fx1, fx2] = [m[0]! / lx, m[1]! / lx, m[2]! / lx];
+      [fy0, fy1, fy2] = [m[4]! / ly, m[5]! / ly, m[6]! / ly];
+    }
+    // The camera's view direction (for the streaks' width).
+    const w0 = right[1]! * up[2]! - right[2]! * up[1]!, w1 = right[2]! * up[0]! - right[0]! * up[2]!, w2 = right[0]! * up[1]! - right[1]! * up[0]!;
     for (const p of this.particles) {
       const u = p.age / p.life;
-      const rgb = sampleLife(def.color, u, [255, 255, 255]);
-      const alpha = sampleLife(def.alpha, u, [1])[0]! * alphaScale;
+      const alpha = sampleLifeComponent(def.alpha, u, 0, 1) * alphaScale;
       if (alpha <= 0.002) continue;
-      const size = sampleLife(def.scale, u, [1, 1]);
-      const sx = size[0]! * p.sizeX * sizeScale, sy = size[1]! * p.sizeY * sizeScale;
-      let [x, y, z] = [p.x, p.y, p.z];
-      let [vx, vy, vz] = [p.vx, p.vy, p.vz];
+      const r = sampleLifeComponent(def.color, u, 0, 255) / 255, g = sampleLifeComponent(def.color, u, 1, 255) / 255, b = sampleLifeComponent(def.color, u, 2, 255) / 255;
+      const a = Math.min(alpha, 1);
+      const sx = sampleLifeComponent(def.scale, u, 0, 1) * p.sizeX * sizeScale, sy = sampleLifeComponent(def.scale, u, 1, 1) * p.sizeY * sizeScale;
+      let x = p.x, y = p.y, z = p.z, vx = p.vx, vy = p.vy, vz = p.vz;
       if (local) {
-        [x, y, z] = [m[0]! * p.x + m[4]! * p.y + m[8]! * p.z + m[12]!, m[1]! * p.x + m[5]! * p.y + m[9]! * p.z + m[13]!, m[2]! * p.x + m[6]! * p.y + m[10]! * p.z + m[14]!];
-        [vx, vy, vz] = [m[0]! * p.vx + m[4]! * p.vy + m[8]! * p.vz, m[1]! * p.vx + m[5]! * p.vy + m[9]! * p.vz, m[2]! * p.vx + m[6]! * p.vy + m[10]! * p.vz];
+        x = m[0]! * p.x + m[4]! * p.y + m[8]! * p.z + m[12]!; y = m[1]! * p.x + m[5]! * p.y + m[9]! * p.z + m[13]!; z = m[2]! * p.x + m[6]! * p.y + m[10]! * p.z + m[14]!;
+        vx = m[0]! * p.vx + m[4]! * p.vy + m[8]! * p.vz; vy = m[1]! * p.vx + m[5]! * p.vy + m[9]! * p.vz; vz = m[2]! * p.vx + m[6]! * p.vy + m[10]! * p.vz;
       }
-      const color = [rgb[0]! / 255, rgb[1]! / 255, rgb[2]! / 255, Math.min(alpha, 1)];
-      const cellUv = (cell: number) => {
-        const c = Math.max(0, Math.round(cell)) % (cols * rows);
-        const col = c % cols, row = Math.floor(c / cols);
-        return [col / cols, row / rows, (col + 1) / cols, (row + 1) / rows] as const;
-      };
       if (head) {
-        let ax: number[], ay: number[];
-        if (flat) {
-          const lx = Math.hypot(m[0]!, m[1]!, m[2]!) || 1, ly = Math.hypot(m[4]!, m[5]!, m[6]!) || 1;
-          ax = [m[0]! / lx, m[1]! / lx, m[2]! / lx];
-          ay = [m[4]! / ly, m[5]! / ly, m[6]! / ly];
-        } else {
-          ax = right as number[];
-          ay = up as number[];
-        }
+        let ax0 = fx0, ax1 = fx1, ax2 = fx2, ay0 = fy0, ay1 = fy1, ay2 = fy2;
         const angle = p.rotation + p.spin * p.age;
         if (angle !== 0) {
           const c = Math.cos(angle), s = Math.sin(angle);
-          [ax, ay] = [[ax[0]! * c + ay[0]! * s, ax[1]! * c + ay[1]! * s, ax[2]! * c + ay[2]! * s], [ay[0]! * c - ax[0]! * s, ay[1]! * c - ax[1]! * s, ay[2]! * c - ax[2]! * s]];
+          [ax0, ax1, ax2, ay0, ay1, ay2] = [fx0 * c + fy0 * s, fx1 * c + fy1 * s, fx2 * c + fy2 * s, fy0 * c - fx0 * s, fy1 * c - fx1 * s, fy2 * c - fx2 * s];
         }
-        const cell = def.headCell.values.length ? sampleLife(def.headCell, u, [0])[0]! : p.cell;
-        const [u0, v0, u1, v1] = cellUv(cell);
-        pushQuad(out, [x, y, z], ax.map((v) => v * sx), ay.map((v) => v * sy), u0, v0, u1, v1, color);
+        const cell = def.headCell.values.length ? sampleLifeComponent(def.headCell, u, 0, 0) : p.cell;
+        const c = Math.max(0, Math.round(cell)) % cellCount;
+        const col = c % cols, row = Math.floor(c / cols);
+        out.quad(x, y, z, ax0 * sx, ax1 * sx, ax2 * sx, ay0 * sy, ay1 * sy, ay2 * sy, col / cols, row / rows, (col + 1) / cols, (row + 1) / rows, r, g, b, a);
       }
       if (tail) {
         const speed = Math.hypot(vx, vy, vz);
         if (speed > 1e-4) {
           const time = def.flags & 0x400 ? Math.min(def.tailTime, p.age) : def.tailTime;
           const length = speed * time;
-          const dir = [vx / speed, vy / speed, vz / speed];
+          const d0 = vx / speed, d1 = vy / speed, d2 = vz / speed;
           // Across the streak: perpendicular to its direction and the camera's view.
-          const view = [right[1]! * up[2]! - right[2]! * up[1]!, right[2]! * up[0]! - right[0]! * up[2]!, right[0]! * up[1]! - right[1]! * up[0]!];
-          let side = [dir[1]! * view[2]! - dir[2]! * view[1]!, dir[2]! * view[0]! - dir[0]! * view[2]!, dir[0]! * view[1]! - dir[1]! * view[0]!];
-          const sl = Math.hypot(side[0]!, side[1]!, side[2]!) || 1;
-          side = side.map((v) => (v / sl) * sx);
+          let s0 = d1 * w2 - d2 * w1, s1 = d2 * w0 - d0 * w2, s2 = d0 * w1 - d1 * w0;
+          const sl = Math.hypot(s0, s1, s2) || 1;
+          s0 = (s0 / sl) * sx; s1 = (s1 / sl) * sx; s2 = (s2 / sl) * sx;
           const half = Math.max(length / 2, sy);
-          const centre = [x - dir[0]! * length / 2, y - dir[1]! * length / 2, z - dir[2]! * length / 2];
-          const cell = sampleLife(def.tailCell, u, [0])[0]!;
-          const [u0, v0, u1, v1] = cellUv(cell);
-          pushQuad(out, centre, side, dir.map((v) => v * half), u0, v0, u1, v1, color);
+          const cell = sampleLifeComponent(def.tailCell, u, 0, 0);
+          const c = Math.max(0, Math.round(cell)) % cellCount;
+          const col = c % cols, row = Math.floor(c / cols);
+          out.quad(x - d0 * length / 2, y - d1 * length / 2, z - d2 * length / 2, s0, s1, s2, d0 * half, d1 * half, d2 * half,
+            col / cols, row / rows, (col + 1) / cols, (row + 1) / rows, r, g, b, a);
         }
       }
     }
   }
 }
 
-function pushQuad(out: number[], c: number[], ax: number[], ay: number[], u0: number, v0: number, u1: number, v1: number, color: number[]): void {
-  const corner = (sx: number, sy: number, u: number, v: number) => {
-    out.push(c[0]! + ax[0]! * sx + ay[0]! * sy, c[1]! + ax[1]! * sx + ay[1]! * sy, c[2]! + ax[2]! * sx + ay[2]! * sy, u, v, color[0]!, color[1]!, color[2]!, color[3]!);
-  };
-  corner(-1, 1, u0, v0); corner(-1, -1, u0, v1); corner(1, 1, u1, v0);
-  corner(1, 1, u1, v0); corner(-1, -1, u0, v1); corner(1, -1, u1, v1);
+/**
+ * The particles' vertices for one frame: x, y, z, u, v, r, g, b, a each, in a Float32Array that
+ * grows and is kept from frame to frame (no copy, no garbage per particle).
+ */
+export class Vertices {
+  data = new Float32Array(9 * 6 * 512);
+  /** Floats written. */
+  length = 0;
+
+  clear(): void { this.length = 0; }
+
+  /** A quad around `c` spanned by the half axes `ax`, `ay`, as two triangles. */
+  quad(cx: number, cy: number, cz: number, ax0: number, ax1: number, ax2: number, ay0: number, ay1: number, ay2: number,
+    u0: number, v0: number, u1: number, v1: number, r: number, g: number, b: number, a: number): void {
+    if (this.length + 54 > this.data.length) {
+      const bigger = new Float32Array(this.data.length * 2);
+      bigger.set(this.data.subarray(0, this.length));
+      this.data = bigger;
+    }
+    const d = this.data;
+    let i = this.length;
+    for (let k = 0; k < 24; k += 4) {
+      const sx = CORNERS[k]!, sy = CORNERS[k + 1]!;
+      d[i] = cx + ax0 * sx + ay0 * sy; d[i + 1] = cy + ax1 * sx + ay1 * sy; d[i + 2] = cz + ax2 * sx + ay2 * sy;
+      d[i + 3] = CORNERS[k + 2] ? u1 : u0; d[i + 4] = CORNERS[k + 3] ? v1 : v0;
+      d[i + 5] = r; d[i + 6] = g; d[i + 7] = b; d[i + 8] = a;
+      i += 9;
+    }
+    this.length = i;
+  }
 }
+
+/** The two triangles' corners: x and y sign, then whether u and v are the far ones. */
+const CORNERS = [-1, 1, 0, 0, -1, -1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 0, -1, -1, 0, 1, 1, -1, 1, 1];
 
 const VERTEX = `#version 300 es
 in vec3 aPos; in vec2 aUv; in vec4 aColor;
@@ -267,7 +290,7 @@ export class ParticleRenderer {
   }
 
   /** Draws `vertices` (9 floats each) in the ranges given. */
-  render(vertices: number[], draws: ParticleDraw[], viewProjection: Mat4): void {
+  render(vertices: Vertices, draws: ParticleDraw[], viewProjection: Mat4): void {
     if (draws.length === 0 || vertices.length === 0) return;
     const gl = this.#gl;
     gl.useProgram(this.#program);
@@ -275,7 +298,7 @@ export class ParticleRenderer {
     gl.uniform1i(this.#u["uTexture"]!, 0);
     gl.bindVertexArray(this.#vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.#buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, vertices.data, gl.DYNAMIC_DRAW, 0, vertices.length);
     gl.activeTexture(gl.TEXTURE0);
     gl.disable(gl.CULL_FACE);
     for (const draw of draws) {
