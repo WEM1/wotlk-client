@@ -77,7 +77,7 @@ const entries = chain.search("Interface\\AddOns\\*.toc").map((toc) => ({ name: t
 const addOns = await AddOns.fetch(ui.runtime, ui.loader, entries, async (path) => {
   const bytes = chain.read(path);
   return bytes ? decoder.decode(bytes) : undefined;
-});
+}, { locale, names: () => ({ account: "", realm: "", character: "" }), cvar: () => undefined });
 addOns.install();
 const { Bindings } = await import("../src/world/Bindings.ts");
 const bindings = new Bindings(ui.runtime, decoder.decode(chain.read("Interface\\FrameXML\\Bindings.xml")!), decoder.decode(chain.read("WTF\\DefaultBindings.wtf")!));

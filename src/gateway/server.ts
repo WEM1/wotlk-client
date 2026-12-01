@@ -4,7 +4,10 @@
 //   GET /v1/config                    → the installed client's WTF\Config.wtf as {name: value}
 //   GET /v1/<locale>/cvar-defaults    → the engine's CVar defaults from its Wow.exe for that locale as {name: value}
 //   GET /v1/cvar-scopes               → the CVars kept in the account data, {name: 0 account | 1 character}
-//   GET /v1/<locale>/addons           → the client's own add-ons (Blizzard_*) as [{name, toc}]
+//   GET /v1/<locale>/addons           → the add-ons as [{name, toc, disk}]: the client's own (Blizzard_*,
+//                                       from the archives) first, then those in ADDONS_DIR (disk: true)
+//   GET|POST /v1/wtf?path=<path>      → read or write (&delete=1: delete) a SavedVariables file or
+//                                       AddOns.txt in WTF_DIR
 //   GET /v1/<locale>/icons            → the icon files under Interface\Icons (names, the macro icon lists)
 //   GET /v1/engine-tables             → chat type colors and default chat groups from Wow.exe
 //   GET /v1/<locale>/spells?ids=…     → those spells' records from the locale's DBCs (SpellRecords.ts)
@@ -25,9 +28,15 @@ import { SpellRecords } from "./SpellRecords.ts";
 import { ItemRecords } from "./ItemRecords.ts";
 import { isClientLocale } from "../locale/ClientLocale.ts";
 import type { AgentBridge } from "./AgentBridge.ts";
+import type { DiskAddOns } from "./DiskAddOns.ts";
+import { validWtfPath, type WtfFolder } from "./WtfFolder.ts";
 
 export interface GatewayServerOptions {
   readonly files: ClientFiles;
+  /** Third-party add-ons (ADDONS_DIR); absent: only the archives' add-ons. */
+  readonly diskAddOns?: DiskAddOns | undefined;
+  /** SavedVariables and AddOns.txt (WTF_DIR); absent: /v1/wtf answers 404. */
+  readonly wtf?: WtfFolder | undefined;
   readonly allowedOrigins: readonly string[];
   /** The installed client (WTF\Config.wtf, Wow.exe); without it /v1/config and /v1/<locale>/cvar-defaults answer 404. */
   readonly clientDirectory?: string | undefined;
@@ -123,6 +132,9 @@ const JSON_ROUTES = new Set(["/v1/config", "/v1/engine-tables"]);
 const CVAR_DEFAULTS_ROUTE = /^\/v1\/([^/]+)\/cvar-defaults$/;
 const CVAR_SCOPES_ROUTE = /^\/v1\/cvar-scopes$/;
 const TEST_LOGIN_ROUTE = "/v1/dev/test-login";
+const WTF_ROUTE = "/v1/wtf";
+/** A SavedVariables file larger than this is refused (the page sends it whole). */
+const MAX_WTF_BYTES = 16 << 20;
 
 async function handle(request: IncomingMessage, response: ServerResponse, options: GatewayServerOptions): Promise<void> {
   const url = new URL(request.url ?? "/", "http://gateway.invalid");
@@ -139,12 +151,38 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
   const cvarDefaultsRoute = CVAR_DEFAULTS_ROUTE.exec(url.pathname);
   const cvarScopesRoute = CVAR_SCOPES_ROUTE.exec(url.pathname);
   const testLogin = url.pathname === TEST_LOGIN_ROUTE;
-  if (!route && !addons && !icons && !spells && !items && !cvarDefaultsRoute && !cvarScopesRoute && !testLogin && !JSON_ROUTES.has(url.pathname)) return end(response, 404);
+  const wtfRoute = url.pathname === WTF_ROUTE;
+  if (!route && !wtfRoute && !addons && !icons && !spells && !items && !cvarDefaultsRoute && !cvarScopesRoute && !testLogin && !JSON_ROUTES.has(url.pathname)) return end(response, 404);
 
   // Only the page's own origins may read client files or configuration.
   const origin = request.headers.origin;
   if (origin === undefined || !options.allowedOrigins.includes(origin)) return end(response, 403);
   const cors = { "access-control-allow-origin": origin, vary: "Origin" };
+
+  if (wtfRoute) {
+    const path = validWtfPath(url.searchParams.get("path"));
+    if (!options.wtf) return end(response, 404, cors);
+    if (path === undefined) return end(response, 400, cors);
+    if (request.method === "GET") {
+      const bytes = await options.wtf.read(path);
+      if (bytes === undefined) return end(response, 404, cors);
+      response.writeHead(200, { ...cors, "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" }).end(bytes);
+      return;
+    }
+    // POST with a text body is a simple request: no preflight, and only the page's origins get here.
+    if (request.method !== "POST") return end(response, 405, cors);
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of request as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      if (size > MAX_WTF_BYTES) return end(response, 413, cors);
+      chunks.push(chunk);
+    }
+    if (url.searchParams.get("delete") === "1") await options.wtf.remove(path);
+    else await options.wtf.write(path, new Uint8Array(Buffer.concat(chunks)));
+    return end(response, 204, cors);
+  }
+
   if (request.method !== "GET") return end(response, 405, cors);
 
   if (JSON_ROUTES.has(url.pathname)) {
@@ -214,8 +252,13 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
   if (addons) {
     const locale = addons[1];
     if (!isClientLocale(locale)) return end(response, 400, cors);
+    const archive = (await options.files.addOns(locale)).map((addOn) => ({ ...addOn, disk: false }));
+    // Wow.exe 0x5F8F50: the archives first; a disk folder of a name already known is not read again.
+    const known = new Set(archive.map((addOn) => addOn.name.toLowerCase()));
+    const disk = (await options.diskAddOns?.list() ?? []).filter((addOn) => !known.has(addOn.name.toLowerCase()))
+      .map((addOn) => ({ ...addOn, disk: true }));
     response.writeHead(200, { ...cors, "cache-control": "no-cache", "content-type": "application/json" })
-      .end(JSON.stringify(await options.files.addOns(locale)));
+      .end(JSON.stringify([...archive, ...disk]));
     return;
   }
 
@@ -223,7 +266,9 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
   const path = validClientFilePath(url.searchParams.get("path"));
   if (!isClientLocale(locale) || path === undefined) return end(response, 400, cors);
 
-  const bytes = await options.files.read(locale, path);
+  const fromDisk = options.diskAddOns && await options.diskAddOns.owns(path)
+    && !(await options.files.addOns(locale)).some((addOn) => path.toLowerCase().startsWith(`interface\\addons\\${addOn.name.toLowerCase()}\\`));
+  const bytes = fromDisk ? await options.diskAddOns!.read(path) : await options.files.read(locale, path);
   if (bytes === undefined) return end(response, 404, cors);
   // The archives cannot change under a running process, so the content hash is a stable validator.
   const etag = `"${createHash("sha1").update(bytes).digest("hex")}"`;

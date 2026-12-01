@@ -11,6 +11,10 @@ export interface GatewayConfig {
   readonly allowedOrigins: readonly string[];
   readonly auth: { readonly host: string; readonly port: number };
   readonly world: { readonly host: string; readonly port: number };
+  /** Third-party add-on folders (ADDONS_DIR, optional): the client's `Interface\AddOns\` on disk (DiskAddOns.ts). */
+  readonly addOnsDirectory?: string | undefined;
+  /** The client's WTF folder for add-ons (WTF_DIR, optional): SavedVariables and AddOns.txt (WtfFolder.ts). */
+  readonly wtfDirectory?: string | undefined;
 }
 
 /** `KEY=value` lines; `#` comments and blank lines ignored. No interpolation, no quoting rules. */
@@ -36,6 +40,10 @@ export function loadGatewayConfig(
     if (value === undefined || value === "") throw new Error(`${name} is not set (see .env.example)`);
     return value;
   };
+  const optional = (name: string): string | undefined => {
+    const value = environment[name] ?? file.get(name);
+    return value === undefined || value === "" ? undefined : resolve(value);
+  };
   const port = (name: string): number => {
     const value = Number(get(name));
     if (!Number.isInteger(value) || value < 1 || value > 65535) throw new Error(`${name} must be a port number`);
@@ -48,7 +56,19 @@ export function loadGatewayConfig(
     allowedOrigins: get("ALLOWED_ORIGINS").split(",").map((origin) => origin.trim()).filter(Boolean),
     auth: { host: get("AUTH_HOST"), port: port("AUTH_PORT") },
     world: { host: get("WORLD_HOST"), port: port("WORLD_PORT") },
+    addOnsDirectory: optional("ADDONS_DIR"),
+    wtfDirectory: optional("WTF_DIR"),
   };
+}
+
+/**
+ * ADDONS_DIR and WTF_DIR serve and write files on this machine for the page: only on a loopback
+ * address, like --agent.
+ */
+export function checkAddOnHost(config: GatewayConfig): void {
+  if ((config.addOnsDirectory || config.wtfDirectory) && !LOOPBACK.has(config.host)) {
+    throw new Error(`ADDONS_DIR and WTF_DIR need a loopback GATEWAY_HOST, not ${config.host}`);
+  }
 }
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);

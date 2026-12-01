@@ -197,6 +197,8 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
   let afterWorldRender: (() => void) | undefined;
   /** A language switch waits for the character to leave the game (Running.quit). */
   let afterQuit: (() => void) | undefined;
+  /** Writes the world's SavedVariables and AddOns.txt (Wow.exe 0x5F5620 at logout); set while in the world. */
+  let saveAddOns: (() => Promise<void>) | undefined;
 
   /** Loads an interface's TOC, its fonts and runs it; `install` gives it its engine functions first. */
   const readText = async (path: string) => (await read(path))?.text();
@@ -349,8 +351,25 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
         if (!response.ok) throw new Error(`gateway answered ${response.status} for the add-on list`);
         return await response.json() as AddOnEntry[];
       });
-      addOns = await AddOns.fetch(ui.runtime, ui.loader, entries, readText);
+      // SavedVariables and AddOns.txt through the gateway's WTF folder (WTF_DIR); without it there is none.
+      const wtfUrl = (path: string) => `${gateway}/v1/wtf?path=${encodeURIComponent(path)}`;
+      addOns = await AddOns.fetch(ui.runtime, ui.loader, entries, readText, {
+        locale,
+        names: () => ({ account: accountDataOf(client.session).account ?? "", realm: cvars.get("realmName") ?? "", character: client.world.player.name ?? "" }),
+        cvar: (name) => cvars.get(name),
+        readWtf: async (path) => {
+          const response = await fetch(wtfUrl(path));
+          return response.ok ? await response.text() : undefined;
+        },
+        writeWtf: async (path, text) => {
+          // The client writes these files at every logout; a gateway without WTF_DIR cannot keep them.
+          const response = await fetch(`${wtfUrl(path)}${text === undefined ? "&delete=1" : ""}`, { method: "POST", body: text ?? "" });
+          if (!response.ok) throw new Error(`the gateway answered ${response.status} for ${path} (is WTF_DIR set?)`);
+        },
+      });
       addOns.install();
+      const shown = addOns;
+      saveAddOns = () => shown.save().catch((error: unknown) => report("add-ons", "SavedVariables were not saved", error));
       // The binding commands and a new account's keys, both from the client.
       const [bindingsXml, defaultKeys] = await Promise.all([readText("Interface\\FrameXML\\Bindings.xml"), readText("WTF\\DefaultBindings.wtf")]);
       if (bindingsXml === undefined || defaultKeys === undefined) throw new Error("The client has no Bindings.xml or DefaultBindings.wtf");
@@ -819,6 +838,14 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
    * the connection on the login screen.
    */
   const leaveWorld = async (glueScreen: "login" | "charselect") => {
+    // CGGameUI::Shutdown (Wow.exe 0x528F00): LeaveWorld fires PLAYER_LEAVING_WORLD, then PLAYER_LOGOUT,
+    // and the SavedVariables are written after both, while the world's Lua still runs (UnloadAddOns).
+    const shown = current?.screen === "world" ? current : undefined;
+    shown?.ui.runtime.fireEvent("PLAYER_LEAVING_WORLD");
+    shown?.ui.runtime.fireEvent("PLAYER_LOGOUT");
+    const save = saveAddOns;
+    saveAddOns = undefined;
+    await save?.();
     const client = worldClient;
     worldClient = undefined;
     client?.close();
