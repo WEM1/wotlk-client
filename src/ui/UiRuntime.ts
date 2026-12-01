@@ -124,6 +124,31 @@ export class UiRuntime {
     }
   }
 
+  /**
+   * Gives each type's method table a body for every name `missing(type)` lists that it lacks: the
+   * body raises `<Type>:<name> is not implemented in wotlk-client` (src/client/ClientApi.ts).
+   * Answers the `Type:name` pairs it added.
+   */
+  addMissingMethods(missing: (type: ObjectType) => readonly string[]): string[] {
+    const vm = this.lua;
+    const added: string[] = [];
+    for (const [type, ref] of this.#metatables) {
+      vm.pushRef(ref);
+      vm.getField(-1, "__index");
+      for (const name of missing(type)) {
+        vm.getField(-1, name);
+        const absent = vm.isNoneOrNil(-1);
+        vm.pop(1);
+        if (!absent) continue;
+        vm.pushFunction((lua) => lua.raise(`${type}:${name} is not implemented in wotlk-client`));
+        vm.setField(-2, name);
+        added.push(`${type}:${name}`);
+      }
+      vm.pop(2);
+    }
+    return added;
+  }
+
   // ------------------------------------------------------------------ objects
 
   /** Gives `object` its Lua table and, when named, its global. */

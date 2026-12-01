@@ -37,7 +37,7 @@ import { TabTargeting, UNIT_FLAGS_NEVER_ATTACKABLE } from "../world/TabTarget.ts
 import { unitLabels, type WorldLabel } from "../world3d/UnitNames.ts";
 import { FloatingTexts, floatingState } from "../world3d/FloatingText.ts";
 import { AddOns, type AddOnEntry } from "../world/AddOns.ts";
-import { installMissingGlobals } from "../client/ClientApi.ts";
+import { installMissingGlobals, installMissingMethods } from "../client/ClientApi.ts";
 import { Bindings } from "../world/Bindings.ts";
 import { Automation } from "./Automation.ts";
 import { linkAgent } from "./AgentLink.ts";
@@ -353,6 +353,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       runtime.setGlobalFunction("ReloadUI", () => { setTimeout(() => { reloadUi().catch(failed); }, 0); return 0; });
       // Last: what the native client has and this one does not yet raises a named error (ClientApi.ts).
       installMissingGlobals(runtime);
+      installMissingMethods(runtime);
     }, async (ui) => {
       const entries = await fetch(`${gateway}/v1/${locale}/addons`).then(async (response) => {
         if (!response.ok) throw new Error(`gateway answered ${response.status} for the add-on list`);

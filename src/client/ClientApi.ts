@@ -2,11 +2,16 @@
 // client's registration tables), grouped as tools/api-ledger.ts reads it, and the named error for a
 // function this client does not have yet.
 //
+// The same holds for widget methods: a method table of Wow.exe whose type (METHOD_KINDS) a widget
+// type is or inherits from gives that type every method of the table it lacks, raising
+// `<Type>:<name> is not implemented in wotlk-client`.
+//
 // A function the native client has but this one lacks must not look absent (an add-on would take
 // another path, `if Func then`) nor do nothing: it exists and raises
 // `<name> is not implemented in wotlk-client` when called, so whoever tests an add-on sees the gap.
 
 import tables from "../../tools/re/wow-api.json" with { type: "json" };
+import { isA, type ObjectType } from "../ui/objects.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
 
 export interface ApiTable { readonly table: string; readonly entries: readonly (readonly [string, string])[] }
@@ -63,4 +68,26 @@ export function installMissingGlobals(runtime: UiRuntime, names: ReadonlyMap<str
     filled.push(name);
   }
   return filled;
+}
+
+/** The methods Wow.exe registers per widget kind (METHOD_KINDS' names). */
+export function methodsByKind(): Map<string, Set<string>> {
+  const kinds = new Map<string, Set<string>>();
+  for (const table of API_TABLES) {
+    const kind = kindOf(table);
+    if (kind === "global") continue;
+    const names = kinds.get(kind) ?? new Set<string>();
+    for (const [name] of table.entries) names.add(name);
+    kinds.set(kind, names);
+  }
+  return kinds;
+}
+
+/** installMissingGlobals for methods: every type gets the methods of its kinds that it lacks. */
+export function installMissingMethods(runtime: UiRuntime, kinds: ReadonlyMap<string, ReadonlySet<string>> = methodsByKind()): string[] {
+  return runtime.addMissingMethods((type: ObjectType) => {
+    const names = new Set<string>();
+    for (const [kind, methods] of kinds) if (isA(type, kind)) for (const name of methods) names.add(name);
+    return [...names];
+  });
 }

@@ -276,3 +276,14 @@ test("each file of an add-on gets its name and one shared table (FrameScript_Exe
   // Each add-on has its own table.
   assert.deepEqual(events.sort(), ["first Shared", "other Other nil", "second Shared 42"]);
 });
+
+test("a widget method the native client has but this one lacks raises a named error", async () => {
+  const { installMissingMethods } = await import("../src/client/ClientApi.ts");
+  const ui = createInterface();
+  const added = installMissingMethods(ui.runtime, new Map([["Frame", new Set(["Show", "NotYetBuiltMethod"])], ["Texture", new Set(["OnlyOnTextures"])]]));
+  assert.ok(added.includes("Frame:NotYetBuiltMethod") && added.includes("Button:NotYetBuiltMethod"));
+  assert.ok(!added.some((pair) => pair.endsWith(":Show")), "an existing method stays");
+  assert.ok(!added.includes("Frame:OnlyOnTextures"));
+  assert.throws(() => ui.runtime.lua.run('local f = CreateFrame("Frame") f:NotYetBuiltMethod()', "=test"),
+    /Frame:NotYetBuiltMethod is not implemented in wotlk-client/);
+});
