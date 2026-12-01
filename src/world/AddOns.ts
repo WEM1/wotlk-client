@@ -134,7 +134,8 @@ interface AddOn extends ParsedToc {
   readonly status: number;
   /** The files to run, in TOC order (fetched). */
   readonly order: readonly string[];
-  readonly hasBindings: boolean;
+  /** The add-on's Bindings.xml text; undefined: it has none. */
+  readonly bindings: string | undefined;
   /** The SavedVariables files' texts as fetched; undefined: no file. */
   readonly savedText: { readonly account?: string | undefined; readonly character?: string | undefined };
   loading: boolean;
@@ -154,6 +155,8 @@ export interface AddOnsHost {
   readonly readWtf?: ((path: string) => Promise<string | undefined>) | undefined;
   /** Writes a WTF file (text), or deletes it (undefined). */
   readonly writeWtf?: ((path: string, text: string | undefined) => Promise<void>) | undefined;
+  /** Loads an add-on's Bindings.xml into the key bindings (Bindings.load). */
+  readonly loadBindings?: ((xml: string, file: string) => void) | undefined;
 }
 
 interface Loadable { loadable: boolean; reason: number; dependencyReason: number }
@@ -196,7 +199,7 @@ export class AddOns {
       // AzerothCore does for the native client, and their signature check passes: SECURE.
       const blizzard = entry.disk !== true && parsed.secure;
       return {
-        ...parsed, name: entry.name, blizzard, status: blizzard ? 0 : 1, order, hasBindings: bindings !== undefined,
+        ...parsed, name: entry.name, blizzard, status: blizzard ? 0 : 1, order, bindings,
         savedText: { account: accountText, character: characterText },
         loading: false, loaded: false, checkingLoadable: false, loadWithMe: [],
       };
@@ -284,8 +287,11 @@ export class AddOns {
       if (!this.load(dependency, true)) { addOn.loading = false; return false; }
     }
     this.#loader.run(addOn.order, addOn.name);
-    if (addOn.hasBindings && !addOn.blizzard) {
-      this.#runtime.report(`Interface\\AddOns\\${addOn.name}\\Bindings.xml: add-on key bindings are not implemented in wotlk-client`);
+    // The add-on's Bindings.xml, after its files and before its SavedVariables (0x5F80B0).
+    if (addOn.bindings !== undefined) {
+      const file = `Interface\\AddOns\\${addOn.name}\\Bindings.xml`;
+      if (this.#host.loadBindings) this.#host.loadBindings(addOn.bindings, file);
+      else this.#runtime.report(`${file}: no key bindings are loaded in this interface`);
     }
     const { account, realm, character } = this.#host.names();
     const files = [

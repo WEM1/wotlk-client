@@ -10,14 +10,23 @@
 // reader 0x5641c0): "BINDINGMODE <n>" before the keys of mode n, "bind <KEY> <COMMAND>" lines, then
 // "modifiedclick <ACTION> <KEYS>" lines, each ended by CR LF. At login the character's set is used when
 // it has keys, else the account's, else the defaults. Not built: the binding modes other than 0.
+//
+// Every Bindings.xml goes through one loader: FrameXML's at start, and each add-on's right after the
+// add-on's files and before its SavedVariables (Wow.exe 0x5F80B0 loads Interface\AddOns\<name>\
+// Bindings.xml). A <Binding> needs a name; debug="true" or a platform other than windows skips it; a
+// name already taken is dropped with a warning; header="X" adds the command HEADER_X before it, once;
+// hidden="true" (or joystick="true", as there is no joystick) leaves it out of GetNumBindings and
+// GetBinding; its body is compiled as `return function(keystate, pressure, angle, precision) … end`
+// under the binding's name (FrameScript_CompileFunction); default="KEY" binds the key in the default
+// set unless the key is bound there already.
 
 import type { Lua } from "../lua/Lua.ts";
+import { stringToBool } from "./AddOns.ts";
 import { parseXml } from "../ui/Xml.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
 
 interface Command {
   readonly name: string;
-  readonly header: string | undefined;
   readonly runOnUp: boolean;
   /** The compiled body, `function(keystate) … end`. */
   readonly ref: number;
@@ -64,43 +73,96 @@ export class Bindings {
   /** Modified clicks (Bindings.xml <ModifiedClick action default>): action → "SHIFT", "CTRL-BUTTON1", "NONE"…. */
   readonly #modifiedClicks = new Map<string, string>();
   #modifiers: () => ModifierState = () => ({ shift: false, control: false, alt: false });
+  /** The listed commands in GetBinding's order, header commands (HEADER_<name>) among them. */
   readonly #commands: Command[] = [];
+  /** Every command by upper-case name, hidden ones too. */
   readonly #byName = new Map<string, Command>();
   /** KEY (upper case, modifiers as ALT-CTRL-SHIFT-) → command name. */
   readonly #keys = new Map<string, string>();
-  readonly #defaults: [string, string][];
+  /** The default set: KEY → command. */
+  readonly #defaults = new Map<string, string>();
+  /** Whether the current keys are the default set (no account or character set had keys). */
+  #fromDefaults = true;
+  /** What the loader warned about (the client's load status, not a Lua error). */
+  readonly warnings: string[] = [];
 
   constructor(runtime: UiRuntime, bindingsXml: string, defaults: string) {
     this.#runtime = runtime;
-    const root = parseXml(bindingsXml, "Interface\\FrameXML\\Bindings.xml");
+    for (const line of defaults.split(/\r?\n/)) {
+      const match = /^\s*bind\s+(\S+)\s+(\S+)\s*$/i.exec(line);
+      if (match) this.#defaults.set(match[1]!.toUpperCase(), match[2]!);
+    }
+    this.load(bindingsXml, "Interface\\FrameXML\\Bindings.xml");
+    this.reset();
+  }
+
+  /** CGUIBindings::Load (0x564760): a Bindings.xml's commands and modified clicks. */
+  load(xml: string, file: string): void {
+    let root;
+    try {
+      root = parseXml(xml, file);
+    } catch {
+      this.#runtime.report(`Couldn't parse XML in ${file}`);
+      return;
+    }
     for (const element of root.children) {
-      if (element.name === "ModifiedClick") {
-        const action = element.attributes.get("action");
-        if (action) this.#modifiedClicks.set(action.toUpperCase(), (element.attributes.get("default") ?? "NONE").toUpperCase());
-        continue;
+      if (element.name.toUpperCase() === "BINDING") this.#loadBinding(file, element);
+      else if (element.name.toUpperCase() === "MODIFIEDCLICK") this.#loadModifiedClick(file, element);
+      else this.warnings.push(`Unknown node type ${element.name} in ${file}`);
+    }
+  }
+
+  /** LoadBinding (0x564470). */
+  #loadBinding(file: string, element: { attributes: ReadonlyMap<string, string>; text: string }): void {
+    const attribute = (name: string) => element.attributes.get(name);
+    const name = attribute("name");
+    if (!name) { this.warnings.push(`Found binding with no name in ${file}`); return; }
+    const debug = attribute("debug");
+    if (debug && stringToBool(debug)) return;
+    const platform = attribute("platform");
+    if (platform && platform.toLowerCase() !== "windows") return;
+    if (this.#byName.has(name.toUpperCase())) { this.warnings.push(`Binding ${name} is defined more than once in ${file}`); return; }
+    const header = attribute("header");
+    if (header) {
+      const headerName = `HEADER_${header}`;
+      if (this.#byName.has(headerName.toUpperCase())) this.warnings.push(`Binding header ${header} is defined more than once in ${file}`);
+      else {
+        const command = { name: headerName, runOnUp: false, ref: -1 };
+        this.#commands.push(command);
+        this.#byName.set(headerName.toUpperCase(), command);
       }
-      if (element.name !== "Binding") continue;
-      const name = element.attributes.get("name");
-      if (!name) continue;
-      const vm = runtime.lua;
-      let ref = -1;
+    }
+    let ref = -1;
+    if (element.text.trim()) {
+      const vm = this.#runtime.lua;
       try {
-        vm.load(`${"\n".repeat(Math.max(0, element.line - 1))}return function(keystate) ${element.text} end`, "@Interface\\FrameXML\\Bindings.xml");
+        vm.load(`return function(keystate, pressure, angle, precision) ${element.text} end`, name);
         vm.pcall(0, 1);
         ref = vm.ref();
       } catch (error) {
-        runtime.report(error instanceof Error ? error.message : String(error));
+        this.#runtime.report(error instanceof Error ? error.message : String(error));
       }
-      const command = { name, header: element.attributes.get("header"), runOnUp: element.attributes.get("runOnUp") === "true", ref };
-      this.#commands.push(command);
-      this.#byName.set(name.toUpperCase(), command);
     }
-    this.#defaults = [];
-    for (const line of defaults.split(/\r?\n/)) {
-      const match = /^\s*bind\s+(\S+)\s+(\S+)\s*$/i.exec(line);
-      if (match) this.#defaults.push([match[1]!.toUpperCase(), match[2]!]);
+    const runOnUp = attribute("runOnUp");
+    const command = { name, runOnUp: runOnUp ? stringToBool(runOnUp) : false, ref };
+    this.#byName.set(name.toUpperCase(), command);
+    const hidden = attribute("hidden"), joystick = attribute("joystick");
+    // There is no joystick, so a joystick binding is hidden too.
+    if (!((hidden && stringToBool(hidden)) || (joystick && stringToBool(joystick)))) this.#commands.push(command);
+    const key = attribute("default")?.toUpperCase();
+    if (key && !this.#defaults.has(key)) {
+      this.#defaults.set(key, name);
+      // At login the current keys are copied from the defaults after the add-ons load (CGGameUI::InitializeFrameXML 0x52A980).
+      if (this.#fromDefaults && !this.#keys.has(key)) this.#keys.set(key, name);
     }
-    this.reset();
+  }
+
+  /** LoadModifiedClick (0x562dd0). */
+  #loadModifiedClick(file: string, element: { attributes: ReadonlyMap<string, string> }): void {
+    const action = element.attributes.get("action");
+    if (!action) { this.warnings.push(`Found modified click with no action in ${file}`); return; }
+    if (this.#modifiedClicks.has(action.toUpperCase())) { this.warnings.push(`Modified click ${action} is defined more than once in ${file}`); return; }
+    this.#modifiedClicks.set(action.toUpperCase(), (element.attributes.get("default") || "NONE").toUpperCase());
   }
 
   reset(): void {
@@ -125,9 +187,11 @@ export class Bindings {
   /** LoadBindings' copy (0x562b80): set n, else the nearest lower set with keys, into the current one. */
   #load(set: number): void {
     this.reset();
+    this.#fromDefaults = true;
     for (let n = set; n >= 1; n--) {
       const keys = this.#sets[n - 1];
       if (!keys) continue;
+      this.#fromDefaults = false;
       this.#keys.clear();
       for (const [key, command] of keys) this.#keys.set(key, command);
       if (set >= 1) this.currentSet = set;
@@ -223,15 +287,14 @@ export class Bindings {
     fn("GetBindingAction", (vm) => { vm.pushString(this.#keys.get(vm.argString(1).toUpperCase()) ?? ""); return 1; });
     fn("GetBindingByKey", (vm) => { vm.push(this.#keys.get(vm.argString(1).toUpperCase())); return 1; });
     fn("GetNumBindings", (vm) => { vm.pushNumber(this.#commands.length); return 1; });
-    // command, header, key1, key2
+    // Script_GetBinding: the command (HEADER_<name> for a header, "" past the end), then each key bound to it.
     fn("GetBinding", (vm) => {
-      const command = this.#commands[(vm.toNumber(1) ?? 0) - 1];
-      if (!command) return 0;
-      const keys = this.keysOf(command.name);
-      vm.pushString(command.name);
-      vm.push(command.header);
-      for (const key of keys.slice(0, 2)) vm.pushString(key);
-      return 2 + Math.min(2, keys.length);
+      if (vm.toNumber(1) === undefined) return vm.raise("Usage: GetBinding(index[, mode])");
+      const name = this.#commands[Math.trunc(vm.toNumber(1)!) - 1]?.name ?? "";
+      const keys = name ? this.keysOf(name) : [];
+      vm.pushString(name);
+      for (const key of keys) vm.pushString(key);
+      return 1 + keys.length;
     });
     fn("SetBinding", (vm) => {
       const key = vm.argString(1).toUpperCase();

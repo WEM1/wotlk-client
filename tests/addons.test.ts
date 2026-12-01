@@ -11,13 +11,14 @@ import { validWtfPath, WtfFolder } from "../src/gateway/WtfFolder.ts";
 import { createInterface, type Interface } from "../src/ui/Interface.ts";
 import { AddOns, parseAddOnsTxt, parseToc, stringToBool, type AddOnEntry } from "../src/world/AddOns.ts";
 import { formatG16, readSavedVariables, writeSavedVariables } from "../src/world/SavedVariables.ts";
+import { Bindings } from "../src/world/Bindings.ts";
 
 const SCHEMA = `<xs:schema><xs:element name="FontString"/></xs:schema>`;
 
 interface World { ui: Interface; addOns: AddOns; wtf: Map<string, string>; events: string[] }
 
 /** Add-ons given as name -> files (path in the add-on -> text); WTF files as path -> text. */
-async function world(addOns: Record<string, Record<string, string>>, wtf: Record<string, string> = {}, options: { cvars?: Record<string, string>; locale?: string } = {}): Promise<World> {
+async function world(addOns: Record<string, Record<string, string>>, wtf: Record<string, string> = {}, options: { cvars?: Record<string, string>; locale?: string; bindings?: (ui: Interface) => Bindings } = {}): Promise<World> {
   const ui = createInterface();
   const files = new Map<string, string>([["interface\\framexml\\ui.xsd", SCHEMA]]);
   const entries: AddOnEntry[] = [];
@@ -28,12 +29,14 @@ async function world(addOns: Record<string, Record<string, string>>, wtf: Record
   const store = new Map(Object.entries(wtf));
   const events: string[] = [];
   ui.runtime.lua.setGlobalFunction("Record", (vm) => { events.push(vm.toString(1) ?? "nil"); return 0; });
+  const bindings = options.bindings?.(ui);
   const loaded = await AddOns.fetch(ui.runtime, ui.loader, entries, async (path) => files.get(path.toLowerCase()), {
     locale: options.locale ?? "deDE",
     names: () => ({ account: "TEST", realm: "AzerothCore", character: "Forgetest" }),
     cvar: (name) => options.cvars?.[name] ?? (name === "checkAddonVersion" ? "1" : undefined),
     readWtf: async (path) => store.get(path),
     writeWtf: async (path, text) => { if (text === undefined) store.delete(path); else store.set(path, text); },
+    loadBindings: bindings && ((xml, file) => bindings.load(xml, file)),
   });
   loaded.install();
   return { ui, addOns: loaded, wtf: store, events };
@@ -302,4 +305,51 @@ test("a placeholder raises for an add-on's own call and stays quiet for Blizzard
   assert.equal(evaluate(ui, "BlizzardSaw, LodSaw, GetNumAddOns()"), "0,0,7");
   assert.throws(() => ui.runtime.lua.run("CalendarGetNumPendingInvites()", "@Interface\\AddOns\\RaidLedger\\Raid.lua"),
     /CalendarGetNumPendingInvites is not implemented in wotlk-client \(a placeholder\)/);
+});
+
+const FRAMEXML_BINDINGS = `<Bindings><Binding name="MOVEFORWARD" header="MOVEMENT" runOnUp="true">MoveForwardStart()</Binding></Bindings>`;
+const KEYS_BINDINGS = `<Bindings>
+  <Binding name="KEYS_TOGGLE" header="KEYS" default="ctrl-k">KeysPressed = (KeysPressed or 0) + 1; KeysState = keystate</Binding>
+  <Binding name="KEYS_SECRET" hidden="true">KeysSecret = true</Binding>
+  <Binding name="MOVEFORWARD">KeysStole = true</Binding>
+  <Binding name="KEYS_MAC" platform="mac">KeysMac = true</Binding>
+  <Binding name="KEYS_DEBUG" debug="true">KeysDebug = true</Binding>
+  <Binding name="KEYS_BROKEN">this is not Lua</Binding>
+</Bindings>`;
+
+test("an add-on's Bindings.xml joins the key bindings after its files (Wow.exe 0x5F80B0, 0x564470)", async () => {
+  let bindings: Bindings | undefined;
+  const { ui, addOns } = await world({
+    Keys: { "Keys.toc": "## Interface: 30300\nCore.lua", "Core.lua": "KeysLoaded = true", "Bindings.xml": KEYS_BINDINGS },
+  }, {}, { bindings: (ui) => { bindings = new Bindings(ui.runtime, FRAMEXML_BINDINGS, "bind W MOVEFORWARD"); bindings.install(); return bindings; } });
+  addOns.loadAtStart();
+  assert.equal(evaluate(ui, "GetNumBindings()"), "5", "headers count, hidden, other-platform, debug and taken names do not");
+  assert.equal(evaluate(ui, "GetBinding(1)"), "HEADER_MOVEMENT");
+  assert.equal(evaluate(ui, "GetBinding(2)"), "MOVEFORWARD,W");
+  assert.equal(evaluate(ui, "GetBinding(3)"), "HEADER_KEYS");
+  assert.equal(evaluate(ui, "GetBinding(4)"), "KEYS_TOGGLE,CTRL-K", "the add-on's default key");
+  assert.equal(evaluate(ui, "GetBinding(5)"), "KEYS_BROKEN");
+  assert.equal(evaluate(ui, "GetBinding(6)"), "", "past the end: an empty command");
+  assert.equal(bindings!.press("CTRL-K", true), true);
+  assert.equal(evaluate(ui, "KeysPressed, KeysState"), "1,down");
+  evaluate(ui, `RunBinding("KEYS_SECRET")`);
+  assert.equal(evaluate(ui, "KeysSecret, KeysStole, KeysMac, KeysDebug"), "true,nil,nil,nil", "a hidden binding still runs; the taken name keeps FrameXML's");
+  assert.deepEqual(bindings!.warnings, ["Binding MOVEFORWARD is defined more than once in Interface\\AddOns\\Keys\\Bindings.xml"]);
+});
+
+test("an add-on's default key goes to the default set; a saved account set keeps its own keys", async () => {
+  let bindings: Bindings | undefined;
+  const { ui, addOns } = await world({
+    Keys: { "Keys.toc": "## Interface: 30300\nCore.lua", "Core.lua": "", "Bindings.xml": KEYS_BINDINGS },
+  }, {}, { bindings: (ui) => {
+    bindings = new Bindings(ui.runtime, FRAMEXML_BINDINGS, "bind W MOVEFORWARD");
+    bindings.install();
+    bindings.attach({ load: (type, loader) => { if (type === 2) loader("BINDINGMODE 0\r\nbind UP MOVEFORWARD\r\n"); }, save: () => {} });
+    return bindings;
+  } });
+  addOns.loadAtStart();
+  assert.equal(evaluate(ui, `GetBindingKey("KEYS_TOGGLE")`), "", "the account's keys are current");
+  evaluate(ui, "LoadBindings(0)");
+  assert.equal(evaluate(ui, `GetBindingKey("KEYS_TOGGLE")`), "CTRL-K");
+  assert.equal(evaluate(ui, `GetBindingKey("MOVEFORWARD")`), "W");
 });

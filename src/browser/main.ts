@@ -374,6 +374,11 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
           const response = await fetch(`${wtfUrl(path)}${text === undefined ? "&delete=1" : ""}`, { method: "POST", body: text ?? "" });
           if (!response.ok) throw new Error(`the gateway answered ${response.status} for ${path} (is WTF_DIR set?)`);
         },
+        // Add-ons load after FrameXML's Bindings.xml (made below), as in Wow.exe 0x52A980.
+        loadBindings: (xml, file) => {
+          if (!bindings) throw new Error(`${file} came before the key bindings were made`);
+          bindings.load(xml, file);
+        },
       });
       addOns.install();
       const shown = addOns;
