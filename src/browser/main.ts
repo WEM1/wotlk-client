@@ -278,6 +278,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     const [characters, worldTables, engine] = await Promise.all([tables, WorldTables.load(locale, readBytes), engineTables]);
     loading.progress = 0.25;
     client.languageName = (id) => worldTables.languageName(id);
+    client.lockRecord = (id) => worldTables.lock(id);
     // An instance's name with its difficulty (Wow.exe 0x4fe070): DUNGEON_NAME_WITH_DIFFICULTY when the map has a difficulty name.
     client.instanceName = (map, difficulty) => {
       const name = worldTables.mapName(map);
@@ -775,7 +776,8 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
           }
           return;
         }
-        const guid = view.pick(x, y, width, client.world.player.guid);
+        // A right click also takes a game object the player can use (a chest: GameObjects.rightClick).
+        const guid = view.pick(x, y, width, client.world.player.guid, button === "RightButton" ? (each) => client.gameObjects.canUse(each) : undefined);
         if (button === "LeftButton") client.select(guid);
         else if (button === "RightButton" && guid !== undefined) client.interact(guid, attacksOnInteract(guid));
       },

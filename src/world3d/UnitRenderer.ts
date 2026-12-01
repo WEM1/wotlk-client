@@ -757,10 +757,11 @@ export class UnitRenderer {
   /** Game objects' collision meshes by model, read once (null: the model has none). */
   readonly #collisions = new WeakMap<GpuModel, M2Collision | null>();
 
-  pick(origin: readonly number[], direction: readonly number[], skip: bigint | undefined): bigint | undefined {
+  pick(origin: readonly number[], direction: readonly number[], skip: bigint | undefined, usable?: (guid: bigint) => boolean): bigint | undefined {
     let best: { guid: bigint; t: number } | undefined;
     for (const [object] of this.#placed) {
-      if (object.guid === skip || object.type === TYPE_ID.gameObject || object.type === TYPE_ID.corpse) continue;
+      if (object.guid === skip || object.type === TYPE_ID.corpse) continue;
+      if (object.type === TYPE_ID.gameObject && !usable?.(object.guid)) continue;
       const frame = this.#frames.get(object.guid);
       if (!frame) continue;
       const m = frame.matrix;

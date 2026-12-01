@@ -240,9 +240,10 @@ export class WorldView {
 
   /**
    * The unit under a point of the screen (interface units: the 768-high space, origin bottom left),
-   * by a ray from the camera through it; `skip` is the player's own GUID.
+   * by a ray from the camera through it; `skip` is the player's own GUID. A game object counts only
+   * where `usable` takes it (a right click's CanUse, Wow.exe 0x7112a0).
    */
-  pick(x: number, y: number, screenWidth: number, skip: bigint | undefined): bigint | undefined {
+  pick(x: number, y: number, screenWidth: number, skip: bigint | undefined, usable?: (guid: bigint) => boolean): bigint | undefined {
     const inverse = invert(this.camera.viewProjection(screenWidth / 768));
     if (!inverse) return undefined;
     const ndc = [(x / screenWidth) * 2 - 1, (y / 768) * 2 - 1];
@@ -250,7 +251,7 @@ export class WorldView {
     const far = transformPoint(inverse, [ndc[0]!, ndc[1]!, 1]);
     const d = [far[0]! - near[0]!, far[1]! - near[1]!, far[2]! - near[2]!];
     const length = Math.hypot(d[0]!, d[1]!, d[2]!) || 1;
-    return this.#units.pick(near, d.map((v) => v / length), skip);
+    return this.#units.pick(near, d.map((v) => v / length), skip, usable);
   }
 
   /**

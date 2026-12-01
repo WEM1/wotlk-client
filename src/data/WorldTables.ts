@@ -2,6 +2,7 @@
 
 import type { ClientLocale } from "../locale/ClientLocale.ts";
 import { Dbc } from "./Dbc.ts";
+import type { LockRecord } from "../world/GameObjects.ts";
 
 /** PaperDollItemFrame.dbc (3.3.5a): slot button name, empty-slot texture, inventory slot number. */
 const PAPER_DOLL = { name: 0, icon: 1, slot: 2 } as const;
@@ -25,7 +26,7 @@ const TITLE = { name: 2, femaleName: 19, bit: 36 } as const;
 
 export const WORLD_TABLE_FILES = ["PaperDollItemFrame.dbc", "Languages.dbc", "Map.dbc", "TalentTab.dbc", "SpellIcon.dbc", "SpellShapeshiftForm.dbc", "gtCombatRatings.dbc",
   "ChatChannels.dbc", "Emotes.dbc", "EmotesText.dbc", "EmotesTextData.dbc", "CharTitles.dbc", "ItemClass.dbc", "ItemSubClass.dbc",
-  "SkillLine.dbc", "SkillLineCategory.dbc", "SkillRaceClassInfo.dbc", "FactionTemplate.dbc", "Faction.dbc", "CreatureType.dbc", "CreatureFamily.dbc", "MapDifficulty.dbc", "QuestSort.dbc", "WorldMapArea.dbc", "WorldMapOverlay.dbc", "DungeonEncounter.dbc", "Vehicle.dbc", "VehicleSeat.dbc", "VehicleUIIndicator.dbc", "VehicleUIIndSeat.dbc", "PetPersonality.dbc", "gtOCTRegenHP.dbc", "gtRegenHPPerSpt.dbc", "gtRegenMPPerSpt.dbc"] as const;
+  "SkillLine.dbc", "SkillLineCategory.dbc", "SkillRaceClassInfo.dbc", "FactionTemplate.dbc", "Faction.dbc", "CreatureType.dbc", "CreatureFamily.dbc", "MapDifficulty.dbc", "QuestSort.dbc", "WorldMapArea.dbc", "WorldMapOverlay.dbc", "DungeonEncounter.dbc", "Vehicle.dbc", "VehicleSeat.dbc", "VehicleUIIndicator.dbc", "VehicleUIIndSeat.dbc", "PetPersonality.dbc", "gtOCTRegenHP.dbc", "gtRegenHPPerSpt.dbc", "gtRegenMPPerSpt.dbc", "Lock.dbc"] as const;
 type WorldTableFile = (typeof WORLD_TABLE_FILES)[number];
 
 /**
@@ -63,6 +64,7 @@ export class WorldTables {
   readonly #mapDifficulties: Dbc;
   readonly #encounters: Dbc;
   readonly #vehicles: Dbc;
+  readonly #locks: Dbc;
   readonly #seats: Dbc;
   readonly #indicators: Dbc;
   readonly #indicatorSeats: Dbc;
@@ -99,6 +101,7 @@ export class WorldTables {
     this.#mapDifficulties = tables["MapDifficulty.dbc"];
     this.#encounters = tables["DungeonEncounter.dbc"];
     this.#vehicles = tables["Vehicle.dbc"];
+    this.#locks = tables["Lock.dbc"];
     this.#seats = tables["VehicleSeat.dbc"];
     this.#indicators = tables["VehicleUIIndicator.dbc"];
     this.#indicatorSeats = tables["VehicleUIIndSeat.dbc"];
@@ -356,6 +359,17 @@ export class WorldTables {
    * Vehicle.dbc (3.3.5a): 1 flags, 6-13 the seats' ids (VehicleSeat.dbc), 36 VehicleUIIndicatorID (Wow.exe
    * 0x749ed0 reads the seat at +0x18 + 4 * seat, 0x748810 the indicator at +0x90).
    */
+  /**
+   * Lock.dbc (3.3.5a, 33 fields): 1-8 Type, 9-16 Index, 17-24 Skill, 25-32 Action, the record
+   * CGGameObject_C::GetLockRec (Wow.exe 0x70ef30) takes from g_lockDB for a game object's lock property.
+   */
+  lock(id: number): LockRecord | undefined {
+    const row = this.#locks.row(id);
+    if (row === undefined) return undefined;
+    const eight = (base: number) => [0, 1, 2, 3, 4, 5, 6, 7].map((i) => this.#locks.u32(row, base + i));
+    return { type: eight(1), index: eight(9), skill: eight(17), action: eight(25) };
+  }
+
   vehicle(id: number): { flags: number; seats: number[]; uiIndicator: number } | undefined {
     const row = this.#vehicles.row(id);
     if (row === undefined) return undefined;

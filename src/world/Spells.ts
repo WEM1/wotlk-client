@@ -27,7 +27,7 @@ const SKILL_CATEGORY_CLASS = 7;
 export const ACTION_BUTTONS = 144;
 export const ACTION_TYPE = { spell: 0x00, macro: 0x40, item: 0x80 } as const;
 /** SpellCastTargets' flags (TARGET_FLAG_*): a unit, an item, a spot on the ground, an item in a trade. */
-export const TARGET_FLAG = { unit: 0x2, item: 0x10, destination: 0x40, tradeItem: 0x4000 } as const;
+export const TARGET_FLAG = { unit: 0x2, item: 0x10, destination: 0x40, gameObject: 0x800, tradeItem: 0x4000 } as const;
 /** The auto attack spell (FrameXML's IsAttackAction / IsAttackSpell). */
 export const AUTO_ATTACK = 6603;
 
@@ -369,6 +369,14 @@ export class Spells {
   }
 
   /** The aimed spell on a unit (SpellTargetUnit, 0x80dc00): TARGET_FLAG_UNIT and its GUID. */
+  /**
+   * A spell cast at a game object (TARGET_FLAG_GAMEOBJECT and its packed GUID): what Use (Wow.exe 0x7116c0)
+   * does with a lock's opening spell, CastSpell then Spell_C_HandleSpriteClick on the object.
+   */
+  castAtObject(id: number, guid: bigint): void {
+    this.#sendCast(id, (packet) => packet.u32(TARGET_FLAG.gameObject).packedGuid(guid));
+  }
+
   castOnUnit(guid: bigint): boolean {
     const aimed = this.targeting;
     if (!aimed) return false;

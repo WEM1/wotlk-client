@@ -12,7 +12,8 @@ import { Death } from "./Death.ts";
 import { Trainer } from "./Trainer.ts";
 import { Merchant } from "./Merchant.ts";
 import { Quests } from "./Quests.ts";
-import { Loot } from "./Loot.ts";
+import { formatText, Loot } from "./Loot.ts";
+import { GameObjects, type LockRecord } from "./GameObjects.ts";
 import { itemQualityColor } from "../data/WorldTables.ts";
 import { CHAT_MESSAGE_TYPES, OPCODES, UNIT_FIELDS as F } from "../generated/protocol.ts";
 import { inflateUpdateObject, parseUpdateObject, readPackedGuid, UPDATE_TYPE, type UpdateBlock } from "../net/UpdateObject.ts";
@@ -152,6 +153,10 @@ export class WorldClient {
   readonly combatLog = new CombatLog();
   readonly melee: Melee;
   readonly loot: Loot;
+  /** Game objects the player uses (chests): their templates and a right click on one (GameObjects.ts). */
+  readonly gameObjects: GameObjects;
+  /** Lock.dbc (set once the world tables are there). */
+  lockRecord: ((id: number) => LockRecord | undefined) | undefined;
   readonly lootRolls: LootRolls;
   readonly quests: Quests;
   readonly merchant: Merchant;
@@ -468,6 +473,26 @@ export class WorldClient {
       player: () => this.world.player.guid,
       playerInSight: (guid) => (this.world.objects.get(guid)?.type === TYPE_ID.player ? this.chat.nameOf(guid) : undefined),
       log: (message, error) => this.log(message, error),
+    });
+    this.gameObjects = new GameObjects({
+      session,
+      object: (guid) => this.world.objects.get(guid),
+      player: () => this.world.objects.get(this.world.player.guid),
+      playerDead: () => this.world.player.fields.get(F.UNIT_FIELD_HEALTH) === 0,
+      lock: (id) => this.lockRecord?.(id),
+      knownSpells: () => [...this.spells.known].flatMap((id) => {
+        const record = this.spells.records.get(id);
+        return record ? [{ id, effects: record.text.effects }] : [];
+      }),
+      // ObjectReaction(player): the object's reaction towards the player.
+      reaction: (faction) => this.reaction?.(this.world.player.fields.get(F.UNIT_FIELD_FACTIONTEMPLATE) ?? 0, faction),
+      closeLoot: () => this.loot.close(),
+      castAt: (spell, guid) => this.spells.castAtObject(spell, guid),
+      error: (name, ...args) => {
+        const format = this.text?.(name);
+        if (format) this.emit("UI_ERROR_MESSAGE", formatText(format, args));
+      },
+      spellName: (id) => this.spells.records.get(id)?.name,
     });
     // Group loot rolls (LootRolls.ts); the item's random property goes into its link's suffix field.
     this.lootRolls = new LootRolls({
@@ -1229,6 +1254,11 @@ export class WorldClient {
    */
   interact(guid: bigint, canAttack: boolean): void {
     const object = this.world.objects.get(guid);
+    // A game object: CGGameObject_C::OnRightClick (Wow.exe 0x711140).
+    if (object?.type === TYPE_ID.gameObject) {
+      this.gameObjects.rightClick(guid);
+      return;
+    }
     if (!object || (object.type !== TYPE_ID.unit && object.type !== TYPE_ID.player)) return;
     const dead = object.fields.get(F.UNIT_FIELD_HEALTH) === 0;
     if (dead) {
