@@ -1,6 +1,14 @@
-// The world session up to the character list: SMSG_AUTH_CHALLENGE → CMSG_AUTH_SESSION →
-// SMSG_AUTH_RESPONSE, then CMSG_CHAR_ENUM → SMSG_CHAR_ENUM. Ported from the old project
-// (WorldClient.connect, SessionProtocol.buildAddonBlock, CharacterProtocol.parseCharacterList).
+// The world session: the handshake (SMSG_AUTH_CHALLENGE, CMSG_AUTH_SESSION, SMSG_AUTH_RESPONSE with
+// any login queue), the character list, and from then on one reader that hands each packet to the
+// parts of the client that asked for its opcode.
+//
+//   SMSG_AUTH_CHALLENGE  u32 1, server seed[4], seeds for later[32]
+//   CMSG_AUTH_SESSION    build u32, login server u32, account name, login server type u32, client
+//                        seed[4], region u32, battlegroup u32, realm u32, DOS response u64,
+//                        digest = SHA1(NAME | 0u32 | client seed | server seed | session key)[20],
+//                        then the add-on block (buildAddonBlock)
+//   SMSG_AUTH_RESPONSE   result u8; AUTH_OK's long form has the expansion at byte 10; a queue
+//                        answer has the position at 11 (first, long form) or 1 (updates)
 
 import { OPCODES, RESPONSE_CODES } from "../generated/protocol.ts";
 import { CLIENT_BUILD } from "./AuthProtocol.ts";
@@ -50,43 +58,55 @@ export interface CharacterSummary {
   readonly equipment: readonly { readonly displayId: number; readonly inventoryType: number; readonly enchantVisual: number }[];
 }
 
-/** `SMSG_CHAR_ENUM`: AzerothCore `Player::BuildEnumData`, 19 equipment slots plus 4 bags. */
+/** Equipment slots in each character entry: 19 worn items and 4 bags. */
+const LISTED_SLOTS = 23;
+
+/**
+ * SMSG_CHAR_ENUM: a count (at most 10), then per character GUID u64, name, race, class, gender, skin,
+ * face, hair style, hair colour, facial hair and level as bytes, zone u32, map u32, x y z f32, guild
+ * u32, flags u32, customize flags u32, first login u8, pet display, level and family u32, and per
+ * slot display u32, inventory type u8, enchant visual u32 (AzerothCore Player::BuildEnumData).
+ */
 export function parseCharacterList(payload: Uint8Array): CharacterSummary[] {
   const reader = new PacketReader(payload);
   const count = reader.u8();
   if (count > 10) throw new RangeError(`Invalid character count ${count}`);
-  const characters: CharacterSummary[] = [];
-  for (let index = 0; index < count; index++) {
-    const fixed = {
-      guid: reader.u64(), name: reader.cString(),
-      race: reader.u8(), classId: reader.u8(), gender: reader.u8(),
-      skin: reader.u8(), face: reader.u8(), hairStyle: reader.u8(), hairColor: reader.u8(), facialHair: reader.u8(),
-      level: reader.u8(), zone: reader.u32(), map: reader.u32(),
-      x: reader.f32(), y: reader.f32(), z: reader.f32(),
-      guildId: reader.u32(), flags: reader.u32(), customizeFlags: reader.u32(),
-      firstLogin: reader.u8() !== 0,
-      petDisplayId: reader.u32(), petLevel: reader.u32(), petFamily: reader.u32(),
+  const byte = () => reader.u8();
+  const word = () => reader.u32();
+  const characters = Array.from({ length: count }, (): CharacterSummary => {
+    const guid = reader.u64();
+    const name = reader.cString();
+    const [race, classId, gender, skin, face, hairStyle, hairColor, facialHair, level] = Array.from({ length: 9 }, byte) as
+      [number, number, number, number, number, number, number, number, number];
+    const zone = word(), map = word();
+    const x = reader.f32(), y = reader.f32(), z = reader.f32();
+    const guildId = word(), flags = word(), customizeFlags = word();
+    const firstLogin = byte() !== 0;
+    const petDisplayId = word(), petLevel = word(), petFamily = word();
+    const equipment = Array.from({ length: LISTED_SLOTS }, () => {
+      const displayId = word();
+      const inventoryType = byte();
+      return { displayId, inventoryType, enchantVisual: word() };
+    });
+    return {
+      guid, name, race, classId, gender, skin, face, hairStyle, hairColor, facialHair, level, zone, map, x, y, z,
+      guildId, flags, customizeFlags, firstLogin, petDisplayId, petLevel, petFamily, equipment,
     };
-    const equipment = [];
-    for (let slot = 0; slot < 23; slot++) {
-      equipment.push({ displayId: reader.u32(), inventoryType: reader.u8(), enchantVisual: reader.u32() });
-    }
-    characters.push({ ...fixed, equipment });
-  }
+  });
   reader.assertFinished();
   return characters;
 }
 
 /**
- * The addon block at the end of `CMSG_AUTH_SESSION`: the plain length, then a zlib stream of
- * `count, addons…, lastBannedTimestamp`. An empty list is declared rather than left out: the server
- * throws on a missing block. zlib, not raw deflate — the server calls `uncompress()`.
+ * The add-on block that ends CMSG_AUTH_SESSION: the uncompressed size u32, then that data in zlib
+ * format (the server calls uncompress()): an add-on count u32 of 0 and a last-banned time u32 of 0.
+ * The block must be there even when empty; the server fails the session without it.
  */
 export async function buildAddonBlock(): Promise<Uint8Array> {
-  const plain = new PacketWriter().u32(0).u32(0).toUint8Array();
-  const stream = new Blob([plain.slice()]).stream().pipeThrough(new CompressionStream("deflate"));
-  const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
-  return new PacketWriter().u32(plain.byteLength).bytes(compressed).toUint8Array();
+  const plain = new Uint8Array(8);
+  const zlib = new Blob([plain]).stream().pipeThrough(new CompressionStream("deflate"));
+  const packed = new Uint8Array(await new Response(zlib).arrayBuffer());
+  return new PacketWriter().u32(plain.byteLength).bytes(packed).toUint8Array();
 }
 
 export interface WorldLogin {
@@ -133,53 +153,34 @@ export class WorldSession {
   /** Authenticates on the worldserver; resolves once the realm lets the session in (after any queue). */
   static async open(stream: ByteStream, login: WorldLogin, onQueue?: (position: number) => void): Promise<WorldSession> {
     const connection = new WorldConnection(stream);
-    const next = async (opcode: number) => {
-      while (true) {
-        const packet = await connection.read();
-        if (packet.opcode === opcode) return packet;
-      }
-    };
-    const challengePacket = await connection.read();
-    if (challengePacket.opcode !== OPCODES.SMSG_AUTH_CHALLENGE) throw new Error("The worldserver did not send SMSG_AUTH_CHALLENGE");
-    const challenge = new PacketReader(challengePacket.payload);
+    const first = await connection.read();
+    if (first.opcode !== OPCODES.SMSG_AUTH_CHALLENGE) throw new Error("The worldserver did not send SMSG_AUTH_CHALLENGE");
+    const challenge = new PacketReader(first.payload);
     challenge.u32();
     const serverSeed = challenge.bytes(4);
     challenge.bytes(32);
     challenge.assertFinished();
 
-    const localSeed = globalThis.crypto.getRandomValues(new Uint8Array(4));
-    const digest = sha1Of(encoder.encode(login.username), new Uint8Array(4), localSeed, serverSeed, login.sessionKey);
-    const payload = new PacketWriter()
-      .u32(CLIENT_BUILD)
-      .u32(0) // login server id
-      .cString(login.username)
-      .u32(0) // login server type
-      .bytes(localSeed)
-      .u32(0) // region id
-      .u32(0) // battlegroup id
-      .u32(login.realmId)
-      .u64(0n) // DOS response
-      .bytes(digest)
-      .bytes(await buildAddonBlock())
-      .toUint8Array();
-    connection.send(OPCODES.CMSG_AUTH_SESSION, payload);
+    const clientSeed = globalThis.crypto.getRandomValues(new Uint8Array(4));
+    const proof = sha1Of(encoder.encode(login.username), new Uint8Array(4), clientSeed, serverSeed, login.sessionKey);
+    const authSession = new PacketWriter().u32(CLIENT_BUILD).u32(0).cString(login.username).u32(0).bytes(clientSeed)
+      .u32(0).u32(0).u32(login.realmId).u64(0n).bytes(proof).bytes(await buildAddonBlock());
+    connection.send(OPCODES.CMSG_AUTH_SESSION, authSession.toUint8Array());
     connection.enableEncryption(login.sessionKey);
 
     let expansion: number | undefined;
     try {
-      while (true) {
-        const response = await next(OPCODES.SMSG_AUTH_RESPONSE);
-        const code = response.payload[0]!;
-        if (code === RESPONSE_CODES.AUTH_OK) {
-          if (response.payload.byteLength >= 11) expansion = response.payload[10]!;
+      for (;;) {
+        const { opcode, payload } = await connection.read();
+        if (opcode !== OPCODES.SMSG_AUTH_RESPONSE) continue; // nothing else matters before the answer
+        const result = payload[0]!;
+        if (result === RESPONSE_CODES.AUTH_OK) {
+          expansion = payload.byteLength > 10 ? payload[10] : undefined;
           break;
         }
-        if (code !== RESPONSE_CODES.AUTH_WAIT_QUEUE) throw new WorldAuthError(code);
-        // The long form (first answer) carries the position at 11, later queue updates at 1.
-        const at = response.payload.byteLength >= 15 ? 11 : 1;
-        if (response.payload.byteLength >= at + 4) {
-          onQueue?.(new DataView(response.payload.buffer, response.payload.byteOffset + at, 4).getUint32(0, true));
-        }
+        if (result !== RESPONSE_CODES.AUTH_WAIT_QUEUE) throw new WorldAuthError(result);
+        const at = payload.byteLength >= 15 ? 11 : 1;
+        if (payload.byteLength >= at + 4) onQueue?.(new PacketReader(payload.subarray(at, at + 4)).u32());
       }
     } catch (error) {
       connection.close();
@@ -284,37 +285,29 @@ export class WorldSession {
     this.#end(new Error("closed by the client"), false);
   }
 
-  /** One reader for the session's lifetime (the header cipher is a stream), and the keepalive. */
+  /** The keepalive, and one reader for the session's lifetime (the header ciphers are streams). */
   #start(): void {
     this.#pingTimer = setInterval(() => this.#ping(), PING_INTERVAL_MS);
-    void (async () => {
-      try {
-        while (!this.#closed) {
-          const packet = await this.#connection.read();
-          if (packet.opcode === OPCODES.SMSG_PONG) this.#latency = Math.round(performance.now() - this.#pingSentAt);
-          for (const observe of this.packetObservers) observe("in", packet.opcode, packet.payload);
-          const ordered = this.#inOrder.get(packet.opcode);
-          if (ordered) {
-            try {
-              await ordered(packet);
-            } catch (error) {
-              this.onHandlerError?.(packet.opcode, error);
-            }
-          }
-          for (const handler of [...this.#handlers.get(packet.opcode) ?? []]) {
-            try {
-              handler(packet);
-            } catch (error) {
-              this.onHandlerError?.(packet.opcode, error);
-            }
-          }
-          const waiter = this.#waiters.get(packet.opcode)?.shift();
-          waiter?.resolve(packet);
-        }
-      } catch (error) {
-        this.#end(error instanceof Error ? error : new Error(String(error)), true);
-      }
-    })();
+    this.#readLoop().catch((error: unknown) => this.#end(error instanceof Error ? error : new Error(String(error)), true));
+  }
+
+  async #readLoop(): Promise<void> {
+    while (!this.#closed) await this.#dispatch(await this.#connection.read());
+  }
+
+  /** The in-order handler first (awaited), then the plain handlers, then the oldest waiter. */
+  async #dispatch(packet: WorldPacket): Promise<void> {
+    const { opcode, payload } = packet;
+    if (opcode === OPCODES.SMSG_PONG) this.#latency = Math.round(performance.now() - this.#pingSentAt);
+    this.packetObservers.forEach((observe) => observe("in", opcode, payload));
+    const reportError = (error: unknown) => this.onHandlerError?.(opcode, error);
+    const ordered = this.#inOrder.get(opcode);
+    if (ordered) await ordered(packet).catch(reportError);
+    // The plain handlers run one after another with nothing in between, as they are synchronous.
+    for (const handler of [...this.#handlers.get(opcode) ?? []]) {
+      try { handler(packet); } catch (error) { reportError(error); }
+    }
+    this.#waiters.get(opcode)?.shift()?.resolve(packet);
   }
 
   #ping(): void {

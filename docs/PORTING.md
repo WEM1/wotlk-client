@@ -21,6 +21,19 @@ only after the review in [SPEC-M1.md §6](SPEC-M1.md). Every part that did is li
 | `src/lua/Lua.ts` | — | New typed API over the same C exports, replacing the old fengari-shaped facade (`LuaApi.ts`, `LuaShapes.ts`). |
 | `src/ui/Xml.ts` | — | New XML parser for interface files; parses every GlueXML file of both locales. |
 
+## Rewritten (1 Dec 2026)
+
+These ported files were replaced by new implementations with the same interfaces. Each new version was
+checked against the old one on the same inputs before the old code went: SHA-1 and HMAC-SHA1 against
+node:crypto at every block boundary; SRP6 (A, M1, M2, session key) on 300 random logins; the logon
+challenge and proof packets, the header ciphers, the world packet framing (small and large headers),
+the character list and the add-on block byte for byte; the byte queue against a model on random splits.
+
+`src/net/Sha1.ts`, `Srp6.ts`, `AuthProtocol.ts`, `PacketReader.ts`, `PacketWriter.ts`, `ByteStream.ts`,
+`WorldConnection.ts`; in `WorldSession.ts` the handshake, `parseCharacterList`, `buildAddonBlock` and
+the read loop; `src/lua/LuaWasm.ts`; `src/locale/ClientLocale.ts`. Still as taken: `tools/lua-wasm/`
+and `src/lua/lua51.wasm` (rebuilding needs wasi-sdk 34.0).
+
 ## Reviewed and not taken
 
 | Old path | Why not |

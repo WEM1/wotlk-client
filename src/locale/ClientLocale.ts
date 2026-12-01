@@ -1,17 +1,16 @@
-// The client locales this project supports, and how each maps onto WoW's own data.
+// The client locales wotlk-client runs in, and the DBC string slot each one fills.
 //
-// Owner decision (docs/SPEC-M1.md §2): enGB and deDE only. An unset or unknown locale is an error;
-// there is no fallback language anywhere in the project.
+// The owner chose enGB and deDE only (docs/SPEC-M1.md §2). A missing or other locale is an error:
+// the project has no fallback language.
 
-/** The installed client's two locale MPQ chains (`Data\enGB`, `Data\deDE`). */
+/** The two locale MPQ chains of the installed client (`Data\enGB`, `Data\deDE`). */
 export const CLIENT_LOCALES = Object.freeze(["enGB", "deDE"] as const);
 export type ClientLocale = (typeof CLIENT_LOCALES)[number];
 
 /**
- * The DBC string slot each locale's files fill, in the 3.3.5a slot order (enUS 0, koKR 1, frFR 2,
- * deDE 3, …). Measured on the installed client (18 Nov 2026): the enGB chain's `AreaTable.dbc` fills
- * only the enUS slot (2,307 of 2,307 rows), the deDE chain's only the deDE slot. AzerothCore also
- * maps enGB to enUS.
+ * The column of a DBC string field a locale's files fill (3.3.5a order: enUS 0, koKR 1, frFR 2,
+ * deDE 3, …). Measured on the installed client on 18 Nov 2026: the enGB chain fills only the enUS
+ * column of `AreaTable.dbc`, the deDE chain only the deDE one. AzerothCore treats enGB as enUS too.
  */
 export const DBC_SLOT: Readonly<Record<ClientLocale, number>> = Object.freeze({ enGB: 0, deDE: 3 });
 
@@ -19,15 +18,16 @@ export class UnsupportedLocaleError extends Error {
   override name = "UnsupportedLocaleError";
 }
 
+const SUPPORTED: ReadonlySet<string> = new Set(CLIENT_LOCALES);
+
 export function isClientLocale(value: unknown): value is ClientLocale {
-  return typeof value === "string" && (CLIENT_LOCALES as readonly string[]).includes(value);
+  return typeof value === "string" && SUPPORTED.has(value);
 }
 
-/** `value` as a client locale, or an error naming `source` (an env variable, a URL part, …). */
+/** `value` as a client locale; else an error that names where it came from (`source`). */
 export function requireClientLocale(value: string | undefined | null, source: string): ClientLocale {
-  const trimmed = value?.trim();
-  if (isClientLocale(trimmed)) return trimmed;
-  throw new UnsupportedLocaleError(trimmed
-    ? `${source} must be enGB or deDE, not ${trimmed}.`
-    : `${source} must be enGB or deDE but is not set.`);
+  const locale = (value ?? "").trim();
+  if (isClientLocale(locale)) return locale;
+  const found = locale === "" ? "is not set" : `not ${locale}`;
+  throw new UnsupportedLocaleError(`${source} must be enGB or deDE${locale === "" ? " but " : ", "}${found}.`);
 }

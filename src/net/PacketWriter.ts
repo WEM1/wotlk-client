@@ -1,90 +1,99 @@
-// Little-endian packet writing. Ported from the old project (src/protocol/PacketWriter.ts).
+// Building a packet body: little-endian numbers, NUL-terminated UTF-8 strings and packed GUIDs, into
+// a buffer that doubles when it fills. Each method returns the writer, so calls chain.
 
-const encoder = new TextEncoder();
-const MAX_U64 = 0xffff_ffff_ffff_ffffn;
+const utf8 = new TextEncoder();
+const U64_MAX = (1n << 64n) - 1n;
 
 export class PacketWriter {
-  #bytes = new Uint8Array(64);
-  #length = 0;
+  #buffer = new Uint8Array(64);
+  #view = new DataView(this.#buffer.buffer);
+  #size = 0;
 
-  get length(): number {
-    return this.#length;
-  }
+  /** Bytes written so far. */
+  get length(): number { return this.#size; }
 
-  #reserve(count: number): number {
-    const at = this.#length;
-    if (at + count > this.#bytes.byteLength) {
-      const grown = new Uint8Array(Math.max(this.#bytes.byteLength * 2, at + count));
-      grown.set(this.#bytes.subarray(0, at));
-      this.#bytes = grown;
+  /** Makes room for `count` more bytes and answers where they go. The buffer may be replaced. */
+  #grow(count: number): number {
+    const start = this.#size;
+    const needed = start + count;
+    if (needed > this.#buffer.byteLength) {
+      let capacity = this.#buffer.byteLength;
+      while (capacity < needed) capacity *= 2;
+      const larger = new Uint8Array(capacity);
+      larger.set(this.#buffer.subarray(0, start));
+      this.#buffer = larger;
+      this.#view = new DataView(larger.buffer);
     }
-    this.#length += count;
-    return at;
+    this.#size = needed;
+    return start;
   }
 
-  #view(at: number, count: number): DataView {
-    return new DataView(this.#bytes.buffer, this.#bytes.byteOffset + at, count);
-  }
-
-  // `#reserve` may replace `#bytes`, so it runs before `#bytes` is read: `this.#bytes[this.#reserve(1)]`
-  // would evaluate the old array first and write into it.
   u8(value: number): this {
-    const at = this.#reserve(1);
-    this.#bytes[at] = value & 0xff;
+    const at = this.#grow(1);
+    this.#view.setUint8(at, value & 0xff);
     return this;
   }
 
   u16(value: number): this {
-    this.#view(this.#reserve(2), 2).setUint16(0, value, true);
+    const at = this.#grow(2);
+    this.#view.setUint16(at, value, true);
     return this;
   }
 
   u32(value: number): this {
-    this.#view(this.#reserve(4), 4).setUint32(0, value, true);
+    const at = this.#grow(4);
+    this.#view.setUint32(at, value, true);
     return this;
   }
 
   i32(value: number): this {
-    this.#view(this.#reserve(4), 4).setInt32(0, value, true);
+    const at = this.#grow(4);
+    this.#view.setInt32(at, value, true);
     return this;
   }
 
   u64(value: bigint): this {
-    if (value < 0n || value > MAX_U64) throw new RangeError("u64 is outside the unsigned 64-bit range");
-    this.#view(this.#reserve(8), 8).setBigUint64(0, value, true);
+    if (value < 0n || value > U64_MAX) throw new RangeError("u64 is outside the unsigned 64-bit range");
+    const at = this.#grow(8);
+    this.#view.setBigUint64(at, value, true);
     return this;
   }
 
   f32(value: number): this {
-    this.#view(this.#reserve(4), 4).setFloat32(0, value, true);
+    const at = this.#grow(4);
+    this.#view.setFloat32(at, value, true);
     return this;
   }
 
-  /** A packed GUID: a mask of the non-zero bytes, then those bytes, low to high. */
+  /** A mask with one bit per non-zero byte of the GUID, then those bytes, lowest first. */
   packedGuid(value: bigint): this {
+    const present: number[] = [];
     let mask = 0;
-    const bytes: number[] = [];
     for (let index = 0; index < 8; index++) {
-      const byte = Number((value >> BigInt(index * 8)) & 0xffn);
-      if (byte !== 0) { mask |= 1 << index; bytes.push(byte); }
+      const byte = Number((value >> BigInt(8 * index)) & 0xffn);
+      if (byte === 0) continue;
+      mask |= 1 << index;
+      present.push(byte);
     }
     this.u8(mask);
-    for (const byte of bytes) this.u8(byte);
+    present.forEach((byte) => this.u8(byte));
     return this;
   }
 
   bytes(value: Uint8Array): this {
-    const at = this.#reserve(value.byteLength);
-    this.#bytes.set(value, at);
+    const at = this.#grow(value.byteLength);
+    this.#buffer.set(value, at);
     return this;
   }
 
   cString(value: string): this {
     if (value.includes("\0")) throw new TypeError("A C string cannot contain a null byte");
-    return this.bytes(encoder.encode(value)).u8(0);
+    this.bytes(utf8.encode(value));
+    return this.u8(0);
   }
 
+  /** A copy of what was written. */
   toUint8Array(): Uint8Array {
-    return this.#bytes.slice(0, this.#length);
+    return this.#buffer.slice(0, this.#size);
   }
 }

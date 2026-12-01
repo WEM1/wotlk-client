@@ -1,11 +1,21 @@
-// SRP6 as the 3.3.5a client and AzerothCore's authserver run it. Ported from the old project
-// (src/auth/Srp6.ts); hashing is synchronous here (plain SHA-1, see Sha1.ts).
+// SRP6 as the 3.3.5a client logs in to an authserver: the server's fixed 256-bit prime N and
+// generator g = 7, multiplier k = 3, SHA-1 throughout, every number little-endian on the wire.
+//
+//   x  = H(salt | H(USER ":" PASS))           v = g^x mod N   (the verifier the server stores)
+//   A  = g^a mod N                            u = H(A | B)
+//   S  = (B - k·v)^(a + u·x) mod N            K = interleaved hash of S (sessionKeyFromSecret)
+//   M1 = H(H(N) xor H(g) | H(USER) | salt | A | B | K)        M2 = H(A | M1 | K)
+//
+// The account name and password are upper-cased in the ASCII range only, as the client does.
 
 import { sha1Of } from "./Sha1.ts";
 
-const encoder = new TextEncoder();
+const ascii = new TextEncoder();
+
 export const WOW_N = 0x894b645e89e1535bbdad5b8b290650530801b18ebfbf5e8fab3c82872a3e9bb7n;
 export const WOW_G = 7n;
+const K = 3n;
+const KEY_BYTES = 32;
 
 export interface SrpChallenge {
   readonly B: Uint8Array;
@@ -21,117 +31,112 @@ export interface SrpProof {
   readonly sessionKey: Uint8Array;
 }
 
-/** The client upper-cases account names and passwords in the ASCII range only. */
+/** a-z to A-Z, nothing else. */
 export function uppercaseBasicLatin(value: string): string {
-  return value.replace(/[a-z]/g, (character) => character.toUpperCase());
+  let out = "";
+  for (const character of value) out += character >= "a" && character <= "z" ? character.toUpperCase() : character;
+  return out;
 }
 
+/** The unsigned integer whose least significant byte comes first. */
 export function littleEndianToBigInt(bytes: Uint8Array): bigint {
-  let value = 0n;
-  for (let index = bytes.byteLength - 1; index >= 0; index--) value = (value << 8n) | BigInt(bytes[index]!);
-  return value;
+  let hex = "";
+  for (let index = bytes.byteLength - 1; index >= 0; index--) hex += bytes[index]!.toString(16).padStart(2, "0");
+  return hex === "" ? 0n : BigInt(`0x${hex}`);
 }
 
+/** `value` as exactly `length` little-endian bytes; a RangeError when it is negative or too large. */
 export function bigIntToLittleEndian(value: bigint, length: number): Uint8Array {
   if (value < 0n) throw new RangeError("Cannot encode a negative bigint");
-  const output = new Uint8Array(length);
-  let remaining = value;
+  const hex = value.toString(16);
+  if (hex.length > length * 2 && value !== 0n) throw new RangeError(`Bigint does not fit in ${length} bytes`);
+  const padded = hex.padStart(length * 2, "0");
+  const bytes = new Uint8Array(length);
   for (let index = 0; index < length; index++) {
-    output[index] = Number(remaining & 0xffn);
-    remaining >>= 8n;
+    const at = padded.length - 2 * (index + 1);
+    bytes[index] = parseInt(padded.slice(at, at + 2), 16);
   }
-  if (remaining !== 0n) throw new RangeError(`Bigint does not fit in ${length} bytes`);
-  return output;
+  return bytes;
 }
 
+/** base^exponent mod modulus, by squaring from the exponent's top bit down. */
 export function modPow(base: bigint, exponent: bigint, modulus: bigint): bigint {
   if (modulus <= 0n || exponent < 0n) throw new RangeError("Invalid modular exponentiation");
-  let result = 1n;
-  let factor = ((base % modulus) + modulus) % modulus;
-  let power = exponent;
-  while (power > 0n) {
-    if (power & 1n) result = (result * factor) % modulus;
-    factor = (factor * factor) % modulus;
-    power >>= 1n;
+  const reduced = ((base % modulus) + modulus) % modulus;
+  let result = 1n % modulus;
+  for (const bit of exponent.toString(2)) {
+    result = (result * result) % modulus;
+    if (bit === "1") result = (result * reduced) % modulus;
   }
-  return result;
+  return exponent === 0n ? 1n % modulus : result;
 }
 
-/** WoW's session-key derivation from the 32-byte shared secret (SHA1_Interleave). */
+/**
+ * The 40-byte session key from the 32-byte secret S: leading zero bytes are dropped (an even number of
+ * them, so the halves stay aligned), the even- and odd-indexed bytes of the rest are hashed apart, and
+ * the two digests are woven together byte by byte.
+ */
 export function sessionKeyFromSecret(secret: Uint8Array): Uint8Array {
-  if (secret.byteLength !== 32) throw new RangeError("WoW SRP secret must be 32 bytes");
-  const even = new Uint8Array(16);
-  const odd = new Uint8Array(16);
-  for (let index = 0; index < 16; index++) {
-    even[index] = secret[index * 2]!;
-    odd[index] = secret[index * 2 + 1]!;
-  }
-  let first = 0;
-  while (first < secret.byteLength && secret[first] === 0) first++;
-  if (first & 1) first++;
-  const halfOffset = first / 2;
-  const evenHash = sha1Of(even.subarray(halfOffset));
-  const oddHash = sha1Of(odd.subarray(halfOffset));
-  const key = new Uint8Array(40);
-  for (let index = 0; index < 20; index++) {
-    key[index * 2] = evenHash[index]!;
-    key[index * 2 + 1] = oddHash[index]!;
-  }
+  if (secret.byteLength !== KEY_BYTES) throw new RangeError("WoW SRP secret must be 32 bytes");
+  let skip = secret.findIndex((byte) => byte !== 0);
+  if (skip < 0) skip = KEY_BYTES;
+  skip += skip % 2;
+  const rest = secret.subarray(skip);
+  const half = (parity: number) => rest.filter((_byte, index) => index % 2 === parity);
+  const [evenDigest, oddDigest] = [sha1Of(half(0)), sha1Of(half(1))];
+  const key = new Uint8Array(2 * evenDigest.byteLength);
+  evenDigest.forEach((byte, index) => { key[2 * index] = byte; key[2 * index + 1] = oddDigest[index]!; });
   return key;
 }
 
-/** `x = SHA1(salt, SHA1(USER:PASS))` as a little-endian integer. */
+/** x = H(salt | H(USER:PASS)) as a little-endian integer. */
 export function srpPrivateX(username: string, password: string, salt: Uint8Array): bigint {
-  const identity = sha1Of(encoder.encode(`${uppercaseBasicLatin(username)}:${uppercaseBasicLatin(password)}`));
-  return littleEndianToBigInt(sha1Of(salt, identity));
+  const credentials = ascii.encode(`${uppercaseBasicLatin(username)}:${uppercaseBasicLatin(password)}`);
+  return littleEndianToBigInt(sha1Of(salt, sha1Of(credentials)));
 }
 
-/** The verifier AzerothCore stores in `account.verifier` (32 bytes, little-endian). */
+/** The verifier AzerothCore keeps in `account.verifier`: g^x mod N, 32 bytes little-endian. */
 export function srpVerifier(username: string, password: string, salt: Uint8Array): Uint8Array {
-  return bigIntToLittleEndian(modPow(WOW_G, srpPrivateX(username, password, salt), WOW_N), 32);
+  return bigIntToLittleEndian(modPow(WOW_G, srpPrivateX(username, password, salt), WOW_N), KEY_BYTES);
 }
 
+/** A, M1, the expected M2 and the session key for a challenge; `privateKey` is a (19 random bytes by default). */
 export function computeSrpProof(
   usernameInput: string,
   passwordInput: string,
   challenge: SrpChallenge,
   privateKey: Uint8Array = globalThis.crypto.getRandomValues(new Uint8Array(19)),
 ): SrpProof {
-  const username = uppercaseBasicLatin(usernameInput);
-  const N = littleEndianToBigInt(challenge.N);
-  const g = littleEndianToBigInt(challenge.g);
-  const B = littleEndianToBigInt(challenge.B);
-
-  if (challenge.N.byteLength !== 32 || N !== WOW_N || challenge.g.byteLength !== 1 || g !== WOW_G) {
+  const { B: serverB, g: generator, N: prime, salt } = challenge;
+  const N = littleEndianToBigInt(prime);
+  const g = littleEndianToBigInt(generator);
+  if (prime.byteLength !== KEY_BYTES || N !== WOW_N || generator.byteLength !== 1 || g !== WOW_G) {
     throw new Error("Authserver supplied unsupported SRP6 parameters");
   }
-  if (challenge.B.byteLength !== 32 || B % N === 0n || challenge.salt.byteLength !== 32) {
+  const B = littleEndianToBigInt(serverB);
+  if (serverB.byteLength !== KEY_BYTES || B % N === 0n || salt.byteLength !== KEY_BYTES) {
     throw new Error("Authserver supplied an invalid SRP6 challenge");
   }
-
   const a = littleEndianToBigInt(privateKey);
   if (a === 0n) throw new Error("SRP6 private key cannot be zero");
 
-  const x = srpPrivateX(username, passwordInput, challenge.salt);
-  const A = bigIntToLittleEndian(modPow(g, a, N), 32);
-  const u = littleEndianToBigInt(sha1Of(A, challenge.B));
+  const user = uppercaseBasicLatin(usernameInput);
+  const A = bigIntToLittleEndian(modPow(g, a, N), KEY_BYTES);
+  const u = littleEndianToBigInt(sha1Of(A, serverB));
   if (u === 0n) throw new Error("SRP6 scrambling parameter cannot be zero");
+  const x = srpPrivateX(user, passwordInput, salt);
+  const base = (((B - K * modPow(g, x, N)) % N) + N) % N;
+  const sessionKey = sessionKeyFromSecret(bigIntToLittleEndian(modPow(base, a + u * x, N), KEY_BYTES));
 
-  const verifier = modPow(g, x, N);
-  const base = ((B - 3n * verifier) % N + N) % N;
-  const sessionKey = sessionKeyFromSecret(bigIntToLittleEndian(modPow(base, a + u * x, N), 32));
-
-  const nHash = sha1Of(challenge.N);
-  const gHash = sha1Of(challenge.g);
-  const ngHash = nHash.map((value, index) => value ^ gHash[index]!);
-  const M1 = sha1Of(ngHash, sha1Of(encoder.encode(username)), challenge.salt, A, challenge.B, sessionKey);
-  const M2 = sha1Of(A, M1, sessionKey);
-  return { A, M1, M2, sessionKey };
+  const hashN = sha1Of(prime);
+  const hashG = sha1Of(generator);
+  for (let index = 0; index < hashN.byteLength; index++) hashN[index] = hashN[index]! ^ hashG[index]!;
+  const M1 = sha1Of(hashN, sha1Of(ascii.encode(user)), salt, A, serverB, sessionKey);
+  return { A, M1, M2: sha1Of(A, M1, sessionKey), sessionKey };
 }
 
+/** Byte-wise equality that looks at every byte (for the server's proof). */
 export function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
   if (left.byteLength !== right.byteLength) return false;
-  let difference = 0;
-  for (let index = 0; index < left.byteLength; index++) difference |= left[index]! ^ right[index]!;
-  return difference === 0;
+  return left.reduce((difference, byte, index) => difference | (byte ^ right[index]!), 0) === 0;
 }

@@ -1,13 +1,14 @@
 /**
- * PUC Lua 5.1.5 compiled to WebAssembly (`lua51.wasm`, built by `tools/lua-wasm/build.mjs`, manifest
- * `tools/lua-wasm/BUILD.json`). Ported from the old project (src/browser/lua/LuaWasm.ts).
+ * Loads `lua51.wasm`: PUC Lua 5.1.5 built for WebAssembly by `tools/lua-wasm/build.mjs` (recorded in
+ * `tools/lua-wasm/BUILD.json`).
  *
- * One module instance per JS realm serves every Lua state. It is instantiated once at import (top-level
- * `await`), so the API above it (`Lua.ts`) is synchronous. In a browser the file is fetched next to
- * this module (Vite emits it as an asset); under Node it is read from disk.
+ * The module is instantiated once, when this file is first imported (a top-level `await`), and every
+ * Lua state lives in its one linear memory, so `Lua.ts` above it can stay synchronous. The browser
+ * fetches the file from beside this module (Vite ships it as an asset); Node reads it from disk.
  *
- * The WASI imports are local stubs: the clock works, `fd_write` goes to the console, everything else
- * answers EBADF/ENOSYS/ENOTCAPABLE.
+ * The module was built against WASI, but the client gives it no files, no environment and no
+ * processes: only the clocks, and writes to stdout and stderr (which go to the console). Every other
+ * WASI call fails with the matching error number.
  */
 
 export interface LuaWasmExports {
@@ -16,127 +17,143 @@ export interface LuaWasmExports {
   [name: string]: unknown;
 }
 
-/** What loading cost (bytes and milliseconds), for the load measurement. */
+/** Size and timings of the load (shown by the load measurement). */
 export const luaWasmLoad = { url: "", bytes: 0, compileMs: 0, instantiateMs: 0 };
 
-const EBADF = 8;
-const ENOSYS = 52;
-const ENOTCAPABLE = 76;
+/** WASI error numbers. */
+const WASI = { badFile: 8, notSupported: 52, notCapable: 76 } as const;
+/** WASI clock ids: 0 the wall clock; the others (monotonic, process and thread time) use performance.now(). */
+const REALTIME_CLOCK = 0;
 
-let memory: WebAssembly.Memory | undefined;
-let buffer: ArrayBuffer | undefined;
-let bytes = new Uint8Array(0);
-let data = new DataView(new ArrayBuffer(0));
+/** The current views of the module's memory; a `memory.grow` replaces the buffer, so they are renewed. */
+const heap = {
+  memory: undefined as WebAssembly.Memory | undefined,
+  buffer: undefined as ArrayBuffer | undefined,
+  bytes: new Uint8Array(0),
+  view: new DataView(new ArrayBuffer(0)),
+};
 
-/** The linear memory as bytes; re-opened when `memory.grow` detached the previous buffer. */
+function refresh(): void {
+  const current = heap.memory!.buffer as ArrayBuffer;
+  if (current === heap.buffer) return;
+  heap.buffer = current;
+  heap.bytes = new Uint8Array(current);
+  heap.view = new DataView(current);
+}
+
+/** The module's memory as bytes (valid until the next call into Lua that may grow it). */
 export function luaHeap(): Uint8Array {
-  if (memory!.buffer !== buffer) {
-    buffer = memory!.buffer as ArrayBuffer;
-    bytes = new Uint8Array(buffer);
-    data = new DataView(buffer);
-  }
-  return bytes;
+  refresh();
+  return heap.bytes;
 }
 
-/** The linear memory as a DataView (same freshness rule as {@link luaHeap}). */
+/** The module's memory as a DataView (same lifetime as {@link luaHeap}). */
 export function luaView(): DataView {
-  luaHeap();
-  return data;
+  refresh();
+  return heap.view;
 }
 
-/** The host-call dispatcher `LuaApi.ts` installs: (state pointer, function index) → result count, or −1. */
-let hostCall: (state: number, index: number) => number = () => {
+/** Answers the C side's calls into JavaScript: (state, function index) → number of results, or −1. */
+let dispatchHostCall: (state: number, index: number) => number = () => {
   throw new Error("lua51.wasm: no host-call dispatcher installed");
 };
+
+/** Installs the host-call dispatcher (Lua.ts does, once). */
 export function setLuaHostCall(dispatch: (state: number, index: number) => number): void {
-  hostCall = dispatch;
+  dispatchHostCall = dispatch;
 }
 
-const consoleDecoder = new TextDecoder();
-const wasi = {
-  environ_get: () => 0,
-  environ_sizes_get: (countPtr: number, sizePtr: number) => {
-    luaView().setUint32(countPtr, 0, true);
-    data.setUint32(sizePtr, 0, true);
-    return 0;
-  },
-  clock_time_get: (id: number, _precision: bigint, timePtr: number) => {
-    // 0 realtime; 1 monotonic; 2/3 process/thread CPU time (os.clock) — performance.now(), as fengari's os.clock.
-    const nanoseconds = id === 0 ? BigInt(Date.now()) * 1_000_000n : BigInt(Math.round(performance.now() * 1e6));
-    luaView().setBigUint64(timePtr, nanoseconds, true);
-    return 0;
-  },
-  fd_close: () => EBADF,
-  fd_fdstat_get: (fd: number, ptr: number) => {
-    if (fd > 2) return EBADF;
-    const view = luaView();
-    for (let at = 0; at < 24; at++) view.setUint8(ptr + at, 0);
-    view.setUint8(ptr, 2); // character device
-    view.setBigUint64(ptr + 8, 0xffffffffn, true);
-    view.setBigUint64(ptr + 16, 0xffffffffn, true);
-    return 0;
-  },
-  fd_fdstat_set_flags: () => ENOSYS,
-  fd_prestat_get: () => EBADF,
-  fd_prestat_dir_name: () => EBADF,
-  fd_read: () => EBADF,
-  fd_renumber: () => EBADF,
-  fd_seek: () => EBADF,
-  fd_write: (fd: number, iovs: number, count: number, writtenPtr: number) => {
-    const view = luaView();
-    let text = "";
-    let total = 0;
-    for (let index = 0; index < count; index++) {
-      const ptr = view.getUint32(iovs + index * 8, true);
-      const length = view.getUint32(iovs + index * 8 + 4, true);
-      text += consoleDecoder.decode(bytes.subarray(ptr, ptr + length));
-      total += length;
-    }
-    (fd === 2 ? console.error : console.log)(`[lua51.wasm] ${text}`);
-    view.setUint32(writtenPtr, total, true);
-    return 0;
-  },
-  path_open: () => ENOTCAPABLE,
-  proc_exit: (code: number) => {
-    throw new Error(`lua51.wasm called proc_exit(${code}) (Lua panic)`);
-  },
-};
+const consoleText = new TextDecoder();
 
-async function wasmBytes(url: URL): Promise<Uint8Array> {
-  if (url.protocol === "file:") {
-    const nodeProcess = (globalThis as { process?: { getBuiltinModule?: (name: string) => unknown } }).process;
-    const fs = nodeProcess?.getBuiltinModule?.("node:fs") as { readFileSync(path: URL): Uint8Array; existsSync(path: URL): boolean } | undefined;
-    if (!fs) throw new Error("lua51.wasm: a file: URL outside Node");
-    return fs.readFileSync(url);
-  }
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`lua51.wasm: ${response.status} for ${url.href}`);
-  return new Uint8Array(await response.arrayBuffer());
-}
-
-async function instantiate(): Promise<LuaWasmExports> {
-  const url = new URL("./lua51.wasm", import.meta.url);
-  luaWasmLoad.url = url.href;
-  const source = await wasmBytes(url);
-  luaWasmLoad.bytes = source.length;
-  let started = performance.now();
-  const module = await WebAssembly.compile(source as BufferSource);
-  luaWasmLoad.compileMs = performance.now() - started;
-  started = performance.now();
-  const instance = await WebAssembly.instantiate(module, {
-    env: {
-      wl_host_call: (state: number, index: number) => hostCall(state, index),
-      wl_tz_offset: (seconds: number) => -new Date(seconds * 1000).getTimezoneOffset() * 60,
+function wasiImports(): Record<string, (...args: never[]) => number> {
+  const fail = (code: number) => () => code;
+  return {
+    environ_get: () => 0,
+    environ_sizes_get: (countAt: number, bytesAt: number) => {
+      const view = luaView();
+      view.setUint32(countAt, 0, true);
+      view.setUint32(bytesAt, 0, true);
+      return 0;
     },
-    wasi_snapshot_preview1: wasi,
+    clock_time_get: (clock: number, _precision: bigint, resultAt: number) => {
+      const nanoseconds = clock === REALTIME_CLOCK ? BigInt(Date.now()) * 1_000_000n : BigInt(Math.round(performance.now() * 1_000_000));
+      luaView().setBigUint64(resultAt, nanoseconds, true);
+      return 0;
+    },
+    fd_fdstat_get: (fd: number, statAt: number) => {
+      if (fd > 2) return WASI.badFile;
+      // filetype (character device), flags, then the rights: all set, so stdio may be written.
+      luaHeap().fill(0, statAt, statAt + 24);
+      const view = luaView();
+      view.setUint8(statAt, 2);
+      view.setBigUint64(statAt + 8, 0xffff_ffffn, true);
+      view.setBigUint64(statAt + 16, 0xffff_ffffn, true);
+      return 0;
+    },
+    fd_write: (fd: number, vectorsAt: number, vectorCount: number, writtenAt: number) => {
+      const view = luaView();
+      const bytes = luaHeap();
+      const parts: string[] = [];
+      let written = 0;
+      for (let index = 0; index < vectorCount; index++) {
+        const start = view.getUint32(vectorsAt + 8 * index, true);
+        const length = view.getUint32(vectorsAt + 8 * index + 4, true);
+        parts.push(consoleText.decode(bytes.subarray(start, start + length)));
+        written += length;
+      }
+      const print = fd === 2 ? console.error : console.log;
+      print(`[lua51.wasm] ${parts.join("")}`);
+      view.setUint32(writtenAt, written, true);
+      return 0;
+    },
+    fd_close: fail(WASI.badFile),
+    fd_prestat_get: fail(WASI.badFile),
+    fd_prestat_dir_name: fail(WASI.badFile),
+    fd_read: fail(WASI.badFile),
+    fd_renumber: fail(WASI.badFile),
+    fd_seek: fail(WASI.badFile),
+    fd_fdstat_set_flags: fail(WASI.notSupported),
+    path_open: fail(WASI.notCapable),
+    proc_exit: (code: number) => { throw new Error(`lua51.wasm called proc_exit(${code}) (Lua panic)`); },
+  };
+}
+
+/** The module's bytes: from disk under Node (a file: URL), else over HTTP. */
+async function readModule(url: URL): Promise<Uint8Array> {
+  if (url.protocol !== "file:") {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`lua51.wasm: ${response.status} for ${url.href}`);
+    return new Uint8Array(await response.arrayBuffer());
+  }
+  const node = (globalThis as { process?: { getBuiltinModule?: (name: string) => unknown } }).process;
+  const fs = node?.getBuiltinModule?.("node:fs") as { readFileSync(path: URL): Uint8Array } | undefined;
+  if (!fs) throw new Error("lua51.wasm: a file: URL outside Node");
+  return fs.readFileSync(url);
+}
+
+async function load(): Promise<LuaWasmExports> {
+  const url = new URL("./lua51.wasm", import.meta.url);
+  const source = await readModule(url);
+  Object.assign(luaWasmLoad, { url: url.href, bytes: source.byteLength });
+  const compileStart = performance.now();
+  const compiled = await WebAssembly.compile(source as BufferSource);
+  const instantiateStart = performance.now();
+  luaWasmLoad.compileMs = instantiateStart - compileStart;
+  const instance = await WebAssembly.instantiate(compiled, {
+    env: {
+      wl_host_call: (state: number, index: number) => dispatchHostCall(state, index),
+      // The local time zone's offset from UTC, in seconds, at a given time (for os.date).
+      wl_tz_offset: (seconds: number) => -60 * new Date(seconds * 1000).getTimezoneOffset(),
+    },
+    wasi_snapshot_preview1: wasiImports(),
   });
   const exports = instance.exports as unknown as LuaWasmExports;
-  memory = exports.memory;
-  luaHeap();
+  heap.memory = exports.memory;
+  refresh();
   exports._initialize();
-  luaWasmLoad.instantiateMs = performance.now() - started;
+  luaWasmLoad.instantiateMs = performance.now() - instantiateStart;
   return exports;
 }
 
-/** The module's exports; every C API call goes through these. */
-export const luaWasm: LuaWasmExports = await instantiate();
+/** The module's exports: every Lua C API call goes through these. */
+export const luaWasm: LuaWasmExports = await load();

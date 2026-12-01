@@ -1,88 +1,108 @@
-// SHA-1 and HMAC-SHA1 in plain TypeScript. Ported from the old project (src/auth/Sha1.ts).
+// SHA-1 (FIPS 180-4) and HMAC-SHA1 (RFC 2104), synchronous and in plain TypeScript.
 //
-// `crypto.subtle` exists only in secure contexts (HTTPS or a loopback address). SRP6 and the world
-// header keys are SHA-1 throughout, so a page without `subtle` still needs these to log in.
+// The browser's `crypto.subtle` is asynchronous and exists only in secure contexts, while SRP6 and the
+// world header keys need SHA-1 in the middle of synchronous code, so the client carries its own.
 
-export function sha1(bytes: Uint8Array): Uint8Array {
-  const bitLength = bytes.byteLength * 8;
-  // Message, 0x80, zero padding to 56 mod 64, then the 64-bit big-endian bit length.
-  const padded = new Uint8Array((((bytes.byteLength + 8) >> 6) + 1) << 6);
-  padded.set(bytes);
-  padded[bytes.byteLength] = 0x80;
-  const view = new DataView(padded.buffer);
-  view.setUint32(padded.byteLength - 8, Math.floor(bitLength / 0x1_0000_0000));
-  view.setUint32(padded.byteLength - 4, bitLength >>> 0);
+const BLOCK = 64;
+const DIGEST = 20;
 
-  let h0 = 0x67452301;
-  let h1 = 0xefcdab89;
-  let h2 = 0x98badcfe;
-  let h3 = 0x10325476;
-  let h4 = 0xc3d2e1f0;
-  const w = new Uint32Array(80);
-  for (let block = 0; block < padded.byteLength; block += 64) {
-    for (let index = 0; index < 16; index++) w[index] = view.getUint32(block + index * 4);
-    for (let index = 16; index < 80; index++) {
-      const value = w[index - 3]! ^ w[index - 8]! ^ w[index - 14]! ^ w[index - 16]!;
-      w[index] = (value << 1) | (value >>> 31);
+/** A streaming SHA-1: feed bytes with `update`, then take the 20-byte `digest` once. */
+class Sha1Hasher {
+  readonly #state = new Uint32Array([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]);
+  readonly #block = new Uint8Array(BLOCK);
+  readonly #words = new Uint32Array(80);
+  #filled = 0;
+  #total = 0;
+
+  update(data: Uint8Array): this {
+    let at = 0;
+    this.#total += data.byteLength;
+    while (at < data.byteLength) {
+      const take = Math.min(BLOCK - this.#filled, data.byteLength - at);
+      this.#block.set(data.subarray(at, at + take), this.#filled);
+      this.#filled += take;
+      at += take;
+      if (this.#filled === BLOCK) {
+        this.#compress();
+        this.#filled = 0;
+      }
     }
-    let a = h0;
-    let b = h1;
-    let c = h2;
-    let d = h3;
-    let e = h4;
-    for (let index = 0; index < 80; index++) {
-      const [f, k] = index < 20 ? [(b & c) | (~b & d), 0x5a827999]
-        : index < 40 ? [b ^ c ^ d, 0x6ed9eba1]
-        : index < 60 ? [(b & c) | (b & d) | (c & d), 0x8f1bbcdc]
-        : [b ^ c ^ d, 0xca62c1d6];
-      const temp = (((a << 5) | (a >>> 27)) + f + e + k + w[index]!) >>> 0;
+    return this;
+  }
+
+  digest(): Uint8Array {
+    const bits = this.#total * 8;
+    // 0x80, zeros up to 8 bytes before a block's end, then the length in bits, big-endian.
+    const tail = new Uint8Array((this.#filled + 9 > BLOCK ? 2 * BLOCK : BLOCK) - this.#filled);
+    tail[0] = 0x80;
+    const length = new DataView(tail.buffer, tail.byteLength - 8);
+    length.setUint32(0, Math.floor(bits / 2 ** 32));
+    length.setUint32(4, bits >>> 0);
+    this.update(tail);
+    const out = new Uint8Array(DIGEST);
+    const view = new DataView(out.buffer);
+    for (let index = 0; index < 5; index++) view.setUint32(index * 4, this.#state[index]!);
+    return out;
+  }
+
+  #compress(): void {
+    const w = this.#words;
+    const block = new DataView(this.#block.buffer);
+    for (let t = 0; t < 16; t++) w[t] = block.getUint32(t * 4);
+    for (let t = 16; t < 80; t++) w[t] = rotl(w[t - 3]! ^ w[t - 8]! ^ w[t - 14]! ^ w[t - 16]!, 1);
+    const s = this.#state;
+    let a = s[0]!, b = s[1]!, c = s[2]!, d = s[3]!, e = s[4]!;
+    for (let t = 0; t < 80; t++) {
+      let mix: number, constant: number;
+      if (t < 20) { mix = (b & c) | (~b & d); constant = 0x5a827999; }
+      else if (t < 40) { mix = b ^ c ^ d; constant = 0x6ed9eba1; }
+      else if (t < 60) { mix = (b & c) | (b & d) | (c & d); constant = 0x8f1bbcdc; }
+      else { mix = b ^ c ^ d; constant = 0xca62c1d6; }
+      const next = (rotl(a, 5) + mix + e + constant + w[t]!) >>> 0;
       e = d;
       d = c;
-      c = ((b << 30) | (b >>> 2)) >>> 0;
+      c = rotl(b, 30);
       b = a;
-      a = temp;
+      a = next;
     }
-    h0 = (h0 + a) >>> 0;
-    h1 = (h1 + b) >>> 0;
-    h2 = (h2 + c) >>> 0;
-    h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0;
+    s[0] = s[0]! + a; s[1] = s[1]! + b; s[2] = s[2]! + c; s[3] = s[3]! + d; s[4] = s[4]! + e;
   }
-  const digest = new Uint8Array(20);
-  const out = new DataView(digest.buffer);
-  [h0, h1, h2, h3, h4].forEach((word, index) => out.setUint32(index * 4, word));
-  return digest;
 }
 
-const HMAC_BLOCK_BYTES = 64;
-
-/** HMAC-SHA1 (RFC 2104). Not constant-time; its only caller keys it with public client constants. */
-export function hmacSha1(key: Uint8Array, data: Uint8Array): Uint8Array {
-  const block = new Uint8Array(HMAC_BLOCK_BYTES);
-  block.set(key.byteLength > HMAC_BLOCK_BYTES ? sha1(key) : key);
-  const inner = new Uint8Array(HMAC_BLOCK_BYTES + data.byteLength);
-  const outer = new Uint8Array(HMAC_BLOCK_BYTES + 20);
-  for (let index = 0; index < HMAC_BLOCK_BYTES; index++) {
-    const byte = block[index]!;
-    inner[index] = byte ^ 0x36;
-    outer[index] = byte ^ 0x5c;
-  }
-  inner.set(data, HMAC_BLOCK_BYTES);
-  outer.set(sha1(inner), HMAC_BLOCK_BYTES);
-  return sha1(outer);
+function rotl(value: number, bits: number): number {
+  return ((value << bits) | (value >>> (32 - bits))) >>> 0;
 }
 
-export function concatBytes(...parts: readonly Uint8Array[]): Uint8Array {
-  const output = new Uint8Array(parts.reduce((size, part) => size + part.byteLength, 0));
-  let offset = 0;
-  for (const part of parts) {
-    output.set(part, offset);
-    offset += part.byteLength;
-  }
-  return output;
+/** The SHA-1 digest of `bytes`. */
+export function sha1(bytes: Uint8Array): Uint8Array {
+  return new Sha1Hasher().update(bytes).digest();
 }
 
-/** SHA-1 of the concatenated parts. */
+/** SHA-1 of the parts one after another. */
 export function sha1Of(...parts: readonly Uint8Array[]): Uint8Array {
-  return sha1(concatBytes(...parts));
+  const hasher = new Sha1Hasher();
+  for (const part of parts) hasher.update(part);
+  return hasher.digest();
+}
+
+/** HMAC-SHA1. Not constant-time: its only caller keys it with the client's public constants. */
+export function hmacSha1(key: Uint8Array, data: Uint8Array): Uint8Array {
+  const padded = new Uint8Array(BLOCK);
+  padded.set(key.byteLength > BLOCK ? sha1(key) : key);
+  const pad = (byte: number) => padded.map((value) => value ^ byte);
+  const inner = new Sha1Hasher().update(pad(0x36)).update(data).digest();
+  return new Sha1Hasher().update(pad(0x5c)).update(inner).digest();
+}
+
+/** The parts joined into one array. */
+export function concatBytes(...parts: readonly Uint8Array[]): Uint8Array {
+  let size = 0;
+  for (const part of parts) size += part.byteLength;
+  const joined = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    joined.set(part, at);
+    at += part.byteLength;
+  }
+  return joined;
 }

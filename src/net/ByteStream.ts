@@ -1,5 +1,5 @@
-// A WebSocket as a byte stream with exact reads. Ported from the old project
-// (src/transport/ByteQueue.ts and WebSocketByteStream.ts), without the synchronous read path.
+// The gateway's WebSocket seen as a stream of bytes: `readExactly(n)` resolves once n bytes have
+// arrived, in the order the reads were asked for. Messages may split or join packets anywhere.
 
 export interface ByteStream {
   send(bytes: Uint8Array): void;
@@ -7,100 +7,94 @@ export interface ByteStream {
   close(): void;
 }
 
+/** Bytes received but not read yet: one buffer, compacted as reads take from its front. */
 export class ByteQueue {
-  readonly #chunks: Uint8Array[] = [];
-  #headOffset = 0;
-  #length = 0;
+  #buffer = new Uint8Array(0);
+  #start = 0;
+  #end = 0;
 
-  get length(): number {
-    return this.#length;
-  }
+  get length(): number { return this.#end - this.#start; }
 
   push(bytes: Uint8Array): void {
     if (bytes.byteLength === 0) return;
-    this.#chunks.push(bytes);
-    this.#length += bytes.byteLength;
+    const pending = this.length;
+    if (this.#end + bytes.byteLength > this.#buffer.byteLength) {
+      // Move what is left to the front; grow only when that is not enough.
+      const capacity = Math.max(this.#buffer.byteLength, pending + bytes.byteLength);
+      const target = capacity === this.#buffer.byteLength ? this.#buffer : new Uint8Array(Math.max(capacity, 2 * this.#buffer.byteLength));
+      target.set(this.#buffer.subarray(this.#start, this.#end), 0);
+      this.#buffer = target;
+      this.#start = 0;
+      this.#end = pending;
+    }
+    this.#buffer.set(bytes, this.#end);
+    this.#end += bytes.byteLength;
   }
 
   read(length: number): Uint8Array {
-    if (!Number.isInteger(length) || length < 0 || length > this.#length) {
-      throw new RangeError(`ByteQueue needs ${length} bytes but has ${this.#length}`);
+    if (!Number.isInteger(length) || length < 0 || length > this.length) {
+      throw new RangeError(`ByteQueue needs ${length} bytes but has ${this.length}`);
     }
-    const output = new Uint8Array(length);
-    let written = 0;
-    while (written < length) {
-      const head = this.#chunks[0]!;
-      const count = Math.min(head.byteLength - this.#headOffset, length - written);
-      output.set(head.subarray(this.#headOffset, this.#headOffset + count), written);
-      written += count;
-      this.#headOffset += count;
-      if (this.#headOffset === head.byteLength) {
-        this.#chunks.shift();
-        this.#headOffset = 0;
-      }
-    }
-    this.#length -= length;
-    return output;
+    const bytes = this.#buffer.slice(this.#start, this.#start + length);
+    this.#start += length;
+    if (this.#start === this.#end) this.#start = this.#end = 0;
+    return bytes;
   }
 }
 
 /** The socket closed under a read; `reason` is what the gateway said (for example "authserver unreachable"). */
 export class TransportClosedError extends Error {
+  override name = "TransportClosedError";
   readonly code: number;
   readonly reason: string;
 
   constructor(code: number, reason: string) {
-    super(`Connection closed (${code}${reason ? `, ${reason}` : ""})`);
-    this.name = "TransportClosedError";
+    super(reason ? `Connection closed (${code}, ${reason})` : `Connection closed (${code})`);
     this.code = code;
     this.reason = reason;
   }
 }
 
+/** The socket never opened. */
 export class TransportConnectError extends Error {
+  override name = "TransportConnectError";
   readonly url: string;
 
   constructor(url: string) {
     super(`Cannot connect to ${url}`);
-    this.name = "TransportConnectError";
     this.url = url;
   }
 }
 
-interface Waiter {
-  readonly length: number;
-  resolve(bytes: Uint8Array): void;
-  reject(error: Error): void;
-}
+interface PendingRead { length: number; done: (bytes: Uint8Array) => void; failed: (error: Error) => void }
 
 export class WebSocketByteStream implements ByteStream {
   readonly #socket: WebSocket;
-  readonly #queue = new ByteQueue();
-  readonly #waiters: Waiter[] = [];
-  #failure: Error | undefined;
+  readonly #received = new ByteQueue();
+  readonly #reads: PendingRead[] = [];
+  #closed: Error | undefined;
 
   private constructor(socket: WebSocket) {
     this.#socket = socket;
     socket.binaryType = "arraybuffer";
-    socket.addEventListener("message", (event) => {
-      if (!(event.data instanceof ArrayBuffer)) {
-        this.#fail(new Error("The gateway sent a non-binary message"));
-        return;
-      }
-      this.#queue.push(new Uint8Array(event.data));
-      this.#drain();
+    socket.addEventListener("message", ({ data }) => {
+      if (!(data instanceof ArrayBuffer)) return this.#end(new Error("The gateway sent a non-binary message"));
+      this.#received.push(new Uint8Array(data));
+      this.#serve();
     });
-    // Every `error` is followed by a `close`, and only the close carries the code and the reason.
-    socket.addEventListener("close", (event) => this.#fail(new TransportClosedError(event.code, event.reason)));
+    // An `error` event is always followed by `close`, and only `close` has the code and the reason.
+    socket.addEventListener("close", ({ code, reason }) => this.#end(new TransportClosedError(code, reason)));
   }
 
-  /** `create` is for Node callers that need to set headers (tests); the browser uses the default. */
+  /** Opens `url`; `create` lets Node callers (tests) set headers, the browser keeps the default. */
   static connect(url: string, create: (url: string) => WebSocket = (target) => new WebSocket(target)): Promise<WebSocketByteStream> {
     const socket = create(url);
     const stream = new WebSocketByteStream(socket);
     return new Promise((resolve, reject) => {
-      socket.addEventListener("open", () => resolve(stream), { once: true });
-      socket.addEventListener("close", () => reject(new TransportConnectError(url)), { once: true });
+      const opened = () => { socket.removeEventListener("close", refused); resolve(stream); };
+      const refused = () => { socket.removeEventListener("open", opened); reject(new TransportConnectError(url)); };
+      socket.addEventListener("open", opened, { once: true });
+      socket.addEventListener("close", refused, { once: true });
     });
   }
 
@@ -111,27 +105,28 @@ export class WebSocketByteStream implements ByteStream {
 
   readExactly(length: number): Promise<Uint8Array> {
     if (!Number.isInteger(length) || length < 0) return Promise.reject(new RangeError("Invalid read length"));
-    if (this.#waiters.length === 0 && this.#queue.length >= length) return Promise.resolve(this.#queue.read(length));
-    if (this.#failure) return Promise.reject(this.#failure);
-    return new Promise((resolve, reject) => this.#waiters.push({ length, resolve, reject }));
+    if (this.#reads.length === 0 && this.#received.length >= length) return Promise.resolve(this.#received.read(length));
+    if (this.#closed) return Promise.reject(this.#closed);
+    return new Promise((done, failed) => { this.#reads.push({ length, done, failed }); });
   }
 
   close(): void {
-    if (this.#socket.readyState === WebSocket.OPEN || this.#socket.readyState === WebSocket.CONNECTING) {
-      this.#socket.close(1000);
+    const state = this.#socket.readyState;
+    if (state === WebSocket.CONNECTING || state === WebSocket.OPEN) this.#socket.close(1000);
+  }
+
+  /** Answers the waiting reads, oldest first, while enough bytes are there. */
+  #serve(): void {
+    for (let next = this.#reads[0]; next && this.#received.length >= next.length; next = this.#reads[0]) {
+      this.#reads.shift();
+      next.done(this.#received.read(next.length));
     }
   }
 
-  #drain(): void {
-    while (this.#waiters[0] && this.#queue.length >= this.#waiters[0].length) {
-      const waiter = this.#waiters.shift()!;
-      waiter.resolve(this.#queue.read(waiter.length));
-    }
-  }
-
-  #fail(error: Error): void {
-    if (this.#failure) return;
-    this.#failure = error;
-    for (const waiter of this.#waiters.splice(0)) waiter.reject(error);
+  /** The first failure ends the stream: every waiting and later read gets it. */
+  #end(error: Error): void {
+    if (this.#closed) return;
+    this.#closed = error;
+    for (const read of this.#reads.splice(0)) read.failed(error);
   }
 }
