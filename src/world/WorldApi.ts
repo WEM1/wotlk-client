@@ -8,6 +8,7 @@
 // effect does not exist in Milestone 1 are listed in WORLD_NOT_IN_M1.
 
 import { BUILD, CLIENT_EXPANSION_LEVEL, installCommonApi, type CommonHost } from "../client/CommonApi.ts";
+import { attackTarget, startAttack } from "./Melee.ts";
 import type { CharacterTables } from "../data/CharacterTables.ts";
 import { itemQualityColor, type WorldTables } from "../data/WorldTables.ts";
 import { LuaType, type Lua } from "../lua/Lua.ts";
@@ -1660,11 +1661,16 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("CanExitVehicle", (vm) => flag(vm, host.vehicle?.()?.seated === true && ((host.vehicleSeat?.()?.seat.flags ?? 0) & 0x2000000) !== 0));
   (host.combatLog ?? new CombatLog()).install(runtime, cvars);
   // The auto attack: AttackTarget toggles it on the target, StartAttack(unit) starts it, StopAttack stops it.
+  // Starting one is protected (CanPerformAction 1): see attackTarget and startAttack in Melee.ts.
   fn("AttackTarget", () => {
-    host.melee?.toggle();
+    if (host.melee) attackTarget(host.melee, world.target, world.player.guid, () => runtime.protectedActions.canPerform(1, "AttackTarget"));
     return 0;
   });
-  fn("StartAttack", (vm) => { host.melee?.attack(unitAt(vm, 1)?.guid); return 0; });
+  fn("StartAttack", (vm) => {
+    const guid = vm.isNoneOrNil(1) ? world.target : unitAt(vm, 1)?.guid;
+    if (host.melee) startAttack(host.melee, guid, world.player.guid, () => runtime.protectedActions.canPerform(1, "StartAttack"));
+    return 0;
+  });
   fn("StopAttack", () => { host.melee?.stop(); return 0; });
   // Floating combat text follows this unit (the player, or the vehicle it drives).
   fn("CombatTextSetActiveUnit", nothing);

@@ -5,7 +5,7 @@ import test from "node:test";
 import { OPCODES } from "../src/generated/protocol.ts";
 import { PacketWriter } from "../src/net/PacketWriter.ts";
 import type { WorldPacket } from "../src/net/WorldConnection.ts";
-import { Melee } from "../src/world/Melee.ts";
+import { Melee, attackTarget, startAttack } from "../src/world/Melee.ts";
 
 const ME = 0x10n, MOB = 0xf130_0000_0c35_0001n;
 const TEXT: Record<string, string> = { ERR_BADATTACKPOS: "<ERR_BADATTACKPOS>", ERR_BADATTACKFACING: "<ERR_BADATTACKFACING>" };
@@ -116,4 +116,28 @@ test("the Attack action turns the auto attack on at the target, and off while it
   receive(OPCODES.SMSG_ATTACKSTART, new PacketWriter().u64(ME).u64(MOB));
   melee.toggle();
   assert.deepEqual(sent, [OPCODES.CMSG_ATTACKSWING, OPCODES.CMSG_ATTACKSTOP]);
+});
+
+test("starting an attack is a protected action; stopping one and a running attack are not asked about", () => {
+  const calls: string[] = [];
+  const auto = { attacking: undefined as bigint | undefined, attack: (guid?: bigint) => calls.push(`attack ${guid}`), toggle: () => calls.push("toggle") };
+  let asked = 0;
+  const refuse = () => { asked++; return false; };
+  const allow = () => { asked++; return true; };
+  attackTarget(auto, MOB, ME, refuse);
+  assert.deepEqual(calls, [], "a refused start does nothing");
+  attackTarget(auto, MOB, ME, allow);
+  assert.deepEqual(calls, ["toggle"]);
+  auto.attacking = MOB;
+  asked = 0;
+  attackTarget(auto, MOB, ME, refuse);
+  assert.deepEqual(calls, ["toggle", "toggle"], "stopping the attack on the target needs no permission");
+  assert.equal(asked, 0);
+  startAttack(auto, MOB, ME, allow);
+  assert.deepEqual(calls, ["toggle", "toggle"], "StartAttack does nothing while an attack runs");
+  auto.attacking = undefined;
+  startAttack(auto, ME, ME, refuse);
+  assert.deepEqual(calls.at(-1), `attack ${ME}`, "the player as the target is not asked about (Wow.exe refuses it elsewhere)");
+  startAttack(auto, MOB, ME, refuse);
+  assert.deepEqual(calls.at(-1), `attack ${ME}`, "a refused StartAttack does nothing");
 });

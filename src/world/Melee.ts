@@ -188,3 +188,25 @@ export class Melee {
     }
   }
 }
+
+/** What AttackTarget and StartAttack use of the auto attack. */
+export interface AutoAttack { attacking: bigint | undefined; attack(guid?: bigint): void; toggle(): void }
+
+/**
+ * AttackTarget() (Wow.exe OnAttackIconPressed 0x72C2B0): toggles the auto attack on the target. Starting
+ * one is a protected action (CombatModeEnter, CanPerformAction 1): `mayStart` asks, and only when an
+ * attack would start on a unit other than the player; stopping one is never asked about. Wow.exe's
+ * other target checks (VerifyAttackIconPressed) are not mirrored here.
+ */
+export function attackTarget(melee: AutoAttack, target: bigint | undefined, player: bigint, mayStart: () => boolean): void {
+  const stopping = melee.attacking !== undefined && melee.attacking === target;
+  if (!stopping && target !== undefined && target !== player && !mayStart()) return;
+  melee.toggle();
+}
+
+/** StartAttack([unit]): nothing while an attack runs (IsInMelee), else as AttackTarget starts one. */
+export function startAttack(melee: AutoAttack, guid: bigint | undefined, player: bigint, mayStart: () => boolean): void {
+  if (melee.attacking !== undefined) return;
+  if (guid !== undefined && guid !== player && !mayStart()) return;
+  melee.attack(guid);
+}

@@ -281,7 +281,15 @@ export function installItemApi(runtime: UiRuntime, host: ItemApiHost): void {
     if (inventory.slot(slot - 1)) cursor.pickup({ inventory: slot });
     return 0;
   });
-  fn("EquipCursorItem", (vm) => { if (cursor.held) cursor.pickup({ inventory: vm.toNumber(1) ?? 0 }); return 0; });
+  // EquipCursorItem: every path that equips goes through SwapItems or AutoEquipCursorItem, both protected
+  // out of combat (CanPerformAction 22); Wow.exe's two early returns that only clear the cursor (the item
+  // is already in that slot, or comes from an equipment slot) are not told apart here.
+  fn("EquipCursorItem", (vm) => {
+    if (!cursor.held) return 0;
+    if (!runtime.protectedActions.canPerform(22, "EquipCursorItem")) return 0;
+    cursor.pickup({ inventory: vm.toNumber(1) ?? 0 });
+    return 0;
+  });
   fn("AutoEquipCursorItem", () => {
     // CGPlayer_C::AutoEquipCursorItem: protected out of combat (CanPerformAction 22).
     if (!runtime.protectedActions.canPerform(22, "AutoEquipCursorItem")) return 0;
