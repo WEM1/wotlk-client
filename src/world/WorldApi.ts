@@ -26,7 +26,8 @@ import { installMacroConditions } from "./MacroConditions.ts";
 import { CHAT_MESSAGE_TYPES, ITEM_FIELDS as I, OBJECT_FIELDS as O, OPCODES, UNIT_FIELDS as F } from "../generated/protocol.ts";
 import { PacketWriter } from "../net/PacketWriter.ts";
 import { formatString } from "./UnitTooltip.ts";
-import type { UnitState, WorldState } from "./WorldState.ts";
+import { TYPE_ID, type UnitState, type WorldState } from "./WorldState.ts";
+import { closestUnitMatch } from "./ClosestMatch.ts";
 import { ChatWindows, chatDefaults, installChatWindowApi } from "./ChatWindows.ts";
 import { CombatLog } from "./CombatLog.ts";
 import type { Chat } from "./Chat.ts";
@@ -958,10 +959,30 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   // TargetNearest*(reverse): one cycle in seven modes (Wow.exe 0x525a90 … 0x525c00, src/world/TabTarget.ts).
   const NEAREST = ["TargetNearest", "TargetNearestEnemy", "TargetNearestEnemyPlayer", "TargetNearestFriend", "TargetNearestFriendPlayer", "TargetNearestPartyMember", "TargetNearestRaidMember"];
   NEAREST.forEach((name, mode) => fn(name, (vm) => { host.nearest?.(mode, vm.toBoolean(1)); return 0; }));
-  // TargetUnit(token): the unit a token names (player, target); names of others come with M3.
+  // TargetUnit("unit" or "name"[, exact]) (Wow.exe 0x525A30): a unit token targets its unit;
+  // otherwise ClosestObjectMatch (0x520190, src/world/ClosestMatch.ts) picks the nearest visible unit
+  // by name. Not done: group members out of sight by their cached names, the hostile-totem skip.
   fn("TargetUnit", (vm) => {
     const unit = unitAt(vm, 1);
-    if (unit) host.select?.(unit.guid);
+    if (unit) { host.select?.(unit.guid); return 0; }
+    const text = vm.toString(1);
+    if (!text) return 0;
+    const here = host.positionOf?.(world.player.guid);
+    const candidates = [...world.objects.values()]
+      .filter((object) => object.type === TYPE_ID.unit || object.type === TYPE_ID.player)
+      .map((object) => {
+        const self = object.guid === world.player.guid;
+        const candidate = self ? world.player : world.resolveUnit?.(object.guid);
+        const at = host.positionOf?.(object.guid);
+        return {
+          guid: object.guid, name: candidate?.name, self,
+          distance: here && at ? Math.hypot(at.x - here.x, at.y - here.y, at.z - here.z) : undefined,
+          deadOrFeigning: candidate !== undefined && ((candidate.maxHealth !== undefined && (candidate.health ?? 0) <= 0)
+            || ((candidate.fields.get(F.UNIT_DYNAMIC_FLAGS) ?? 0) & 0x20) !== 0),
+        };
+      });
+    const guid = closestUnitMatch(candidates, text, clientBoolean(vm, 2, false));
+    if (guid !== undefined) host.select?.(guid);
     return 0;
   });
 
