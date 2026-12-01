@@ -1,4 +1,5 @@
-// Generates src/generated/protocol.ts from the AzerothCore source in `.azerothcore/`:
+// Generates src/generated/protocol.ts from the AzerothCore source in `.azerothcore/` (or the checkout
+// AZEROTHCORE_DIR names, e.g. the realm's own source):
 //   OPCODES         ← src/server/game/Server/Protocol/Opcodes.h   (enum Opcodes)
 //   RESPONSE_CODES  ← src/server/shared/SharedDefines.h           (enum ResponseCodes)
 //   AUTH_RESULTS    ← src/server/apps/authserver/Authentication/AuthCodes.h (enum AuthResult)
@@ -15,7 +16,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
-const core = resolve(root, ".azerothcore");
+const core = process.env["AZEROTHCORE_DIR"] ? resolve(process.env["AZEROTHCORE_DIR"]) : resolve(root, ".azerothcore");
 const output = resolve(root, "src/generated/protocol.ts");
 
 const SOURCES = {

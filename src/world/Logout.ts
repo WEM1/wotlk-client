@@ -84,6 +84,11 @@ export class Logout {
     this.#host.session.send(OPCODES.CMSG_LOGOUT_CANCEL, new Uint8Array());
   }
 
+  /** CharacterAbortLogout before a reload (Wow.exe 0x512500): a pending logout is cancelled. */
+  abortPending(): void {
+    if (this.#pending) this.cancel();
+  }
+
   /** ForceLogout(): the request without the pending guard. */
   force(): void {
     this.#host.session.send(OPCODES.CMSG_LOGOUT_REQUEST, new Uint8Array());

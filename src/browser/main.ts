@@ -37,6 +37,7 @@ import { TabTargeting, UNIT_FLAGS_NEVER_ATTACKABLE } from "../world/TabTarget.ts
 import { unitLabels, type WorldLabel } from "../world3d/UnitNames.ts";
 import { FloatingTexts, floatingState } from "../world3d/FloatingText.ts";
 import { AddOns, type AddOnEntry } from "../world/AddOns.ts";
+import { installMissingGlobals } from "../client/ClientApi.ts";
 import { Bindings } from "../world/Bindings.ts";
 import { Automation } from "./Automation.ts";
 import { linkAgent } from "./AgentLink.ts";
@@ -253,7 +254,8 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
   // ------------------------------------------------------------------ the world
   /** Set once the glue screens can be started again (below). */
   let leaveWorldHook: ((quit: boolean) => void) | undefined;
-  const enterWorld = async (client: WorldClient) => {
+  /** `reload`: the same character again after ReloadUI, not a new login (no channel joins, no world-wide queries). */
+  const enterWorld = async (client: WorldClient, reload = false) => {
     // SPEC-M1 5: the world interface within 5 s of the server's confirmation (SMSG_LOGIN_VERIFY_WORLD).
     performance.mark("world-confirmed");
     worldClient = client;
@@ -346,6 +348,11 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       playerSpeed: () => controls.mover?.currentSpeed() ?? 0,
     });
       installMovementApi(runtime, { mover: () => controls.mover, camera: () => controls.view?.camera, cvar: (name) => cvars.get(name) });
+      // ReloadUI (Wow.exe 0x5222E0) only asks for it; the next frame (0x512500's idle pass) reloads.
+      // Taint is not modelled here, so it is never refused as ADDON_ACTION_BLOCKED.
+      runtime.setGlobalFunction("ReloadUI", () => { setTimeout(() => { reloadUi().catch(failed); }, 0); return 0; });
+      // Last: what the native client has and this one does not yet raises a named error (ClientApi.ts).
+      installMissingGlobals(runtime);
     }, async (ui) => {
       const entries = await fetch(`${gateway}/v1/${locale}/addons`).then(async (response) => {
         if (!response.ok) throw new Error(`gateway answered ${response.status} for the add-on list`);
@@ -395,7 +402,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     client.attach((event, ...args) => world.ui.runtime.fireEvent(event, ...args));
     // The starting chat channels, as the client joins them after loading.
     const zone = client.world.player.zone;
-    client.channels.joinStarting(characters.zoneName(zone) ?? "", characters.isCity(zone));
+    if (!reload) client.channels.joinStarting(characters.zoneName(zone) ?? "", characters.isCity(zone));
     // The 3D world, drawn under the interface; the camera starts behind the character.
     // What spells show: kits, missiles and casting animations (from the client's SpellVisual tables).
     let spellTables: SpellVisualTables | undefined;
@@ -774,7 +781,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     current = world;
     performance.mark("world-ready");
     // Every quest giver in view, as the client asks once it is in the world.
-    client.quests.queryStatuses();
+    if (!reload) client.quests.queryStatuses();
     performance.measure("world interface", "world-confirmed", "world-ready");
     status.hidden = true;
     // The cover goes once the ground under the character has loaded (or after 20 s); a map change
@@ -837,15 +844,42 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
    * connection stays and CharacterSelect asks for the list again); after leaving the game or losing
    * the connection on the login screen.
    */
-  const leaveWorld = async (glueScreen: "login" | "charselect") => {
-    // CGGameUI::Shutdown (Wow.exe 0x528F00): LeaveWorld fires PLAYER_LEAVING_WORLD, then PLAYER_LOGOUT,
-    // and the SavedVariables are written after both, while the world's Lua still runs (UnloadAddOns).
+  /**
+   * CGGameUI::Shutdown (Wow.exe 0x528F00): LeaveWorld fires PLAYER_LEAVING_WORLD, then PLAYER_LOGOUT,
+   * and the SavedVariables are written after both, while the world's Lua still runs (UnloadAddOns).
+   */
+  const shutdownWorldUi = async () => {
     const shown = current?.screen === "world" ? current : undefined;
     shown?.ui.runtime.fireEvent("PLAYER_LEAVING_WORLD");
     shown?.ui.runtime.fireEvent("PLAYER_LOGOUT");
     const save = saveAddOns;
     saveAddOns = undefined;
     await save?.();
+  };
+  let reloading = false;
+  /**
+   * The reload (Wow.exe 0x512500 when the request is set): a pending logout is cancelled, the world
+   * interface shuts down (above) and FrameXML with the add-ons loads again (InitializeFrameXML); the
+   * character stays in the world. What the server says meanwhile waits for the new interface.
+   */
+  const reloadUi = async () => {
+    const client = worldClient;
+    const shown = current;
+    if (!client || shown?.screen !== "world" || reloading) return;
+    reloading = true;
+    try {
+      client.logout.abortPending();
+      await shutdownWorldUi();
+      client.detach();
+      current = undefined;
+      shown.dispose();
+      await enterWorld(client, true);
+    } finally {
+      reloading = false;
+    }
+  };
+  const leaveWorld = async (glueScreen: "login" | "charselect") => {
+    await shutdownWorldUi();
     const client = worldClient;
     worldClient = undefined;
     client?.close();

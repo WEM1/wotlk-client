@@ -3,14 +3,19 @@
 shown (0 a chat line of the row's chat type, 1 UI_INFO_MESSAGE, 2 UI_ERROR_MESSAGE, 3 the console)
 and the chat type. Only names and numbers come from the binary; the text is the locale's.
 
-Usage: python -I tools/re/messages.py
+Usage: python -I tools/re/messages.py [path to Wow.exe]   (default: Wow.exe in CLIENT_DIR)
 """
+import os
 import struct
+import sys
 from pathlib import Path
 
 import pefile
 
-pe = pefile.PE(r"F:\Wow\wow_second\Wow.exe", fast_load=True)
+exe = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.environ.get("CLIENT_DIR", "")) / "Wow.exe"
+if not exe.is_file():
+    sys.exit(f"no Wow.exe at {exe}: pass its path or set CLIENT_DIR")
+pe = pefile.PE(str(exe), fast_load=True)
 base = pe.OPTIONAL_HEADER.ImageBase
 image = pe.get_memory_mapped_image()
 TABLE, ROWS = 0xAC8AF0, 0x2DA

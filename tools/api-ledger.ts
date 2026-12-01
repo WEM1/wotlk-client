@@ -13,29 +13,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadGatewayConfig } from "../src/gateway/config.ts";
 
-interface Table { table: string; entries: [string, string][] }
-const tables = JSON.parse(readFileSync("tools/re/wow-api.json", "utf8")) as Table[];
-
-// The widget type a method table belongs to, by a method only that type has (checked in this order).
-const KINDS: [string, string][] = [
-  ["CreateTexture", "Frame"], ["SetTexCoord", "Texture"], ["SetMaxLetters", "EditBox"], ["GetStringWidth", "FontString"],
-  ["ScrollUp", "ScrollingMessageFrame"], ["AddMessage", "MessageFrame"], ["SetHyperlinkFormat", "SimpleHTML"],
-  ["SetChecked", "CheckButton"], ["GetButtonState", "Button"], ["SetThumbTexture", "Slider"], ["SetStatusBarColor", "StatusBar"],
-  ["SetScrollChild", "ScrollFrame"], ["Undress", "DressUpModel"], ["InitializeTabardColors", "TabardModel"], ["SetCreature", "PlayerModel"],
-  // ModelFFX: its four light methods on top of Model's (Wow.exe 0x4e6bc0: 0x9603d0, then 0x8167e0 with 0xac465c).
-  ["AddCharacterLight", "ModelFFX"], ["SetModel", "Model"], ["StartMovie", "MovieFrame"], ["SetColorWheelTexture", "ColorSelect"], ["SetCooldown", "Cooldown"],
-  ["SetMaskTexture", "Minimap"], ["AddFontStrings", "GameTooltip"], ["CreateAnimation", "AnimationGroup"], ["SetDegrees", "Rotation"],
-  ["SetCurve", "Path"], ["SetDuration", "Animation"], ["SetOrder", "ControlPoint"], ["SetOrigin", "Scale"], ["Finish", "Animation"], ["IsProtected", "Region"],
-  ["SetFontObject", "Font"],
-];
-const GLUE = (address: number) => address >= 0xac3e00 && address < 0xac4700;
-// The Lua libraries' tables: their functions live in the library's table, not in _G.
-const LIBRARIES: Record<string, string> = { "0xa475a0": "bit", "0xa47600": "math", "0xa47798": "table", "0xa478e0": "string", "0xa47d28": "coroutine" };
-const kindOf = (table: Table): string => {
-  const names = new Set(table.entries.map(([name]) => name));
-  for (const [marker, kind] of KINDS) if (names.has(marker)) return kind;
-  return "global";
-};
+import { API_TABLES as tables, isGlueTable as GLUE, kindOf, LIBRARY_TABLES as LIBRARIES } from "../src/client/ClientApi.ts";
 
 // Our placeholders: fn("Name", nil | nothing | zero) in src/.
 const sources: string[] = [];

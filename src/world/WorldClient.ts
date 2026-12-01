@@ -1503,6 +1503,11 @@ export class WorldClient {
     for (const [event, args] of this.#backlog.splice(0)) fire(event, ...args);
   }
 
+  /** The interface goes (ReloadUI): events wait in the backlog until the next `attach`. */
+  detach(): void {
+    this.#fire = undefined;
+  }
+
   /** CMSG_PLAYER_LOGIN; resolves when the server has placed the character in the world. */
   async login(guid: bigint): Promise<WorldPosition> {
     const verified = this.session.waitFor(OPCODES.SMSG_LOGIN_VERIFY_WORLD);

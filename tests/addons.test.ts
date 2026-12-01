@@ -248,3 +248,13 @@ test("the WTF folder takes only SavedVariables and AddOns.txt paths and keeps a 
   assert.equal(existsSync(join(root, "Account", "TEST", "SavedVariables", "App.lua")), false);
   await assert.rejects(wtf.write("Config.wtf", new Uint8Array()));
 });
+
+test("a function the native client has but this one lacks raises a named error", async () => {
+  const { installMissingGlobals } = await import("../src/client/ClientApi.ts");
+  const ui = createInterface();
+  ui.runtime.setGlobalFunction("Present", () => 0);
+  const filled = installMissingGlobals(ui.runtime, new Map([["Present", "0x1"], ["NotYetBuilt", "0x2"]]));
+  assert.deepEqual(filled, ["NotYetBuilt"]);
+  assert.equal(evaluate(ui, "type(NotYetBuilt), Present()"), "function");
+  assert.throws(() => ui.runtime.lua.run("NotYetBuilt()", "=test"), /NotYetBuilt is not implemented in wotlk-client/);
+});
