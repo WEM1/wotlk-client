@@ -13,8 +13,11 @@
 //     ", ", benilla-wotlk ui_quest coin_text after 0x7e7d80).
 //   SMSG_ITEM_PUSH_RESULT: player u64, received u32, created u32, show in chat u32, bag u8, slot u32,
 //     item u32, suffix factor u32, random property u32, count u32, count in bags u32: a CHAT_MSG_LOOT
-//     line, LOOT_ITEM_SELF / _PUSHED_SELF / _CREATED_SELF (created over received), _MULTIPLE for
-//     more than one, "%sx%d" (benilla-wotlk ui_loot).
+//     line (OnItemPushResult, Wow.exe 0x523900). The player's own: LOOT_ITEM_SELF / _PUSHED_SELF /
+//     _CREATED_SELF (created over received), _MULTIPLE for more than one. Another player's, sent to
+//     the group (a master-loot handout, a roll won): only when it is a player in sight and the item
+//     was looted, not received, or was created: LOOT_ITEM / CREATED_ITEM (_MULTIPLE) with the
+//     player's name, the link and the count.
 //
 // The window's rows (benilla-wotlk ui_loot/mod.rs): the coin first if the corpse had any, then the
 // items in wire order; the layout stays as it opened, a taken row is a gap (LOOT_SLOT_CLEARED with
@@ -78,8 +81,10 @@ export interface LootHost {
   load(entries: number[]): Promise<void>;
   /** A line the client writes into the chat (CHAT_MSG_LOOT, CHAT_MSG_MONEY). */
   chat(type: "LOOT" | "MONEY", text: string): void;
-  /** The player's GUID: only its own pushes are reported. */
+  /** The player's GUID. */
   player(): bigint;
+  /** Another player's name, only while that player is in sight (a player object); else undefined. */
+  playerInSight?(guid: bigint): string | undefined;
   log(message: string, error: unknown): void;
 }
 
@@ -238,13 +243,34 @@ export class Loot {
     const entry = reader.u32();
     reader.u32(); reader.u32(); // suffix factor, random property
     const count = reader.u32();
-    if (player !== this.#host.player() || !show) return;
-    const base = created ? "LOOT_ITEM_CREATED_SELF" : received ? "LOOT_ITEM_PUSHED_SELF" : "LOOT_ITEM_SELF";
+    if (!show) return;
+    const own = player === this.#host.player();
+    if (!own && received && !created) return;
     void this.#host.load([entry]).then(() => {
       const link = this.#host.item(entry)?.link;
+      if (!link) return;
+      if (own) {
+        const base = created ? "LOOT_ITEM_CREATED_SELF" : received ? "LOOT_ITEM_PUSHED_SELF" : "LOOT_ITEM_SELF";
+        const format = this.#host.text(count > 1 ? `${base}_MULTIPLE` : base);
+        if (format) this.#host.chat("LOOT", formatText(format, count > 1 ? [link, count] : [link]));
+        return;
+      }
+      // The name as the client has it when the line is made: a player out of sight gets no line.
+      const name = this.#host.playerInSight?.(player);
+      if (name === undefined) return;
+      const base = created ? "CREATED_ITEM" : "LOOT_ITEM";
       const format = this.#host.text(count > 1 ? `${base}_MULTIPLE` : base);
-      if (!link || !format) return;
-      this.#host.chat("LOOT", count > 1 ? format.replace("%s", link).replace("%d", String(count)) : format.replace("%s", link));
+      if (format) this.#host.chat("LOOT", formatText(format, count > 1 ? [name, link, count] : [name, link]));
     }, (error: unknown) => this.#host.log("pushed item", error));
   }
+}
+
+/** A GlobalStrings format with `%s`/`%d` in order or positional (`%2$s`), filled with `args`. */
+export function formatText(format: string, args: readonly (string | number)[]): string {
+  let next = 0;
+  return format.replace(/%(?:(\d+)\$)?([sd])/g, (_match, position: string | undefined, kind: string) => {
+    const value = args[position ? Number(position) - 1 : next++];
+    if (value === undefined) return "";
+    return kind === "d" ? String(Math.trunc(Number(value))) : String(value);
+  });
 }

@@ -107,7 +107,9 @@ export function itemTooltip(template: ItemTemplate, instance: ItemInstance | und
   if (template.armor > 0) add(formatted("ARMOR_TEMPLATE", template.armor));
   if (template.block > 0) add(formatted("SHIELD_BLOCK_TEMPLATE", template.block));
 
-  const sign = (value: number) => (value < 0 ? "-" : "+");
+  // The sign fills the strings' %c (ITEM_MOD_AGILITY "%c%d Agility"): a character code, as the client
+  // hands '+' or '-' to its own format; Lua's %c refuses the text "+".
+  const sign = (value: number) => (value < 0 ? 45 : 43);
   for (const stat of template.stats) {
     const name = STAT_NAMES.get(stat.type);
     if (!name || stat.value === 0 || !BASE_STATS.has(stat.type)) continue;

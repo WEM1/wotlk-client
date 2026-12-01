@@ -457,6 +457,7 @@ export class WorldClient {
       },
       chat: (type, text) => this.chat.local(type, text),
       player: () => this.world.player.guid,
+      playerInSight: (guid) => (this.world.objects.get(guid)?.type === TYPE_ID.player ? this.chat.nameOf(guid) : undefined),
       log: (message, error) => this.log(message, error),
     });
     // Group loot rolls (LootRolls.ts); the item's random property goes into its link's suffix field.

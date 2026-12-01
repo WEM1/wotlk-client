@@ -76,3 +76,32 @@ test("loot: an error answer, pushed items in chat, the coin ladder", async () =>
   assert.deepEqual([9, 50, 500, 5000, 50000, 500000].map(coinIcon).map((path) => path.slice(-2)), ["05", "06", "03", "04", "01", "02"]);
   assert.deepEqual(coinParts(10203, (name) => TEXT[name]), ["1 Gold", "2 Silber", "3 Kupfer"]);
 });
+
+test("loot: another player's handout in sight is a LOOT_ITEM line (OnItemPushResult 0x523900)", async () => {
+  const handlers = new Map<number, (packet: WorldPacket) => void>();
+  const chat: string[] = [];
+  const text: Record<string, string> = { ...TEXT, LOOT_ITEM: "%s bekommt Beute: %s.", LOOT_ITEM_MULTIPLE: "%s bekommt Beute: %sx%d.", CREATED_ITEM: "%s stellt her: %s." };
+  new Loot({
+    session: { on: (opcode: number, handler: (packet: WorldPacket) => void) => { handlers.set(opcode, handler); return () => {}; }, send: () => {}, waitFor: () => Promise.reject(new Error("no")) } as never,
+    emit: () => {}, text: (name) => text[name],
+    item: (entry) => ({ name: `item${entry}`, quality: 2, icon: "", link: `[item${entry}]` }),
+    load: async () => {}, chat: (type, line) => chat.push(`${type}: ${line}`), player: () => 2n, log: () => {},
+    playerInSight: (guid) => (guid === 9n ? "Floleadxwslo" : undefined),
+  });
+  const push = (player: bigint, received: number, created: number, count: number) =>
+    handlers.get(OPCODES.SMSG_ITEM_PUSH_RESULT)!({ opcode: 0, payload: new PacketWriter().u64(player).u32(received).u32(created).u32(1).u8(255).u32(23).u32(20513).u32(0).u32(0).u32(count).u32(count).toUint8Array() });
+  push(9n, 0, 0, 1);      // looted (a master-loot handout)
+  push(9n, 0, 0, 3);
+  push(9n, 1, 0, 1);      // received (a trade, a mail): no line for another player
+  push(9n, 1, 1, 1);      // created
+  push(77n, 0, 0, 1);     // a player out of sight: no line
+  await tick();
+  assert.deepEqual(chat, ["LOOT: Floleadxwslo bekommt Beute: [item20513].", "LOOT: Floleadxwslo bekommt Beute: [item20513]x3.",
+    "LOOT: Floleadxwslo stellt her: [item20513]."]);
+});
+
+test("loot: GlobalStrings formats in order and with positions", async () => {
+  const { formatText } = await import("../src/world/Loot.ts");
+  assert.equal(formatText("%s bekommt Beute: %sx%d.", ["A", "[x]", 3]), "A bekommt Beute: [x]x3.");
+  assert.equal(formatText("%2$s für %1$s (%3$d)", ["A", "[x]", 2.7]), "[x] für A (2)");
+});

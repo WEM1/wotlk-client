@@ -1113,7 +1113,8 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("GetTrackingInfo", nothing);
   fn("GetTrackingTexture", nil);
   fn("GetGuildInfo", nothing);
-  fn("IsInGuild", nil);
+  // IsInGuild() (Wow.exe 0x60DB20): 1 while the player's PLAYER_GUILDID field is set, else nil.
+  fn("IsInGuild", (vm) => flag(vm, (world.player.fields.get(F.PLAYER_GUILDID) ?? 0) !== 0));
   fn("GetNumTalentTabs", zero);
   fn("GetNumTalentGroups", yes);
   fn("GetActiveTalentGroup", yes);

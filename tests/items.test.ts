@@ -81,12 +81,15 @@ test("item tooltip lines: the client's strings in the native order", () => {
     DAMAGE_SCHOOL3: "Feuer", DURABILITY_TEMPLATE: "Haltbarkeit %1$d / %2$d", ITEM_CLASSES_ALLOWED: "Klassen: %s",
     ITEM_MIN_LEVEL: "Benötigt Stufe %d", ITEM_SPELL_TRIGGER_ONEQUIP: "Anlegen:", ITEM_MOD_HIT_RATING: "Erhöht Trefferwertung um %d.",
   };
-  // A small stand-in for the client's format: positional and plain %d/%s/%c/%.Nf.
+  // A small stand-in for the client's format (Lua's string.format with positions): %d/%s/%c/%.Nf.
   const format = (pattern: string, ...args: (string | number)[]) => {
     let next = 0;
     return pattern.replace(/%(?:(\d)\$)?(\.\d)?([dscf])/g, (_all, position: string | undefined, precision: string | undefined, kind: string) => {
       const value = args[position ? Number(position) - 1 : next++]!;
-      return kind === "f" ? Number(value).toFixed(Number(precision?.slice(1) ?? 6)) : kind === "d" ? String(Math.trunc(Number(value))) : String(value);
+      // %c takes a character code, as Lua's string.format: a text there is an error.
+      if (kind === "c" && typeof value !== "number") throw new Error("bad argument to 'format' (number expected, got string)");
+      return kind === "f" ? Number(value).toFixed(Number(precision?.slice(1) ?? 6)) : kind === "d" ? String(Math.trunc(Number(value)))
+        : kind === "c" ? String.fromCharCode(Number(value)) : String(value);
     });
   };
   const host: ItemTooltipHost = {
