@@ -208,6 +208,9 @@ export class Frame extends Region implements ScriptObject {
   /** Script handler name → Lua function reference. */
   readonly scripts = new Map<string, number>();
   readonly events = new Set<string>();
+  /** RegisterAllEvents: every event, except those unregistered one by one since (`allEventsExcept`). */
+  allEvents = false;
+  readonly allEventsExcept = new Set<string>();
   strata: FrameStrata = "MEDIUM";
   level = 0;
   scale = 1;

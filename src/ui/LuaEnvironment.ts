@@ -131,9 +131,19 @@ function hooksecurefunc(tableOrName, nameOrHook, hook)
   end
 end
 
-local errorHandler = function(message) __ReportError(tostring(message)) end
+local defaultErrorHandler = function(message) __ReportError(tostring(message)) end
+local errorHandler = defaultErrorHandler
 function seterrorhandler(f) errorHandler = f end
 function geterrorhandler() return errorHandler end
+-- Interface errors reach the handler as FrameScript_HandleError (Wow.exe 0x819730) passes them
+-- (UiRuntime.scriptError). This client also reports each one with its traceback, whatever the handler.
+function __CallErrorHandler(message, full)
+  __ReportError(full)
+  if errorHandler ~= defaultErrorHandler then errorHandler(message) end
+end
+-- debuginfo and debugload (Wow.exe registers both at 0x8E5250, a shared stub that returns 0 values).
+function debuginfo() end
+function debugload() end
 function debugstack(start, top, bottom) return debug.traceback("", (start or 1) + 1) end
 `;
 

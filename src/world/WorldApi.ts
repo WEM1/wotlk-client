@@ -288,6 +288,29 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     return 0;
   });
 
+  // SendAddonMessage(prefix, text[, type[, target]]) (Wow.exe 0x500560): "prefix<TAB>text" (at most
+  // 2999 bytes) as CMSG_MESSAGECHAT in LANG_ADDON (0xFFFFFFFF). PARTY by default; RAID outside a raid
+  // goes to PARTY; only PARTY, RAID, GUILD, BATTLEGROUND and WHISPER, any case; PARTY without a party
+  // sends nothing; WHISPER needs a target. The receiving side is Chat.#addon (CHAT_MSG_ADDON).
+  fn("SendAddonMessage", (vm) => {
+    const prefix = vm.toString(1) ?? "";
+    const text = vm.toString(2) ?? "";
+    if (!prefix && !text) return vm.raise('Usage: SendAddonMessage("prefix", "message" [,"type"] [,"target"])');
+    let type = "PARTY";
+    if (vm.type(3) === LuaType.String || vm.type(3) === LuaType.Number) {
+      type = (vm.toString(3) ?? "").toUpperCase();
+      if (!["PARTY", "RAID", "GUILD", "BATTLEGROUND", "WHISPER"].includes(type)) return vm.raise("Unknown addon chat type");
+      if (type === "RAID" && (world.group?.raid.length ?? 0) === 0) type = "PARTY";
+    }
+    if (type === "PARTY" && !(world.group?.party.some((guid) => guid !== 0n) ?? false)) return 0;
+    const target = vm.toString(4);
+    if (type === "WHISPER" && !target) return vm.raise("SendAddonMessage(): Whisper message missing target player!");
+    const bytes = new TextEncoder().encode(`${prefix}\t${text}`);
+    const message = bytes.length > 2999 ? new TextDecoder().decode(bytes.subarray(0, 2999)).replace(/�$/, "") : `${prefix}\t${text}`;
+    host.chat.send(message, type, 0xffffffff, type === "WHISPER" ? target : undefined);
+    return 0;
+  });
+
   for (const name of WORLD_NOT_IN_M1) fn(name, nothing);
 
   // ------------------------------------------------------------------ build and account

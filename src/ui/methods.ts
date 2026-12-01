@@ -572,9 +572,9 @@ export function installMethods(runtime: UiRuntime, hooks: CreateHooks, layout: (
     runtime.unregisterEvent(self, event);
     return none;
   });
-  def<Frame>("Frame", "UnregisterAllEvents", (self) => { for (const event of [...self.events]) runtime.unregisterEvent(self, event); return none; });
-  def<Frame>("Frame", "RegisterAllEvents", () => none);
-  def<Frame>("Frame", "IsEventRegistered", (self, vm) => { vm.pushBoolean(self.events.has(vm.argString(2))); return 1; });
+  def<Frame>("Frame", "UnregisterAllEvents", (self) => { runtime.unregisterAllEvents(self); return none; });
+  def<Frame>("Frame", "RegisterAllEvents", (self) => { runtime.registerAllEvents(self); return none; });
+  def<Frame>("Frame", "IsEventRegistered", (self, vm) => { vm.pushBoolean(runtime.isEventRegistered(self, vm.argString(2))); return 1; });
   def<Frame>("Frame", "SetFrameStrata", (self, vm) => {
     const strata = vm.argString(2).toUpperCase();
     if ((STRATA as readonly string[]).includes(strata)) self.strata = strata as FrameStrata;

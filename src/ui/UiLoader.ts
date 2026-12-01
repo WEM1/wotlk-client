@@ -185,7 +185,7 @@ export class UiLoader implements CreateHooks {
           lua.pcall(2, 0);
         }
       } catch (error) {
-        this.#runtime.report(error instanceof Error ? error.message : String(error));
+        this.#runtime.scriptError(error instanceof Error ? error.message : String(error));
       }
     } else if (path.toLowerCase().endsWith(".xml")) {
       let root: XmlElement;

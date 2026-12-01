@@ -72,6 +72,8 @@ export class UiRuntime {
   readonly #metatables = new Map<ObjectType, number>();
   readonly #globalBodies = new Map<string, (vm: Lua) => number>();
   readonly #eventFrames = new Map<string, Frame[]>();
+  /** Frames registered for all events (RegisterAllEvents), in the order they registered. */
+  readonly #allEventFrames: Frame[] = [];
   /** Told about every event fired, before the frames get it (the automation's event log). */
   readonly eventObservers = new Set<(event: string, args: readonly ScriptArg[]) => void>();
   /** Report errors here as they happen (the console in the browser, the test in Node). */
@@ -347,7 +349,7 @@ export class UiRuntime {
     try {
       vm.pcall(args.length + 1, 0);
     } catch (error) {
-      this.report(error instanceof LuaError ? error.message : String(error));
+      this.scriptError(error instanceof LuaError ? error.message : String(error));
     }
     for (let index = saved; index >= 1; index--) vm.setGlobal(`arg${index}`);
     vm.setGlobal("this");
@@ -425,6 +427,27 @@ export class UiRuntime {
     this.onError?.(error);
   }
 
+  /**
+   * A Lua error in interface code, as FrameScript_HandleError (Wow.exe 0x819730) hands it on: to the
+   * function seterrorhandler set (the message without the traceback). While the default handler is
+   * set, the error is reported here with its traceback (src/ui/LuaEnvironment.ts __CallErrorHandler).
+   */
+  scriptError(message: string): void {
+    const vm = this.lua;
+    const top = vm.top();
+    try {
+      if (vm.getGlobal("__CallErrorHandler") !== LuaType.Function) { this.report(message); return; }
+      vm.pushString(message.split("\nstack traceback:")[0]!);
+      vm.pushString(message);
+      vm.pcall(2, 0);
+    } catch (error) {
+      this.report(message);
+      this.report(error instanceof LuaError ? error.message : String(error));
+    } finally {
+      vm.setTop(top);
+    }
+  }
+
   // ------------------------------------------------------------------ events and visibility
 
   registerEvent(frame: Frame, event: string): void {
@@ -435,7 +458,30 @@ export class UiRuntime {
     list.push(frame);
   }
 
+  /** RegisterAllEvents (Wow.exe 0x49F0E0 → RegisterAllScriptEvents): the frame gets every event. */
+  registerAllEvents(frame: Frame): void {
+    frame.allEventsExcept.clear();
+    if (frame.allEvents) return;
+    frame.allEvents = true;
+    this.#allEventFrames.push(frame);
+  }
+
+  /** UnregisterAllEvents: the named events and the all-events registration go. */
+  unregisterAllEvents(frame: Frame): void {
+    for (const event of [...frame.events]) this.unregisterEvent(frame, event);
+    frame.allEvents = false;
+    frame.allEventsExcept.clear();
+    const at = this.#allEventFrames.indexOf(frame);
+    if (at >= 0) this.#allEventFrames.splice(at, 1);
+  }
+
+  /** IsEventRegistered. */
+  isEventRegistered(frame: Frame, event: string): boolean {
+    return frame.events.has(event) || (frame.allEvents && !frame.allEventsExcept.has(event));
+  }
+
   unregisterEvent(frame: Frame, event: string): void {
+    if (frame.allEvents) frame.allEventsExcept.add(event);
     if (!frame.events.delete(event)) return;
     const list = this.#eventFrames.get(event);
     const at = list?.indexOf(frame) ?? -1;
@@ -445,8 +491,14 @@ export class UiRuntime {
   /** Delivers an event to every frame registered for it, in registration order. */
   fireEvent(event: string, ...args: ScriptArg[]): void {
     for (const observe of this.eventObservers) observe(event, args);
-    for (const frame of [...(this.#eventFrames.get(event) ?? [])]) {
+    const named = [...(this.#eventFrames.get(event) ?? [])];
+    for (const frame of named) {
       if (frame.events.has(event)) this.callScript(frame, "OnEvent", event, ...args);
+    }
+    // RegisterAllScriptEvents registers each known event at the call; here such frames come after
+    // the frames registered for the event by name (an approximation of that order).
+    for (const frame of [...this.#allEventFrames]) {
+      if (frame.allEvents && !frame.allEventsExcept.has(event) && !named.includes(frame)) this.callScript(frame, "OnEvent", event, ...args);
     }
   }
 
