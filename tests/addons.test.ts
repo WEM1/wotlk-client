@@ -287,3 +287,19 @@ test("a widget method the native client has but this one lacks raises a named er
   assert.throws(() => ui.runtime.lua.run('local f = CreateFrame("Frame") f:NotYetBuiltMethod()', "=test"),
     /Frame:NotYetBuiltMethod is not implemented in wotlk-client/);
 });
+
+test("a placeholder raises for an add-on's own call and stays quiet for Blizzard's interface", async () => {
+  const { guardPlaceholders } = await import("../src/client/ClientApi.ts");
+  const { PLACEHOLDERS } = await import("../src/world/WorldApi.ts");
+  const ui = createInterface();
+  ui.runtime.setGlobalFunction("CalendarGetNumPendingInvites", PLACEHOLDERS.zero);
+  ui.runtime.setGlobalFunction("GetNumAddOns", PLACEHOLDERS.zero);
+  ui.runtime.setGlobalFunction("GetNumAddOns", (vm) => { vm.pushNumber(7); return 1; }); // replaced: not a placeholder
+  const wrapped = guardPlaceholders(ui.runtime);
+  assert.ok(wrapped.includes("CalendarGetNumPendingInvites") && !wrapped.includes("GetNumAddOns"));
+  ui.runtime.lua.run("BlizzardSaw = CalendarGetNumPendingInvites()", "@Interface\\FrameXML\\Minimap.lua");
+  ui.runtime.lua.run("LodSaw = CalendarGetNumPendingInvites()", "@Interface\\AddOns\\Blizzard_Calendar\\Blizzard_Calendar.lua");
+  assert.equal(evaluate(ui, "BlizzardSaw, LodSaw, GetNumAddOns()"), "0,0,7");
+  assert.throws(() => ui.runtime.lua.run("CalendarGetNumPendingInvites()", "@Interface\\AddOns\\RaidLedger\\Raid.lua"),
+    /CalendarGetNumPendingInvites is not implemented in wotlk-client \(a placeholder\)/);
+});

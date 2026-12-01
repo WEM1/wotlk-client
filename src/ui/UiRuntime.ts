@@ -70,6 +70,7 @@ export class UiRuntime {
   readonly #objects = new Map<number, UiObject>();
   readonly #methods = new Map<string, Map<string, Method>>();
   readonly #metatables = new Map<ObjectType, number>();
+  readonly #globalBodies = new Map<string, (vm: Lua) => number>();
   readonly #eventFrames = new Map<string, Frame[]>();
   /** Told about every event fired, before the frames get it (the automation's event log). */
   readonly eventObservers = new Set<(event: string, args: readonly ScriptArg[]) => void>();
@@ -284,6 +285,17 @@ export class UiRuntime {
 
   setGlobalFunction(name: string, fn: (vm: Lua) => number): void {
     this.lua.setGlobalFunction(name, fn);
+    this.#globalBodies.set(name, fn);
+  }
+
+  /** The globals that got a host function, in install order. */
+  globalFunctionNames(): string[] {
+    return [...this.#globalBodies.keys()];
+  }
+
+  /** The host body last installed for a global function (a later install replaces an earlier one). */
+  globalBody(name: string): ((vm: Lua) => number) | undefined {
+    return this.#globalBodies.get(name);
   }
 
   // ------------------------------------------------------------------ scripts

@@ -37,7 +37,7 @@ import { TabTargeting, UNIT_FLAGS_NEVER_ATTACKABLE } from "../world/TabTarget.ts
 import { unitLabels, type WorldLabel } from "../world3d/UnitNames.ts";
 import { FloatingTexts, floatingState } from "../world3d/FloatingText.ts";
 import { AddOns, type AddOnEntry } from "../world/AddOns.ts";
-import { installMissingGlobals, installMissingMethods } from "../client/ClientApi.ts";
+import { guardPlaceholders, installMissingGlobals, installMissingMethods } from "../client/ClientApi.ts";
 import { Bindings } from "../world/Bindings.ts";
 import { Automation } from "./Automation.ts";
 import { linkAgent } from "./AgentLink.ts";
@@ -392,6 +392,8 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     });
     loading.progress = 0.6;
     world.input.bindings = (key, down) => bindings?.press(key, down) ?? false;
+    // After every install: a placeholder still in place raises for an add-on's own calls (ClientApi.ts).
+    guardPlaceholders(world.ui.runtime);
     addOns?.loadAtStart();
     // What the engine fires once the interface is loaded and the character is in the world: saved
     // settings, the chat colors and windows (applied by FloatingChatFrame_Update), login, the world.

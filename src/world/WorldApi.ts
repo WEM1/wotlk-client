@@ -163,6 +163,17 @@ const STARTS = new WeakMap<UiRuntime, () => void>();
  * The events the engine fires once the world interface is loaded: saved settings, the chat colors,
  * the chat windows (applied by FloatingChatFrame_Update), login, entering the world.
  */
+/**
+ * The placeholder bodies of engine functions this client does not do yet (the RE ledger's "stub"
+ * rows). Blizzard's interface keeps calling them quietly; an add-on that calls one gets a named
+ * error (src/client/ClientApi.ts guardPlaceholders).
+ */
+export const PLACEHOLDERS = Object.freeze({
+  nothing: (() => 0) as (vm: Lua) => number,
+  nil: (vm: Lua) => { vm.pushNil(); return 1; },
+  zero: (vm: Lua) => { vm.pushNumber(0); return 1; },
+});
+
 export function worldStart(runtime: UiRuntime): void {
   const start = STARTS.get(runtime);
   if (!start) throw new Error("installWorldApi was not called for this runtime");
@@ -217,9 +228,7 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     vm.pushNumber(speed);
     return 1;
   });
-  const nothing = () => 0;
-  const nil = (vm: Lua) => { vm.pushNil(); return 1; };
-  const zero = (vm: Lua) => { vm.pushNumber(0); return 1; };
+  const { nothing, nil, zero } = PLACEHOLDERS;
   const yes = (vm: Lua) => { vm.pushNumber(1); return 1; };
   const flag = (vm: Lua, value: boolean) => { vm.push(value ? 1 : undefined); return 1; };
   const { world, characters, tables, cvars } = host;

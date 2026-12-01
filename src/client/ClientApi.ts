@@ -12,6 +12,7 @@
 
 import tables from "../../tools/re/wow-api.json" with { type: "json" };
 import { isA, type ObjectType } from "../ui/objects.ts";
+import { PLACEHOLDERS } from "../world/WorldApi.ts";
 import type { UiRuntime } from "../ui/UiRuntime.ts";
 
 export interface ApiTable { readonly table: string; readonly entries: readonly (readonly [string, string])[] }
@@ -90,4 +91,48 @@ export function installMissingMethods(runtime: UiRuntime, kinds: ReadonlyMap<str
     for (const [kind, methods] of kinds) if (isA(type, kind)) for (const name of methods) names.add(name);
     return [...names];
   });
+}
+
+/**
+ * Wraps every global that still has a placeholder body (WorldApi PLACEHOLDERS) in a Lua function that
+ * looks at its caller: code from a third-party add-on (chunk `@Interface\AddOns\<Name>\…`, not
+ * `Blizzard_…`) gets `<name> is not implemented in wotlk-client (a placeholder)`; Blizzard's own
+ * interface keeps the quiet placeholder, so it runs as before. Calls through an add-on's XML script
+ * handlers or through Blizzard functions are not caught. Answers the names it wrapped.
+ */
+export function guardPlaceholders(runtime: UiRuntime): string[] {
+  const bodies = new Set<unknown>(Object.values(PLACEHOLDERS));
+  const lua = runtime.lua;
+  lua.getGlobal("debug");
+  const hasDebug = !lua.isNoneOrNil(-1);
+  lua.pop(1);
+  if (!hasDebug) throw new Error("guardPlaceholders needs the debug library to see the caller");
+  // The chunk names the add-on loader gives: `@Interface\AddOns\<Name>\<file>` (backslash = char 92).
+  lua.load(`local getinfo, sub, error = debug.getinfo, string.sub, error
+    local addOns = "@Interface" .. string.char(92) .. "AddOns" .. string.char(92)
+    local blizzard = addOns .. "Blizzard_"
+    return function(name, quiet)
+      local message = name .. " is not implemented in wotlk-client (a placeholder)"
+      return function(...)
+        local info = getinfo(2, "S")
+        local source = info and info.source or ""
+        if sub(source, 1, #addOns) == addOns and sub(source, 1, #blizzard) ~= blizzard then
+          error(message, 2)
+        end
+        return quiet(...)
+      end
+    end`, "=placeholder guard");
+  lua.pcall(0, 1);
+  const wrapped: string[] = [];
+  for (const name of runtime.globalFunctionNames()) {
+    if (!bodies.has(runtime.globalBody(name))) continue;
+    lua.pushValue(-1);
+    lua.pushString(name);
+    lua.getGlobal(name);
+    lua.pcall(2, 1);
+    lua.setGlobal(name);
+    wrapped.push(name);
+  }
+  lua.pop(1);
+  return wrapped;
 }
