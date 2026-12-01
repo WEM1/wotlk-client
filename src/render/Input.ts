@@ -66,6 +66,10 @@ export class Input implements InteractionState {
   constructor(canvas: HTMLCanvasElement, runtime: UiRuntime, renderer: UiRenderer, state: InputState) {
     this.#canvas = canvas;
     this.#state = state;
+    // The state outlives an interface (login screen, world, a /reload); the new one has no hovered frame
+    // yet (this.hover), so GetMouseFocus must not keep answering the old interface's frame until the
+    // hover changes (Forge live run b06cfa780355: a login screen options frame, long gone).
+    state.mouseFocus = undefined;
     this.#runtime = runtime;
     this.#renderer = renderer;
     const field = document.createElement("input");
