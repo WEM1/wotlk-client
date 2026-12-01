@@ -2,19 +2,22 @@
 //
 // Light.dbc (3.3.5a, 15 fields): 0 id, 1 map, 2–4 position, 5 inner and 6 outer radius, 7–14 the
 // LightParams rows (7 clear weather; underwater, storm and death follow). Positions and radii are in
-// thirty-sixths of a yard on the map grid's axes (Kelsidavis/WoWee light_coords.hpp): world x =
-// 17066.67 − field 4 / 36, world y = 17066.67 − field 2 / 36, height = field 3 / 36. Checked against
-// the data here: Stormwind, Ironforge, Tirisfal and Duskwood fall inside their own lights with this
-// mapping and with no other. A light at 0, 0, 0 with no radius is the map's own (its sky everywhere
-// else; Northshire has only that one).
+// thirty-sixths of a yard on the map grid's axes (TransformMapCoord, Wow.exe 0x7EAF60): world x =
+// 17066.67 − field 4 / 36, world y = 17066.67 − field 2 / 36, height = field 3 / 36, radii / 36. Wow.exe
+// leaves out the 17066.67 in a dungeon, but it transforms the table once at start (ClientDBInitialize),
+// before any map, so the offset always applies; a light at 0, 0, 0 it leaves untouched. Checked
+// against the data here: Stormwind, Ironforge, Tirisfal and Duskwood fall inside their own lights.
+// A light at 0, 0, 0 with no radius is the map's own (its sky everywhere else; Northshire has only
+// that one).
 //
 // LightIntBand (18 colour channels per LightParams row) and LightFloatBand (6 float channels): the
-// row for LightParams p, channel c has id (p − 1) × n + c + 1 (WoWee light_band_block.hpp; the
-// counts check out: 15300 = 850 × 18 rows). Fields: 1 key count, 2–17 key times in half minutes
-// (0–2879), 18–33 values: colours 0x00RRGGBB, floats. Channels (WoWee lighting_manager.hpp): colour
-// 0 direct (sun) light, 1 ambient, 2 sky top, 3 sky middle, 4 and 5 sky bands, 6 smog (horizon),
-// 7 fog, 14 and 15 ocean near and far, 16 and 17 river near and far (wowdev LightIntBand); float 0
-// fog end (in thirty-sixths of a yard), 1 fog start as a fraction of the end. LightParams.dbc 5–8:
+// row for LightParams p, channel c has id (p − 1) × n + c + 1 (LoadLightIntBand 0x7EBF30, the float
+// one 0x7EBF90; 15300 = 850 × 18 rows). Fields: 1 key count, 2–17 key times in half minutes
+// (0–2879), 18–33 values: colours 0x00RRGGBB, floats. Channels (LoadLightingBands 0x7EBFF0): colour
+// 0 direct (sun) light, 1 ambient, 2–7 the six sky colours (7 is the fog colour; by wowdev
+// LightIntBand: 2 sky top, 3 sky middle, 4 and 5 sky bands, 6 smog), 8 shadow, 9–13 sun and clouds,
+// 14–17 water (by wowdev: 14 and 15 ocean near and far, 16 and 17 river near and far); float 0 fog
+// end (divided by 36, 0x7EAEF0), 1 fog start as a fraction of the end (clamped to ±1). LightParams.dbc 5–8:
 // the water's alpha shallow and deep, the ocean's shallow and deep.
 // Between keys the values are linear, wrapping over midnight.
 //

@@ -10,7 +10,8 @@
 //   the start not among them, the last the destination;
 // - else (WriteLinearPath): the destination (3 f32), then count - 1 points between, each packed in a
 //   u32 as its offset from the middle of start and destination: x 11 bits, y 11 bits, z 10 bits,
-//   signed, in quarter yards, point = middle - offset (WoWee spline_packet.cpp decodePackedDelta).
+//   signed, in quarter yards, point = middle - offset (ReadPackedVector3, Wow.exe 0x7152B0, from the
+//   monster-move handler 0x73C8E0; flags 0x42000 select the smooth path there).
 // The points are the server's path over the ground (mmaps); a line from start to destination cuts
 // through every hill between them. The unit goes along them at an even speed over the duration
 // (the server spaces a spline's time by its segments' lengths), through a Catmull-Rom curve when

@@ -7,10 +7,10 @@
 // 8, then MOPY, MOVI, MOVT, MONR, MOTV, MOBA (24 bytes: start index 12, count 16, material 23),
 // MOCV; a repeated sub-chunk concatenates).
 //
-// The placement matrix (MODF, and MDDF for M2) is Kelsidavis/WoWee `placement_transform.hpp`:
-// translate, rotate Z by r1 + 180°, Y by r0, X by r2, scale. WoWee's render axes are this client's
-// world axes (x north, y west, z up), and that order reproduces the bounding boxes MODF stores for
-// all 1469 tilted 3.3.5a placements.
+// The placement matrix (MODF, and MDDF for M2) as Wow.exe builds it (CMap::CreateMapObjDef 0x7BF460,
+// CreateDoodadDef 0x7BECD0): translate, rotate Z by r1 + 180°, Y by r0, X by r2, then for a doodad
+// scale by its u16 scale / 1024, in world axes (x north, y west, z up). That order reproduces the
+// bounding boxes MODF stores for all 1469 tilted 3.3.5a placements.
 
 import type { Mat4 } from "./Matrix.ts";
 
@@ -181,7 +181,7 @@ export function parseWmoGroup(bytes: Uint8Array): WmoGroup {
   return { flags, positions, normals: normals.length === positions.length ? normals : new Float32Array(positions.length), uvs, colors, indices, batches, triangleFlags, bounds, transitionalBatches, bsp };
 }
 
-/** The model matrix of an MDDF/MODF placement (WoWee's order; see the top of this file). */
+/** The model matrix of an MDDF/MODF placement (Wow.exe 0x7BF460 and 0x7BECD0; see the top of this file). */
 export function placementMatrix(position: readonly number[], rotationDeg: readonly number[], scale: number): Mat4 {
   const rad = Math.PI / 180;
   const [x, y, z] = [rotationDeg[2]! * rad, rotationDeg[0]! * rad, (rotationDeg[1]! + 180) * rad];

@@ -3,8 +3,11 @@
 // the placed models and buildings). Pure: bytes in, typed arrays out, so it runs in a worker too.
 //
 // Layout and rules from Onixaz/benilla-wotlk (`benilla-adt`, `benilla-wdt`, `benilla-formats`
-// terrain.rs; addresses from 12340 in their comments), checked against Kelsidavis/WoWee
-// (`adt_loader.cpp`, `terrain_mesh.cpp`):
+// terrain.rs; addresses from 12340 in their comments). Confirmed in Wow.exe: the MCNK header offsets
+// (SMChunk), RLE alpha for a layer with 0x200 (CMapRenderChunk::DecodeAlphaRLE 0x7B7420, used by
+// 0x7B74A0), the 4-bit alpha path, the chunk's 0x8000 passed to the alpha unpacking, and the MDDF and
+// MODF positions (CMap::CreateDoodadDef 0x7BECD0, CreateMapObjDef 0x7BF460: centre − p.z,
+// centre − p.x, p.y):
 //
 // - Chunks are IFF: a reversed four-letter magic, a u32 size, the payload.
 // - MCNK: a 128-byte header (flags 0x00, index x 0x04, y 0x08, layer count 0x0C, offsets of MCVT

@@ -26,6 +26,10 @@ The other files that came from that project were replaced by new implementations
 `ByteStream.ts`, `WorldConnection.ts`, the handshake, character list and reader of
 `WorldSession.ts`, `src/lua/LuaWasm.ts` and `src/locale/ClientLocale.ts`.
 
-These files cite facts from Kelsidavis/WoWee; each fact is being confirmed in Wow.exe or the client's
-data and cited there: `src/data/LightTables.ts`, `src/world/ObjectMovement.ts`, `src/world3d/Adt.ts`,
-`src/world3d/Wmo.ts`.
+## Facts first read in other projects
+
+`src/data/LightTables.ts`, `src/world/ObjectMovement.ts`, `src/world3d/Adt.ts` and
+`src/world3d/Wmo.ts` once cited Kelsidavis/WoWee for facts about the client (light coordinates and
+bands, packed spline points, the ADT layout, the placement matrix). Each fact was confirmed in Wow.exe
+build 12340 on 1 Dec 2026, and the files now cite the Wow.exe address instead; no WoWee code is in
+this repository.
