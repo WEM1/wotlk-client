@@ -57,8 +57,30 @@ export interface AutomationView {
     stats(): unknown; camera: { yaw: number; pitch: number; distance: number }; project(point: readonly number[], screenWidth: number): { x: number; y: number } | undefined;
     groundAt(x: number, y: number, z: number): number | undefined; blocked(from: readonly number[], to: readonly number[]): number | undefined;
     placedUnits(): ReadonlyMap<unknown, { z: number; top: number }>;
+    /** The object under a screen point (WorldView.pick); a game object only where `usable` takes it. */
+    pick?(x: number, y: number, screenWidth: number, skip: bigint | undefined, usable?: (guid: bigint) => boolean): bigint | undefined;
   } | undefined;
   readonly mover?: { readonly position: { x: number; y: number; z: number }; face(facing: number): void } | undefined;
+}
+
+/**
+ * Where a click on a unit or object reaches it as a player's would: its middle on the screen when no frame
+ * holds the mouse there, else the visible point of it nearest the middle that no frame covers (a press on
+ * a frame never reaches the world, Input.#down). `free(x, y)`: no frame (or the WorldFrame) is there;
+ * `hits(x, y)`: the world pick there is the object. Screen points are interface units (768 high).
+ */
+export function reachablePoint(middle: { x: number; y: number }, width: number, free: (x: number, y: number) => boolean,
+  hits: (x: number, y: number) => boolean, step = 24): { x: number; y: number } | undefined {
+  if (free(middle.x, middle.y)) return middle;
+  let best: { x: number; y: number; d: number } | undefined;
+  for (let y = step / 2; y < 768; y += step) {
+    for (let x = step / 2; x < width; x += step) {
+      const d = Math.hypot(x - middle.x, y - middle.y);
+      if (best && d >= best.d) continue;
+      if (free(x, y) && hits(x, y)) best = { x, y, d };
+    }
+  }
+  return best && { x: best.x, y: best.y };
 }
 
 interface Entry { seq: number; t: number }
@@ -272,8 +294,15 @@ export class Automation {
         // Half the model's drawn height (the pick hits the mesh itself, so a small creature needs it).
         const placed = world.placedUnits().get(found.object);
         const middle = placed ? Math.max(0.1, (placed.top - placed.z) / 2) : 1;
-        const point = world.project([found.at.x, found.at.y, found.at.z + middle], width);
-        if (!point || point.x < 0 || point.x > width || point.y < 0 || point.y > 768) throw new Error("the unit is not on the screen (camera --at it first)");
+        const centre = world.project([found.at.x, found.at.y, found.at.z + middle], width);
+        if (!centre || centre.x < 0 || centre.x > width || centre.y < 0 || centre.y > 768) throw new Error("the unit is not on the screen (camera --at it first)");
+        // Its middle may lie under a window (an addon's over a large chest): aim where it shows uncovered.
+        const renderer = need().renderer;
+        const free = (x: number, y: number) => { const frame = renderer.hitTest(x, y); return !frame || frame.name === "WorldFrame"; };
+        const guid = found.object.guid;
+        const hits = (x: number, y: number) => world.pick?.(x, y, width, client.world.player.guid, (each) => each === guid) === guid;
+        const point = reachablePoint(centre, width, free, hits);
+        if (!point) throw new Error(`the unit is covered by ${renderer.hitTest(centre.x, centre.y)?.name ?? "a frame"} wherever it shows`);
         this.#dispatch(point.x, point.y, "move", "LeftButton");
         const at = { x: Math.round(point.x), y: Math.round(point.y) };
         if (command === "hover-unit") return { guid: found.object.guid.toString(16), at, mouseover: client.world.mouseover?.toString(16) };
