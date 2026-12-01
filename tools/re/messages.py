@@ -10,14 +10,28 @@ import struct
 import sys
 from pathlib import Path
 
-import pefile
-
 exe = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.environ.get("CLIENT_DIR", "")) / "Wow.exe"
 if not exe.is_file():
     sys.exit(f"no Wow.exe at {exe}: pass its path or set CLIENT_DIR")
-pe = pefile.PE(str(exe), fast_load=True)
-base = pe.OPTIONAL_HEADER.ImageBase
-image = pe.get_memory_mapped_image()
+data = exe.read_bytes()
+# The image as the loader maps it, read with the standard library (no pefile): ImageBase, then each
+# section's raw bytes at its virtual address.
+header = struct.unpack_from("<I", data, 0x3C)[0]
+if data[header:header + 4] != b"PE" + bytes(2):
+    sys.exit(f"{exe} is not a PE file")
+sections = struct.unpack_from("<H", data, header + 6)[0]
+optional_size = struct.unpack_from("<H", data, header + 20)[0]
+base = struct.unpack_from("<I", data, header + 24 + 28)[0]
+image_size = struct.unpack_from("<I", data, header + 24 + 56)[0]
+mapped = bytearray(max(image_size, len(data)))
+headers_size = struct.unpack_from("<I", data, header + 24 + 60)[0]
+mapped[:headers_size] = data[:headers_size]
+for index in range(sections):
+    at = header + 24 + optional_size + index * 40
+    virtual_size, virtual_address, raw_size, raw_offset = struct.unpack_from("<4I", data, at + 8)
+    size = min(raw_size, virtual_size or raw_size)
+    mapped[virtual_address:virtual_address + size] = data[raw_offset:raw_offset + size]
+image = bytes(mapped)
 TABLE, ROWS = 0xAC8AF0, 0x2DA
 
 
