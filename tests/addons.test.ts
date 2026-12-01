@@ -258,3 +258,21 @@ test("a function the native client has but this one lacks raises a named error",
   assert.equal(evaluate(ui, "type(NotYetBuilt), Present()"), "function");
   assert.throws(() => ui.runtime.lua.run("NotYetBuilt()", "=test"), /NotYetBuilt is not implemented in wotlk-client/);
 });
+
+test("each file of an add-on gets its name and one shared table (FrameScript_ExecuteBuffer 0x818E50)", async () => {
+  const { addOns, events } = await world({
+    Shared: {
+      "Shared.toc": "## Interface: 30300\nFirst.lua\nShared.xml\n",
+      "First.lua": 'local name, ns = ... ns.value = 41 Record("first " .. name)\n',
+      "Shared.xml": '<Ui><Script file="Second.lua"/></Ui>',
+      "Second.lua": 'local name, ns = ... Record("second " .. name .. " " .. (ns.value + 1))\n',
+    },
+    Other: {
+      "Other.toc": "## Interface: 30300\nO.lua\n",
+      "O.lua": 'local name, ns = ... Record("other " .. name .. " " .. tostring(ns.value))\n',
+    },
+  });
+  addOns.loadAtStart();
+  // Each add-on has its own table.
+  assert.deepEqual(events.sort(), ["first Shared", "other Other nil", "second Shared 42"]);
+});

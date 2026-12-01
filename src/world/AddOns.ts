@@ -283,7 +283,7 @@ export class AddOns {
     for (const dependency of addOn.requiredDeps) {
       if (!this.load(dependency, true)) { addOn.loading = false; return false; }
     }
-    this.#loader.run(addOn.order);
+    this.#loader.run(addOn.order, addOn.name);
     if (addOn.hasBindings && !addOn.blizzard) {
       this.#runtime.report(`Interface\\AddOns\\${addOn.name}\\Bindings.xml: add-on key bindings are not implemented in wotlk-client`);
     }

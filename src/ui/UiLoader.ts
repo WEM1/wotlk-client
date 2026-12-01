@@ -140,9 +140,31 @@ export class UiLoader implements CreateHooks {
     return files;
   }
 
-  /** Runs the files of `fetchToc` in order. Errors are reported to the runtime; loading goes on. */
-  run(order: readonly string[]): void {
-    for (const path of order) this.#runFile(path);
+  /** While an add-on loads: its name and the registry reference of its private table. */
+  #wrapper: { readonly name: string; readonly table: number } | undefined;
+
+  /**
+   * Runs the files of `fetchToc` in order. Errors are reported to the runtime; loading goes on.
+   * With `addOn`, each Lua file (also through XML `<Script file>`) is called with two arguments, the
+   * add-on's name and one table shared by all its files (`local name, ns = ...`): Wow.exe 0x5F80B0
+   * LoadAddOn creates the table and passes the name as FrameXML_CreateFrames' wrapper (0x814340), and
+   * FrameScript_ExecuteBuffer (0x818E50) calls the chunk with both. FrameXML's own files get none.
+   */
+  run(order: readonly string[], addOn?: string): void {
+    if (addOn === undefined) {
+      for (const path of order) this.#runFile(path);
+      return;
+    }
+    const lua = this.#runtime.lua;
+    lua.newTable();
+    const outer = this.#wrapper;
+    this.#wrapper = { name: addOn, table: lua.ref() };
+    try {
+      for (const path of order) this.#runFile(path);
+    } finally {
+      lua.unref(this.#wrapper.table);
+      this.#wrapper = outer;
+    }
   }
 
   #runFile(path: string): void {
@@ -153,7 +175,15 @@ export class UiLoader implements CreateHooks {
     }
     if (path.toLowerCase().endsWith(".lua")) {
       try {
-        this.#runtime.lua.run(text, `@${path}`);
+        const lua = this.#runtime.lua;
+        const wrapper = this.#wrapper;
+        if (!wrapper) lua.run(text, `@${path}`);
+        else {
+          lua.load(text, `@${path}`);
+          lua.pushString(wrapper.name);
+          lua.pushRef(wrapper.table);
+          lua.pcall(2, 0);
+        }
       } catch (error) {
         this.#runtime.report(error instanceof Error ? error.message : String(error));
       }
