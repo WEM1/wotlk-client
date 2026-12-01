@@ -201,6 +201,7 @@ export function installPetApi(runtime: UiRuntime, host: PetApiHost): void {
     if (at - 1 < 0 || at - 1 > 10) return vm.raise("Invalid slot in CastPetAction");
     const entry = slotEntry(at - 1);
     if (entry === 0) return 0;
+    if (!runtime.protectedActions.canPerform(2, "CastPetAction")) return 0;
     const token = vm.type(2) === LuaType.String ? vm.toString(2) : undefined;
     let target = world.target ?? 0n;
     if (token) {
@@ -217,6 +218,7 @@ export function installPetApi(runtime: UiRuntime, host: PetApiHost): void {
     const at = index(vm, "Usage: TogglePetAutocast(index)");
     if (at === undefined) return 0;
     if (at - 1 < 0 || at - 1 > 10) return vm.raise("Invalid slot in TogglePetAutocast");
+    if (!runtime.protectedActions.canPerform(2, "TogglePetAutocast")) return 0;
     const bar = host.petBar;
     if (!bar || !usable(false)) return 0;
     const slot = at - 1;
@@ -230,7 +232,10 @@ export function installPetApi(runtime: UiRuntime, host: PetApiHost): void {
     return 0;
   });
   // PetAttack([target]) (0x5d55b0): the attack command at the named unit, else at the player's target.
+  // PetAttack and CastPetAction send through CGPetInfo::SendPetAction, TogglePetAutocast through
+  // SetAutocast: both protected (CanPerformAction 2) before anything is sent.
   fn("PetAttack", (vm) => {
+    if (!runtime.protectedActions.canPerform(2, "PetAttack")) return 0;
     const token = vm.type(1) === LuaType.String ? vm.toString(1) : undefined;
     if (token) order(0x7000002, world.guidOf(token) ?? 0n, true);
     else order(0x7000002, 0n, false);

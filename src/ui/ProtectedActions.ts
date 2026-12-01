@@ -19,14 +19,16 @@
 // values (Blizzard code reading a variable an add-on wrote), and it treats an add-on's securecall
 // into Blizzard code as tainted, which Wow.exe does not.
 //
-// Checked so far: CalendarAddEvent (19), SetRaidSubgroup and SwapRaidSubgroup (11). Wow.exe also
-// checks these, which this client implements but does not check yet (each still lets add-on code
-// through): action 0 CastSpell, CastSpellByName, CastSpellByID, ToggleAutoRun, JumpOrAscendStart and
-// the other movement functions; 1 AttackTarget, StartAttack; 2 SpellStopCasting, SpellStopTargeting,
-// SpellTargetUnit, SpellTargetItem, PetAttack, CastPetAction, TogglePetAutocast; 3 RunMacro,
-// RunMacroText, StopMacro; 7 AcceptTrade; 12 CreateMacro, EditMacro, DeleteMacro; 13 SetBinding,
-// LoadBindings; 14 PickupAction, PlaceAction, PickupSpell, PickupMacro, ChangeActionBarPage;
-// 22 AutoEquipCursorItem, EquipCursorItem.
+// Checked (action): ToggleAutoRun, JumpOrAscendStart (0); SpellStopCasting, SpellStopTargeting,
+// SpellTargetUnit, SpellTargetItem, PetAttack, CastPetAction, TogglePetAutocast (2); RunMacro,
+// RunMacroText, StopMacro (3); SetRaidSubgroup, SwapRaidSubgroup (11); CreateMacro, EditMacro,
+// DeleteMacro (12); SetBinding, LoadBindings (13); PickupAction, PlaceAction, PickupSpell,
+// PickupMacro, ChangeActionBarPage (14); CalendarAddEvent (19); AutoEquipCursorItem (22).
+// Not checked, so add-on code still gets through: AttackTarget and StartAttack (action 1, decided
+// deep in the player's attack state); EquipCursorItem (22, only on some of its paths); the movement
+// functions this client does not implement. CastSpell, CastSpellByName and CastSpellByID are
+// protected by Wow.exe's Lua VM itself, not by CanPerformAction, and are not checked either.
+// AcceptTrade (7) is a stub: trading is not built.
 
 import type { Lua } from "../lua/Lua.ts";
 

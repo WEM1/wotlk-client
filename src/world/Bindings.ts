@@ -299,6 +299,8 @@ export class Bindings {
     });
     fn("SetBinding", (vm) => {
       const key = vm.argString(1).toUpperCase();
+      // CGUIBindings::Bind is protected out of combat (CanPerformAction 13); refused, SetBinding answers nil.
+      if (!this.#runtime.protectedActions.canPerform(13, "SetBinding")) { vm.pushNil(); return 1; }
       const command = vm.toString(2);
       if (command) this.#keys.set(key, command);
       else this.#keys.delete(key);
@@ -320,6 +322,8 @@ export class Bindings {
     fn("LoadBindings", (vm) => {
       const set = Math.trunc(vm.toNumber(1) ?? 0);
       if (set > 2) return vm.raise("Usage: LoadBindings(0||1||2)");
+      // CopyBindings (0x562B80) is protected out of combat (CanPerformAction 13).
+      if (!this.#runtime.protectedActions.canPerform(13, "LoadBindings")) return 0;
       this.#load(set);
       return 0;
     });

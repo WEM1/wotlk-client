@@ -122,6 +122,8 @@ export function installItemApi(runtime: UiRuntime, host: ItemApiHost): void {
     if (vm.type(1) === LuaType.Number) id = Math.trunc(vm.toNumber(1)!);
     else if (vm.type(1) === LuaType.String) { const text = vm.toString(1)!; id = itemIdOf(text) ?? cache.byName(text)?.entry; }
     else return vm.raise('Usage: SpellTargetItem(itemID|"name"|"itemlink")');
+    // Protected (CanPerformAction 2, Spell_C_Scripts).
+    if (!runtime.protectedActions.canPerform(2, "SpellTargetItem")) return 0;
     const found = id === undefined ? undefined : inventory.find(id);
     if (found) host.spells.castOnItem(found.guid);
     return 0;
@@ -281,6 +283,8 @@ export function installItemApi(runtime: UiRuntime, host: ItemApiHost): void {
   });
   fn("EquipCursorItem", (vm) => { if (cursor.held) cursor.pickup({ inventory: vm.toNumber(1) ?? 0 }); return 0; });
   fn("AutoEquipCursorItem", () => {
+    // CGPlayer_C::AutoEquipCursorItem: protected out of combat (CanPerformAction 22).
+    if (!runtime.protectedActions.canPerform(22, "AutoEquipCursorItem")) return 0;
     const held = cursor.held;
     const from = held && serverPosition(held.location);
     if (!from) return 0;
@@ -307,14 +311,17 @@ export function installItemApi(runtime: UiRuntime, host: ItemApiHost): void {
     else cursor.clear();
   };
   const place = (slot: number) => placeAction(cursor, host.spells, slot);
+  // PlaceAction (PutActionInSlot) and PickupAction (CGActionBar::PickupAction) check the slot, then are
+  // protected out of combat (CanPerformAction 14).
   fn("PlaceAction", (vm) => {
     const slot = slotOf(vm, "PlaceAction");
-    if (slot !== undefined) place(slot);
+    if (slot !== undefined && runtime.protectedActions.canPerform(14, "PlaceAction")) place(slot);
     return 0;
   });
   fn("PickupAction", (vm) => {
     const slot = slotOf(vm, "PickupAction");
     if (slot === undefined) return 0;
+    if (!runtime.protectedActions.canPerform(14, "PickupAction")) return 0;
     if (cursorHoldsAction(cursor)) { place(slot); return 0; }
     if (!host.spells.action(slot)) return 0;
     takeOld(slot);

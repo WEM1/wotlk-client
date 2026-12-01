@@ -96,6 +96,8 @@ export function installMacroApi(runtime: UiRuntime, host: MacroApiHost): void {
     if ((vm.type(1) !== LuaType.String && vm.type(1) !== LuaType.Number) || vm.toNumber(2) === undefined) {
       return vm.raise("Usage: CreateMacro(name, iconIndex, body, perCharacter)");
     }
+    // Protected out of combat (CanPerformAction 12, UIMacros_Scripts).
+    if (!runtime.protectedActions.canPerform(12, "CreateMacro")) return 0;
     const name = vm.toString(1) ?? "";
     if (!name) return vm.raise("CreateMacro() failed, no name specified");
     const icon = iconAt(Math.round(vm.toNumber(2)!)) ?? "";
@@ -108,6 +110,7 @@ export function installMacroApi(runtime: UiRuntime, host: MacroApiHost): void {
   });
   // EditMacro(place or name, name, iconIndex, body) (0x566fa0 -> 0x566cd0): its place after.
   fn("EditMacro", (vm) => {
+    if (!runtime.protectedActions.canPerform(12, "EditMacro")) return 0;
     const macro = macroAt(vm, 1);
     if (macro) {
       const name = vm.type(2) === LuaType.String || vm.type(2) === LuaType.Number ? vm.toString(2) : undefined;
@@ -120,22 +123,28 @@ export function installMacroApi(runtime: UiRuntime, host: MacroApiHost): void {
   });
   // DeleteMacro(place or name) (0x566f70 -> 0x566d50).
   fn("DeleteMacro", (vm) => {
+    if (!runtime.protectedActions.canPerform(12, "DeleteMacro")) return 0;
     const macro = macroAt(vm, 1);
     if (macro) macros.delete(macro);
     return 0;
   });
   // RunMacro(place or name[, button]) (0x566e80) and RunMacroText(text[, button]) (0x566400): 0x564db0.
+  // RunMacro and RunMacroText run through CGUIMacros::RunMacro, protected (CanPerformAction 3) before
+  // it looks at the macro.
   fn("RunMacro", (vm) => {
     const macro = macroAt(vm, 1);
+    if (!runtime.protectedActions.canPerform(3, "RunMacro")) return 0;
     if (macro) macros.run(macro.body, macro, vm.toString(2) ?? undefined);
     return 0;
   });
   // StopMacro (0x564b90), GetRunningMacro (0x564c10: its place, nil for text), GetRunningMacroButton (0x564c70).
-  fn("StopMacro", () => { macros.stop(); return 0; });
+  // StopMacro: protected (CanPerformAction 3).
+  fn("StopMacro", () => { if (runtime.protectedActions.canPerform(3, "StopMacro")) macros.stop(); return 0; });
   fn("GetRunningMacro", (vm) => { vm.push(macros.running ? macros.placeOf(macros.running) : undefined); return 1; });
   fn("GetRunningMacroButton", (vm) => { vm.push(macros.runningButton); return 1; });
   fn("RunMacroText", (vm) => {
     if (vm.type(1) !== LuaType.String && vm.type(1) !== LuaType.Number) return vm.raise('Usage: RunMacroText("text" [, "button"])');
+    if (!runtime.protectedActions.canPerform(3, "RunMacroText")) return 0;
     macros.run([...vm.toString(1)!].slice(0, 1023).join(""), undefined, vm.toString(2) ?? undefined);
     return 0;
   });
@@ -159,6 +168,8 @@ export function installMacroApi(runtime: UiRuntime, host: MacroApiHost): void {
   });
   // PickupMacro(place or name) (0x5674f0 -> 0x520be0): the macro onto the cursor, as an action.
   fn("PickupMacro", (vm) => {
+    // Protected out of combat (CanPerformAction 14).
+    if (!runtime.protectedActions.canPerform(14, "PickupMacro")) return 0;
     const macro = macroAt(vm, 1);
     if (macro && host.cursor) { const action = macroAction(macro.id); host.cursor.holdAction(action.type, action.id); }
     return 0;

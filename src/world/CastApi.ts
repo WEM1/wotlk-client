@@ -128,6 +128,8 @@ export function installCastApi(runtime: UiRuntime, host: CastApiHost): void {
     return 8;
   });
   fn("SpellStopCasting", (vm) => {
+    // Protected (CanPerformAction 2): refused, it answers nil.
+    if (!runtime.protectedActions.canPerform(2, "SpellStopCasting")) { vm.pushNil(); return 1; }
     const cast = casting.cast;
     if (!cast) { vm.pushNil(); return 1; }
     host.send(OPCODES.CMSG_CANCEL_CAST, new PacketWriter().u8(0).u32(cast.spellId).toUint8Array());

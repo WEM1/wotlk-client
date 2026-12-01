@@ -1154,6 +1154,8 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("ChangeActionBarPage", (vm) => {
     const page = Math.trunc(vm.toNumber(1) ?? 0) - 1;
     if (page < 0 || page > 5) return vm.raise("ChangeActionBarPage() needs a page in the range 1 to 6");
+    // Protected out of combat (CanPerformAction 14, ActionBarFrame_Scripts).
+    if (!runtime.protectedActions.canPerform(14, "ChangeActionBarPage")) return 0;
     if (page !== actionBarPage) { actionBarPage = page; runtime.fireEvent("ACTIONBAR_PAGE_CHANGED"); }
     return 0;
   });

@@ -80,3 +80,26 @@ test("the action that moves the character ends the hardware event (action 0)", (
   runtime.protectedActions.duringHardwareEvent(() => call("Ledger_Create"));
   assert.deepEqual(done, ["Cast", "Calendar"], "the next click is a hardware event again");
 });
+
+test("the client's own checked functions refuse add-on code as Wow.exe does", () => {
+  const { runtime, events, load, call } = setup();
+  const bindings = new Bindings(runtime, "<Bindings/>", "");
+  bindings.install();
+  load(`function Ledger_Bind() LedgerBound = SetBinding("CTRL-J", "TOGGLEAUTORUN") end
+        function Ledger_Run() RunMacroText("/say hi") end`, "@Interface\\AddOns\\Ledger\\Core.lua");
+  // RunMacroText as MacroApi checks it (the macro runner itself is not needed here).
+  runtime.lua.setGlobalFunction("RunMacroText", () => { runtime.protectedActions.canPerform(3, "RunMacroText"); return 0; });
+  call("Ledger_Bind");
+  runtime.lua.getGlobal("LedgerBound");
+  assert.equal(runtime.lua.toNumber(-1), 1, "out of combat an add-on may bind keys");
+  runtime.lua.pop(1);
+  runtime.protectedActions.allowProtected = () => false;
+  call("Ledger_Bind");
+  runtime.lua.getGlobal("LedgerBound");
+  assert.equal(runtime.lua.isNoneOrNil(-1), true, "in combat SetBinding answers nil");
+  runtime.lua.pop(1);
+  assert.deepEqual(events.at(-1), ["ADDON_ACTION_BLOCKED", "Ledger", "SetBinding()"]);
+  runtime.protectedActions.allowProtected = () => true;
+  runtime.protectedActions.duringHardwareEvent(() => call("Ledger_Run"));
+  assert.deepEqual(events.at(-1), ["ADDON_ACTION_FORBIDDEN", "Ledger", "RunMacroText()"], "macro text never from an add-on");
+});

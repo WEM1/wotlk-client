@@ -158,8 +158,10 @@ export function installSpellApi(runtime: UiRuntime, spells: Spells, items: Items
     return flag(vm, guid !== undefined && spells.canTargetUnit(guid));
   });
   fn("SpellCanTargetItem", (vm) => flag(vm, ((spells.targeting?.mask ?? 0) & 0x4010) !== 0));
-  fn("SpellStopTargeting", (vm) => flag(vm, spells.stopTargeting()));
+  // SpellStopTargeting and SpellTargetUnit (Spell_C_Scripts): protected (CanPerformAction 2).
+  fn("SpellStopTargeting", (vm) => { if (!runtime.protectedActions.canPerform(2, "SpellStopTargeting")) return 0; return flag(vm, spells.stopTargeting()); });
   fn("SpellTargetUnit", (vm) => {
+    if (!runtime.protectedActions.canPerform(2, "SpellTargetUnit")) return 0;
     const guid = host.unitGuid?.(vm.toString(1) ?? "");
     if (guid !== undefined) spells.castOnUnit(guid);
     return 0;
@@ -250,6 +252,8 @@ export function installSpellApi(runtime: UiRuntime, spells: Spells, items: Items
   // (0x520a80) and the pickup and drop sounds.
   fn("PickupSpell", (vm) => {
     const record = spellAt(vm, 1);
+    // CGSpellBook::PickupSpell: protected out of combat (CanPerformAction 14).
+    if (!runtime.protectedActions.canPerform(14, "PickupSpell")) return 0;
     const current = host.cursorSpell?.();
     host.clearCursor?.();
     if (record && record.id !== current && current === undefined) host.holdSpell?.(record.id);

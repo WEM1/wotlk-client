@@ -26,9 +26,10 @@ export function installMovementApi(runtime: UiRuntime, controls: MovementControl
     fn(`${name}Start`, () => controls.mover()?.key(key, true));
     fn(`${name}Stop`, () => controls.mover()?.key(key, false));
   }
-  fn("ToggleAutoRun", () => controls.mover()?.toggleAutoRun());
+  // ToggleAutoRun and JumpOrAscendStart (InputControl_Scripts): protected (CanPerformAction 0).
+  fn("ToggleAutoRun", () => { if (runtime.protectedActions.canPerform(0, "ToggleAutoRun")) controls.mover()?.toggleAutoRun(); });
   fn("ToggleRun", () => controls.mover()?.toggleRun());
-  fn("JumpOrAscendStart", () => controls.mover()?.jump());
+  fn("JumpOrAscendStart", () => { if (runtime.protectedActions.canPerform(0, "JumpOrAscendStart")) controls.mover()?.jump(); });
   // IsFalling: in the air (MOVEMENTFLAG_FALLING 0x1000); swimming and flying are not built.
   runtime.setGlobalFunction("IsFalling", (vm) => { vm.push(((controls.mover()?.flags ?? 0) & 0x1000) !== 0 ? 1 : undefined); return 1; });
   for (const name of ["IsSwimming", "IsFlying", "IsSubmerged"]) runtime.setGlobalFunction(name, (vm) => { vm.pushNil(); return 1; });
