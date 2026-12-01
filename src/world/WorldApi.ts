@@ -1343,7 +1343,9 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     if (slot === undefined || index === undefined) return vm.raise("Usage: GiveMasterLoot(slot, index)");
     const target = host.lootRolls?.candidates[Math.round(index) - 1];
     const object = host.loot?.guid;
-    if (target && object !== undefined) host.send(OPCODES.CMSG_LOOT_MASTER_GIVE, new PacketWriter().u64(object).u8(Math.round(slot) - 1).u64(target).toUint8Array());
+    // The row's own server slot: with coin on the corpse, row 1 is the coin and row 2 the first item.
+    const wire = host.loot?.wireSlot(Math.round(slot));
+    if (target && object !== undefined && wire !== undefined) host.send(OPCODES.CMSG_LOOT_MASTER_GIVE, new PacketWriter().u64(object).u8(wire).u64(target).toUint8Array());
     return 0;
   });
   fn("SetWhoToUI", nothing);

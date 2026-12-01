@@ -105,3 +105,14 @@ test("loot: GlobalStrings formats in order and with positions", async () => {
   assert.equal(formatText("%s bekommt Beute: %sx%d.", ["A", "[x]", 3]), "A bekommt Beute: [x]x3.");
   assert.equal(formatText("%2$s für %1$s (%3$d)", ["A", "[x]", 2.7]), "[x] für A (2)");
 });
+
+test("loot: a row's server slot skips the coin row (what GiveMasterLoot sends)", async () => {
+  const { loot, receive } = setup();
+  loot.open(7n);
+  const item = (w: PacketWriter, slot: number, entry: number) => w.u8(slot).u32(entry).u32(1).u32(0).u32(0).u32(0).u8(2);
+  const response = new PacketWriter().u64(7n).u8(1).u32(250).u8(2);
+  item(response, 0, 17922); item(response, 3, 4865);
+  receive(OPCODES.SMSG_LOOT_RESPONSE, response);
+  await tick();
+  assert.deepEqual([1, 2, 3, 4].map((row) => loot.wireSlot(row)), [undefined, 0, 3, undefined], "coin, items by their wire slots, out of range");
+});

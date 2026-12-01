@@ -160,6 +160,18 @@ export class Loot {
     return rows;
   }
 
+  /**
+   * The server's loot slot of a 1-based row of the layout (the coin row has none): what
+   * GiveMasterLoot and LootSlot send. undefined for the coin row, a gap or a row out of range.
+   */
+  wireSlot(row: number): number | undefined {
+    if (!this.#opened) return undefined;
+    const coinRow = this.#hadCoin ? 1 : 0;
+    if (row === 1 && coinRow) return undefined;
+    const item = this.#items[row - 1 - coinRow];
+    return item && !this.#taken.has(item.slot) ? item.slot : undefined;
+  }
+
   /** LootSlot(row): takes the coin or an item (1-based row of the layout). */
   take(row: number): void {
     if (!this.#opened) return;
