@@ -19,6 +19,7 @@ import { inflateUpdateObject, parseUpdateObject, readPackedGuid, UPDATE_TYPE, ty
 import { opcodeName } from "../net/OpcodeNames.ts";
 import { currentPosition, makePath, MOVEMENT_RELAYS, ownMovement, pathFacing, readMonsterMove, readTransportMove, SPLINE_ENABLED, splinePath, stopPath, UNGROUNDED_FLAGS } from "./ObjectMovement.ts";
 import { Logout } from "./Logout.ts";
+import { Calendar } from "./Calendar.ts";
 import { CreatureNames, unitView } from "./Units.ts";
 import { Melee, type CombatParticipant } from "./Melee.ts";
 import { CombatLog } from "./CombatLog.ts";
@@ -134,9 +135,9 @@ export class WorldClient {
   /** The server's calendar date at login (SMSG_LOGIN_SETTIMESPEED). */
   date: { weekday: number; day: number; month: number; year: number } | undefined;
   /** The world interface's event function, once it runs (attach). */
-  #fire: ((event: string, ...args: (string | number | undefined)[]) => void) | undefined;
+  #fire: ((event: string, ...args: (string | number | boolean | undefined)[]) => void) | undefined;
   /** Events from before the interface ran (the message of the day comes right after login). */
-  readonly #backlog: [string, (string | number | undefined)[]][] = [];
+  readonly #backlog: [string, (string | number | boolean | undefined)[]][] = [];
   readonly chat: Chat;
   readonly spells: Spells;
   readonly channels: Channels;
@@ -146,6 +147,7 @@ export class WorldClient {
   readonly cursor: ItemCursor;
   readonly casting: Casting;
   readonly logout: Logout;
+  readonly calendar: Calendar;
   readonly creatures: CreatureNames;
   readonly combatLog = new CombatLog();
   readonly melee: Melee;
@@ -293,6 +295,13 @@ export class WorldClient {
       session, emit: (event, ...args) => this.emit(event, ...args), text: (name) => this.text?.(name),
       ended: (quit) => this.onEnded?.(quit),
       cancelled: () => this.onLogoutCancelled?.(),
+    });
+    this.calendar = new Calendar({
+      session, emit: (event, ...args) => this.emit(event, ...args), text: (name) => this.text?.(name),
+      player: () => this.world.player.guid, level: () => this.world.player.level,
+      now: () => this.world.dateTime(), clock: () => performance.now(),
+      nameOf: (guid) => this.chat.nameOf(guid), whenNamed: (guid, then) => this.chat.whenNamed(guid, then),
+      unmodelled: (what) => this.log("calendar", new Error(`${what} is not handled by wotlk-client`)),
     });
     this.creatures = new CreatureNames(session);
     this.creatures.onName = (entry) => {
@@ -1482,9 +1491,9 @@ export class WorldClient {
   }
 
   /** Browser parts that follow the interface's events (the training panel); each gets every event. */
-  readonly watchers = new Set<(event: string, args: readonly (string | number | undefined)[]) => void>();
+  readonly watchers = new Set<(event: string, args: readonly (string | number | boolean | undefined)[]) => void>();
 
-  emit(event: string, ...args: (string | number | undefined)[]): void {
+  emit(event: string, ...args: (string | number | boolean | undefined)[]): void {
     if (this.#closed) return;
     for (const watcher of this.watchers) watcher(event, args);
     if (this.#fire) this.#fire(event, ...args);
@@ -1499,7 +1508,7 @@ export class WorldClient {
   }
 
   /** The world interface runs: held events reach it now, in order, and later ones directly. */
-  attach(fire: (event: string, ...args: (string | number | undefined)[]) => void): void {
+  attach(fire: (event: string, ...args: (string | number | boolean | undefined)[]) => void): void {
     this.#fire = fire;
     for (const [event, args] of this.#backlog.splice(0)) fire(event, ...args);
   }

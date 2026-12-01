@@ -323,7 +323,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     const world = await mount("world", "Interface\\FrameXML\\FrameXML.toc", (runtime) => { installWorldApi(runtime, {
       locale, cvars, input: inputState, screen, videoCaps: () => videoCaps(canvas),
       world: client.world, characters, tables: worldTables, latency: () => client.session.latency,
-      engine, chat: client.chat, spells: client.spells, channels: client.channels, items: client.items, itemCache: client.itemCache, inventory: client.inventory, cursor: client.cursor, casting: client.casting, logout: client.logout,
+      engine, chat: client.chat, spells: client.spells, channels: client.channels, items: client.items, itemCache: client.itemCache, inventory: client.inventory, cursor: client.cursor, casting: client.casting, logout: client.logout, calendar: client.calendar,
       select: (guid) => client.select(guid), creature: (entry) => client.creatures.get(entry, 0n),
       nearest: (mode, reverse) => controls.nearest?.(mode, reverse),
       setFocus: (guid) => client.setFocus(guid), cvar: (name) => cvars.get(name),

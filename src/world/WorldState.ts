@@ -128,6 +128,17 @@ export class WorldState {
     this.#clock = { minutesOfDay, at: now, speed };
   }
 
+  /**
+   * The game's date and time now (g_clientGameTime): the login date and time plus the game minutes
+   * since, so midnight moves the date on. Year since 2000, month and day from 0.
+   */
+  dateTime(now = Date.now()): { year: number; month: number; day: number; hour: number; minute: number } | undefined {
+    if (!this.#clock || !this.date) return undefined;
+    const elapsed = Math.floor(this.#clock.minutesOfDay + (now - this.#clock.at) / 1000 * this.#clock.speed);
+    const at = new Date(Date.UTC(this.date.year, this.date.month - 1, this.date.day) + elapsed * 60_000);
+    return { year: at.getUTCFullYear() - 2000, month: at.getUTCMonth(), day: at.getUTCDate() - 1, hour: at.getUTCHours(), minute: at.getUTCMinutes() };
+  }
+
   gameTime(now = Date.now()): { hours: number; minutes: number } | undefined {
     if (!this.#clock) return undefined;
     // `speed` is game minutes per real second (AzerothCore sends 0.01666667: one per real minute).

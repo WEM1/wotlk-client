@@ -44,6 +44,7 @@ import { installSkillApi } from "./SkillApi.ts";
 import { installSpellApi } from "./SpellApi.ts";
 import { installStatsApi } from "./StatsApi.ts";
 import type { Logout } from "./Logout.ts";
+import type { Calendar } from "./Calendar.ts";
 import { isBossCreature, reaction, selectionColor, unitRank } from "./Units.ts";
 import type { Auras } from "./Auras.ts";
 import type { Threat } from "./Threat.ts";
@@ -79,6 +80,8 @@ export interface WorldHost extends CommonHost {
   readonly cursor: ItemCursor;
   readonly casting: Casting;
   readonly logout?: Logout;
+  /** The in-game calendar (src/world/Calendar.ts): OpenCalendar, CalendarGetDate and the Calendar* functions. */
+  readonly calendar?: Calendar;
   /** The client's combat log (its entries come from the server's combat messages). */
   readonly combatLog?: CombatLog;
   /** Buffs and debuffs on the units the client knows. */
@@ -1517,7 +1520,6 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   fn("GetGuildRosterMOTD", (vm) => { vm.pushString(""); return 1; });
   fn("InitWorldMapPing", nothing);
   fn("GetAttackPowerForStat", zero);
-  fn("CalendarGetNumPendingInvites", zero);
   // Rank name and number; rank 0 (no PvP rank) has no name.
   fn("GetPVPRankInfo", (vm) => { vm.pushNil(); vm.pushNumber(0); return 2; });
   fn("GetCurrentArenaSeason", zero);
@@ -1622,12 +1624,12 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     for (const role of roles) vm.pushBoolean(role);
     return 3;
   });
-  // weekday (1 Sunday), month, day, year: the server's date at login.
-  fn("CalendarGetDate", (vm) => {
-    const date = world.date;
-    if (!date) return 0;
-    vm.pushNumber(date.weekday + 1); vm.pushNumber(date.month); vm.pushNumber(date.day); vm.pushNumber(date.year);
-    return 4;
+  // The calendar's functions, CalendarGetDate among them (the game's date now).
+  host.calendar?.install(runtime, (guid) => {
+    const details = host.chat?.detailsOf(guid);
+    const name = details && characters.className(details.classId, details.gender);
+    const file = details && characters.classFile(details.classId);
+    return name && file ? { name, file } : undefined;
   });
   fn("IsActiveBattlefieldArena", nil);
   // Pass on loot rolls: off, the default.
