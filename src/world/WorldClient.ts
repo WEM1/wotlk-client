@@ -1413,6 +1413,9 @@ export class WorldClient {
     if (created && ((block.values?.get(F.UNIT_NPC_FLAGS) ?? 0) & 0x2)) {
       this.session.send(OPCODES.CMSG_QUESTGIVER_STATUS_QUERY, new PacketWriter().u64(block.guid).toUint8Array());
     }
+    // A game object asks for its template as it is created (CGGameObject_C::PostInit, Wow.exe 0x712f30):
+    // a right click on it needs the template (GameObjects.canUse), and the first one must not miss it.
+    if (created && object.type === TYPE_ID.gameObject) this.gameObjects.info(block.values?.get(3) ?? 0, block.guid);
     if (block.values) {
       const changed = new Set<number>();
       const flagsBefore = object.fields.get(F.UNIT_FIELD_FLAGS) ?? 0;
