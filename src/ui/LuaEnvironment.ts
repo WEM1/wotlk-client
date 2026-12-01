@@ -135,11 +135,21 @@ local defaultErrorHandler = function(message) __ReportError(tostring(message)) e
 local errorHandler = defaultErrorHandler
 function seterrorhandler(f) errorHandler = f end
 function geterrorhandler() return errorHandler end
--- Interface errors reach the handler as FrameScript_HandleError (Wow.exe 0x819730) passes them
--- (UiRuntime.scriptError). This client also reports each one with its traceback, whatever the handler.
+-- Interface errors reach the handler as FrameScript_HandleError (Wow.exe 0x819730) passes them.
+-- This client also reports each one with its traceback, whatever the handler.
 function __CallErrorHandler(message, full)
   __ReportError(full)
   if errorHandler ~= defaultErrorHandler then errorHandler(message) end
+end
+-- FrameScript_HandleError itself: Wow.exe 0x819BB0 installs it as the lua_pcall error function of
+-- interface code, so it runs before the stack unwinds and the handler can read debugstack. A
+-- non-string error becomes "UNKNOWN ERROR". The runtime keeps it in the registry (Lua.pcall).
+function __FrameScriptError(message)
+  if type(message) ~= "string" and type(message) ~= "number" then message = "UNKNOWN ERROR" end
+  message = tostring(message)
+  local full = debug.traceback(message, 2)
+  __CallErrorHandler(message, full)
+  return full
 end
 -- debuginfo and debugload (Wow.exe registers both at 0x8E5250, a shared stub that returns 0 values).
 function debuginfo() end
@@ -164,4 +174,9 @@ export function installLuaEnvironment(runtime: UiRuntime, now: () => number = ()
     return 1;
   });
   runtime.lua.run(PRELUDE, "=client environment");
+  const lua = runtime.lua;
+  lua.getGlobal("__FrameScriptError");
+  lua.setFrameScriptErrorFunction();
+  lua.pushNil();
+  lua.setGlobal("__FrameScriptError");   // only the registry holds it, as Wow.exe keeps its C function
 }

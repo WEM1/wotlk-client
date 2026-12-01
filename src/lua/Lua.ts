@@ -61,6 +61,8 @@ const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 /** A Lua error: the message (with Lua's `chunk:line:` prefix) and the traceback when there was one. */
 export class LuaError extends Error {
   override name = "LuaError";
+  /** True when the frame-script error function already reported it and called the add-on's handler. */
+  handled = false;
 }
 
 /** Thrown by `raise` to unwind a host function; the dispatcher turns it into a Lua error. */
@@ -135,6 +137,8 @@ export class Lua {
   readonly #main: Lua;
   #threads: Map<number, Lua> | undefined;
   #closed = false;
+  /** Registry ref of the interface's error function (FrameScript_HandleError, Wow.exe 0x819730). */
+  #frameScriptError: number | undefined;
 
   private constructor(L: number, main?: Lua) {
     this.L = L;
@@ -169,10 +173,19 @@ export class Lua {
 
   // ------------------------------------------------------------------ running code
 
-  /** Compiles and runs `source`; a compile or runtime error throws `LuaError` with a traceback. */
-  run(source: string, chunkName: string): void {
+  /** Compiles and runs `source`; a compile or runtime error throws `LuaError` with a traceback.
+   *  `frameScript`: interface code, whose runtime errors go through the frame-script error function. */
+  run(source: string, chunkName: string, frameScript = false): void {
     this.load(source, chunkName);
-    this.pcall(0, 0);
+    this.pcall(0, 0, frameScript);
+  }
+
+  /** Pops the function on top and makes it the error function of `pcall(…, frameScript = true)`. Like
+   *  Wow.exe 0x819BB0 does with FrameScript_HandleError, it runs before the stack unwinds. */
+  setFrameScriptErrorFunction(): void {
+    const main = this.#main;
+    if (main.#frameScriptError !== undefined) x.luaL_unref(this.L, REGISTRY, main.#frameScriptError);
+    main.#frameScriptError = x.luaL_ref(this.L, REGISTRY);
   }
 
   /** Compiles `source` and leaves the function on the stack. */
@@ -189,17 +202,23 @@ export class Lua {
     }
   }
 
-  /** Calls the function below `nargs` arguments with a traceback handler; throws `LuaError` on error. */
-  pcall(nargs: number, nresults: number): void {
+  /** Calls the function below `nargs` arguments with a traceback handler; throws `LuaError` on error.
+   *  With `frameScript` (interface code) the frame-script error function is the handler instead, when
+   *  one is set: it reports the error and calls the add-on's handler, and the error comes back `handled`. */
+  pcall(nargs: number, nresults: number, frameScript = false): void {
     const base = this.top() - nargs;
-    x.wl_push_traceback_handler(this.L);
+    const ref = frameScript ? this.#main.#frameScriptError : undefined;
+    if (ref !== undefined) x.wl_rawgeti(this.L, REGISTRY, ref);
+    else x.wl_push_traceback_handler(this.L);
     x.lua_insert(this.L, base);
     const status = x.lua_pcall(this.L, nargs, nresults, base);
     x.lua_remove(this.L, base);
     if (status !== 0) {
       const message = this.toString(-1) ?? luaTypeName(this.type(-1));
       this.pop(1);
-      throw new LuaError(message);
+      const error = new LuaError(message);
+      error.handled = ref !== undefined && status === 2;   // LUA_ERRRUN: the error function ran
+      throw error;
     }
   }
 

@@ -10,6 +10,7 @@ import { modelState, setModelFile } from "./modelFrames.ts";
 import { makeColorSelectTexture } from "./colorSelect.ts";
 import type { CreateHooks } from "./methods.ts";
 import type { UiRuntime } from "./UiRuntime.ts";
+import { LuaError } from "../lua/Lua.ts";
 import { parseSchemaNames, parseXml, withSchemaNames, type XmlElement, type XmlSchemaNames } from "./Xml.ts";
 
 /** The client's UI schema; GlueXML refers to the same file (..\FrameXML\UI.xsd). */
@@ -177,15 +178,15 @@ export class UiLoader implements CreateHooks {
       try {
         const lua = this.#runtime.lua;
         const wrapper = this.#wrapper;
-        if (!wrapper) lua.run(text, `@${path}`);
+        if (!wrapper) lua.run(text, `@${path}`, true);
         else {
           lua.load(text, `@${path}`);
           lua.pushString(wrapper.name);
           lua.pushRef(wrapper.table);
-          lua.pcall(2, 0);
+          lua.pcall(2, 0, true);
         }
       } catch (error) {
-        this.#runtime.scriptError(error instanceof Error ? error.message : String(error));
+        this.#runtime.scriptError(error instanceof LuaError ? error : String(error));
       }
     } else if (path.toLowerCase().endsWith(".xml")) {
       let root: XmlElement;
@@ -208,9 +209,9 @@ export class UiLoader implements CreateHooks {
           if (source) this.#runFile(normalizePath(directoryOf(file) + source));
           if (element.text.trim()) {
             try {
-              this.#runtime.lua.run(`${"\n".repeat(element.line - 1)}${element.text}`, `@${file}`);
+              this.#runtime.lua.run(`${"\n".repeat(element.line - 1)}${element.text}`, `@${file}`, true);
             } catch (error) {
-              this.#runtime.report(error instanceof Error ? error.message : String(error));
+              this.#runtime.scriptError(error instanceof LuaError ? error : String(error));
             }
           }
           break;

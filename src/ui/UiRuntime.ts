@@ -352,9 +352,9 @@ export class UiRuntime {
     this.pushObject(frame);
     for (const arg of args) this.#pushArg(arg);
     try {
-      vm.pcall(args.length + 1, 0);
+      vm.pcall(args.length + 1, 0, true);
     } catch (error) {
-      this.scriptError(error instanceof LuaError ? error.message : String(error));
+      this.scriptError(error instanceof LuaError ? error : String(error));
     }
     for (let index = saved; index >= 1; index--) vm.setGlobal(`arg${index}`);
     vm.setGlobal("this");
@@ -437,7 +437,9 @@ export class UiRuntime {
    * function seterrorhandler set (the message without the traceback). While the default handler is
    * set, the error is reported here with its traceback (src/ui/LuaEnvironment.ts __CallErrorHandler).
    */
-  scriptError(message: string): void {
+  scriptError(error: string | LuaError): void {
+    if (error instanceof LuaError && error.handled) return;   // the frame-script error function did it
+    const message = typeof error === "string" ? error : error.message;
     const vm = this.lua;
     const top = vm.top();
     try {
