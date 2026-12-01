@@ -1,7 +1,9 @@
-# wotlk-web
+# wotlk-client
 
-Browser client for World of Warcraft 3.3.5a (build 12340) against AzerothCore, in TypeScript. The
-owner's long-term goal is raid boss training in the browser.
+A reimplementation of the World of Warcraft 3.3.5a (build 12340) client in TypeScript: Blizzard's own
+FrameXML/GlueXML from the user's installed client, run on Lua 5.1, against AzerothCore. It runs in the
+browser; Addon Forge (robinschweitz/addon-forge) uses it as a headless test client for addons.
+Boss training lives in robinschweitz/raid-guide.
 
 ## Owner decisions
 
@@ -14,8 +16,11 @@ Settled; do not reopen them unless the owner asks. Details: [docs/SPEC-M1.md](do
 - The interface is the client's own XML/Lua, run in Lua 5.1 (WebAssembly).
 - A language switch behaves like `/reload`: everything is rebuilt in the new language.
 - Browser-only text without a client source is English and listed in `docs/BROWSER-TEXT.md`.
-- Code from the old project (`F:\wotlk-browser-clean`) enters only after review and is recorded in
-  `docs/PORTING.md`. WoWee-derived code is allowed.
+- The repository is MIT, under the owner's own copyright (owner decision, 1 Dec 2026). Never copy or
+  port code from another project one to one, not even MIT code: write it new from the format, the
+  protocol or the binary (`tools/re/`), and cite those. Facts other projects document (a value, a field
+  order) are confirmed in Wow.exe or the client's data and cited there. Lua 5.1.5 in `third_party/`
+  is the one vendored dependency.
 
 ## Working rules
 
@@ -56,22 +61,6 @@ answer is JSON (the commands are listed at the top of [tools/agent.ts](tools/age
   tool set `MSYS_NO_PATHCONV=1`, or Git Bash turns a leading `/` in typed text into a path.
 - `locale enGB`: the language switch, as the page's buttons do it.
 - `perf`: the measured login screen and world interface times, long tasks and frame times.
-
-Boss tactics are the owner's playbooks, `server/playbooks/<boss>.json`, made with the tactics editor
-(training panel, "Edit tactics"). The bots follow them (mod-playerbots' "wotlk training" strategy in
-server/patches/mod-playerbots-training.patch; the module's PlanFor). Change a boss's play in its
-playbook, not in bot code. During a run only the plan moves a bot: `MovementAction::IsMovingAllowed`
-refuses every mod-playerbots movement action except the playbook's `allow` list (default `avoid aoe`);
-attack actions still pick targets and mark, but cannot walk. Patch the playerbots checkout in
-`.pb-build/modules/mod-playerbots`, then regenerate the patch there with `git add -N src/Ai/Training` and
-`git diff`. Run `server/build.sh` without `MSYS_NO_PATHCONV` (its `git -C /f/...` needs the path
-conversion).
-
-Boss training: the world server logs every second of a run (`mgt-tick`) and what is not as intended
-(`mgt-anomaly`: a bot away from the stack, a tank off its spot, the boss out of the middle, Coldflame
-in the stack, a hunter off its side, deaths). Run `node tools/training-monitor.ts` in the background
-while a run plays (a summary per run when it stops), or `--since 10m` afterwards. Check it after
-every change to the training or the bots' strategy (server/patches).
 
 `node tools/check-text.ts` walks login, character select and the world's main windows and fails on
 any text of the other locale (the acceptance check, SPEC-M1 §7); texts that match no client string
@@ -122,6 +111,6 @@ every Lua function and method the client registers and how far ours follows it.
 
 | What | Value |
 | --- | --- |
-| Client | `F:\Wow\wow_second`, `Data\enGB` and `Data\deDE` MPQ chains |
+| Client | `CLIENT_DIR` in `.env`: an installed 3.3.5a client with `Data\enGB` and `Data\deDE` MPQ chains |
 | AzerothCore | Containers `wotlk-browser-ac-authserver` (host `127.0.0.1:3725`), `wotlk-browser-ac-worldserver` (`127.0.0.1:8086`), `wotlk-browser-ac-database` (`127.0.0.1:13307`) |
 | Do not modify | `F:\wotlk-browser` (old, dirty copy) |

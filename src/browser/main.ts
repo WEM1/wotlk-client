@@ -56,15 +56,6 @@ import { greyLevel } from "../world/QuestApi.ts";
 import { Dbc } from "../data/Dbc.ts";
 import { Mover } from "../world3d/Mover.ts";
 import { installMovementApi } from "../world3d/MovementApi.ts";
-import { installTrainingPanel } from "./TrainingPanel.ts";
-import { installPlaybookEditor, type LiveUnit, type Playbook } from "./PlaybookEditor.ts";
-
-/** Lord Marrowgar's creature entry, the tactics editor's boss. */
-const MARROWGAR = 36612;
-/** RAID_CLASS_COLORS by class id, for the tactics editor's map. */
-const CLASS_COLORS: Record<number, string> = {
-  1: "#c79c6e", 2: "#f58cba", 3: "#abd473", 4: "#fff569", 5: "#ffffff", 6: "#c41f3b", 7: "#0070de", 8: "#69ccf0", 9: "#9482c9", 11: "#ff7d0a",
-};
 
 const LOCALE_KEY = "wotlk-web.locale";
 
@@ -198,8 +189,6 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
   const screen = () => ({ width: canvas.width, height: canvas.height });
   let current: Mounted | undefined;
   let worldClient: WorldClient | undefined;
-  /** The Marrowgar training panel's disposer while in the world. */
-  let trainingPanel: (() => void) | undefined;
   /** The client's placement count the 3D world last took (WorldClient.placements). */
   let placementsSeen = 0;
   /** The unit the mover moved last frame (a driven vehicle), to notice the control passing. */
@@ -283,28 +272,6 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     glueRuntime = undefined;
     glue?.dispose();
     const [characters, worldTables, engine] = await Promise.all([tables, WorldTables.load(locale, readBytes), engineTables]);
-    // The Marrowgar training panel (src/browser/TrainingPanel.ts): commands go out as the player's
-    // chat lines in his race's language, as SendChatMessage sends them.
-    trainingPanel?.();
-    // The tactics editor (src/browser/PlaybookEditor.ts) opens from the panel once the 3D view is there.
-    let openTactics: (() => void) | undefined;
-    trainingPanel = installTrainingPanel({
-      openTactics: () => openTactics?.(),
-      say: (text) => client.chat.send(text, "SAY", characters.raceLanguage(client.world.player.race) ?? 0, undefined),
-      playerGuid: () => `0x${client.world.player.guid.toString(16).toUpperCase().padStart(16, "0")}`,
-      onCombatLog: (listener) => { client.combatLog.listeners.add(listener); return () => { client.combatLog.listeners.delete(listener); }; },
-      onAddon: (listener) => {
-        const watcher = (event: string, args: readonly (string | number | undefined)[]) => { if (event === "CHAT_MSG_ADDON") listener(String(args[0]), String(args[1])); };
-        client.watchers.add(watcher);
-        return () => { client.watchers.delete(watcher); };
-      },
-      spellNames: async (ids) => {
-        await client.spells.want(ids);
-        const names = new Map<number, string>();
-        for (const id of ids) { const name = client.spells.records.get(id)?.name; if (name) names.set(id, name); }
-        return names;
-      },
-    });
     loading.progress = 0.25;
     client.languageName = (id) => worldTables.languageName(id);
     // An instance's name with its difficulty (Wow.exe 0x4fe070): DUNGEON_NAME_WITH_DIFFICULTY when the map has a difficulty name.
@@ -480,51 +447,6 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
         return time && (time.hours * 60 + time.minutes) * 2;
       },
     });
-    // The tactics editor's view of the world: the room's floor, the boss facing his tank, the raid.
-    let tactics: (() => void) | undefined;
-    openTactics = () => {
-      tactics?.();
-      tactics = installPlaybookEditor({
-        load: async (boss) => { const response = await fetch(`/__playbook/${boss}`); if (!response.ok) throw new Error(await response.text()); return (await response.json()) as Playbook; },
-        save: async (boss, playbook) => { const response = await fetch(`/__playbook/${boss}`, { method: "POST", body: JSON.stringify(playbook) }); if (!response.ok) throw new Error(await response.text()); },
-        groundAt: (x, y) => view.groundAt(x, y, (client.position?.z ?? 42) + 8),
-        units: () => {
-          const out: LiveUnit[] = [];
-          for (const object of client.world.objects.values()) {
-            if (!object.position) continue;
-            if (object.type === TYPE_ID.unit && object.fields.get(3) === MARROWGAR && (object.fields.get(UNIT_FIELDS.UNIT_FIELD_HEALTH) ?? 0) > 0) out.push({ name: "boss", x: object.position.x, y: object.position.y, kind: "boss" });
-            else if (object.type === TYPE_ID.player && object.guid !== client.world.player.guid) {
-              const at = currentPosition(object, performance.now()) ?? object.position;
-              out.push({ name: client.chat.nameOf(object.guid) ?? "", x: at.x, y: at.y, kind: "member", color: CLASS_COLORS[((object.fields.get(UNIT_FIELDS.UNIT_FIELD_BYTES_0) ?? 0) >>> 8) & 0xff] });
-            }
-          }
-          if (client.position) out.push({ name: "you", x: client.position.x, y: client.position.y, kind: "self" });
-          return out;
-        },
-        bossFrame: () => {
-          for (const object of client.world.objects.values()) {
-            if (object.type !== TYPE_ID.unit || object.fields.get(3) !== MARROWGAR || !object.position || (object.fields.get(UNIT_FIELDS.UNIT_FIELD_HEALTH) ?? 0) <= 0) continue;
-            const target = (BigInt((object.fields.get(UNIT_FIELDS.UNIT_FIELD_TARGET + 1) ?? 0) >>> 0) << 32n) | BigInt((object.fields.get(UNIT_FIELDS.UNIT_FIELD_TARGET) ?? 0) >>> 0);
-            const victim = target ? client.world.objects.get(target)?.position : undefined;
-            // Without a target (between runs) the editor faces him towards the tanks' spot.
-            const facing = victim ? Math.atan2(victim.y - object.position.y, victim.x - object.position.x) : undefined;
-            return { x: object.position.x, y: object.position.y, facing };
-          }
-          return undefined;
-        },
-        // The training module's "slots Name=slot,..." (addon whisper WTRAIN): who fills which slot.
-        onSlots: (listener) => {
-          const watcher = (event: string, args: readonly (string | number | undefined)[]) => {
-            const text = String(args[1] ?? "");
-            if (event !== "CHAT_MSG_ADDON" || args[0] !== "WTRAIN" || !text.startsWith("slots ")) return;
-            listener(new Map(text.slice(6).split(",").filter(Boolean).map((pair) => pair.split("=") as [string, string])));
-          };
-          client.watchers.add(watcher);
-          return () => { client.watchers.delete(watcher); };
-        },
-        requestSlots: () => client.chat.send(".mgt slots", "SAY", characters.raceLanguage(client.world.player.race) ?? 0, undefined),
-      }, "marrowgar");
-    };
     if (client.position) view.place(client.position, true);
     // Names above heads, drawn under the interface.
     const unitFacts = (guid: bigint) => {
@@ -899,8 +821,6 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
   const leaveWorld = async (glueScreen: "login" | "charselect") => {
     const client = worldClient;
     worldClient = undefined;
-    trainingPanel?.();
-    trainingPanel = undefined;
     client?.close();
     if (glueScreen === "login") session.disconnect();
     show("Loading…");
