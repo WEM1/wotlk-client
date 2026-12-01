@@ -223,7 +223,8 @@ export class Bindings {
     if (!name) return false;
     const command = this.#byName.get(name.toUpperCase());
     if (!command) return false;
-    if (down || command.runOnUp) this.#run(command, down ? "down" : "up");
+    // A key binding runs as a hardware event (CGUIBindings::ExecKey 0x563150).
+    if (down || command.runOnUp) this.#runtime.protectedActions.duringHardwareEvent(() => this.#run(command, down ? "down" : "up"));
     return true;
   }
 

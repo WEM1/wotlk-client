@@ -225,7 +225,8 @@ export class Input implements InteractionState {
   #click(frame: Frame, button: string, down: boolean): void {
     // A check button toggles itself before its OnClick runs, as in the client.
     if (frame.type === "CheckButton") frame.state.set("checked", !frame.state.get("checked"));
-    this.#runtime.callScript(frame, "OnClick", button, down);
+    // A real click is a hardware event while its OnClick runs (CSimpleButton 0x96FB60).
+    this.#runtime.protectedActions.duringHardwareEvent(() => this.#runtime.callScript(frame, "OnClick", button, down));
   }
 
   #wheel(event: WheelEvent): void {
@@ -259,7 +260,7 @@ export class Input implements InteractionState {
       // Enter (0x967760, key 0x201): a line break in a multi-line box without OnEnterPressed, else that script.
       if (key === "ENTER") {
         if (focused.state.get("multiLine") && !focused.scripts.has("OnEnterPressed")) this.type("\n");
-        else this.#runtime.callScript(focused, "OnEnterPressed");
+        else this.#runtime.protectedActions.duringHardwareEvent(() => this.#runtime.callScript(focused, "OnEnterPressed"));
         event.preventDefault();
         return;
       }

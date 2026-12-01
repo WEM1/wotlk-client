@@ -32,9 +32,9 @@
 // Not modelled: holidays, raid lockouts and raid resets (the day lists hold only the server's player
 // and guild events), guild events and announcements, arena team events, editing, removing, copying,
 // signing up and answering invites, invite notes and the ignore list. Their packets reach `unmodelled`,
-// and their Lua functions stay the named "not implemented" error. Taint is not modelled either:
-// CalendarAddEvent's protected-action check (CanPerformAction 19) always lets the call through, so an
-// add-on calling it from a timer is not refused here as it is in Wow.exe (ADDON_ACTION_BLOCKED).
+// and their Lua functions stay the named "not implemented" error. CalendarAddEvent is a protected
+// action (CanPerformAction 19): add-on code may call it only during a click or key press
+// (src/ui/ProtectedActions.ts, whose taint is an approximation of Wow.exe's).
 
 import { OPCODES } from "../generated/protocol.ts";
 import type { Lua } from "../lua/Lua.ts";
@@ -429,8 +429,8 @@ export class Calendar {
     fn("CalendarCanSendInvite", (vm) => { vm.pushBoolean(!this.#actionPending && !this.#throttled(this.#lastInvite, INVITE_THROTTLE_MS)); return 1; });
     fn("CalendarCanAddEvent", (vm) => { vm.pushBoolean(!this.#actionPending && !this.#throttled(this.#lastEvent, ADD_THROTTLE_MS)); return 1; });
     fn("CalendarEventInvite", (vm) => { const name = vm.toString(1); if (name !== undefined) this.#invite(name); return 0; });
-    // 0x5BCC70: a protected action (CanPerformAction 19); taint is not modelled, so it always goes through.
-    fn("CalendarAddEvent", () => { this.#addEvent(); return 0; });
+    // 0x5BCC70: a protected action (CanPerformAction 19): add-on code only inside a hardware event.
+    fn("CalendarAddEvent", () => { if (runtime.protectedActions.canPerform(19, "CalendarAddEvent")) this.#addEvent(); return 0; });
   }
 
   // ---------------------------------------------------------------- actions

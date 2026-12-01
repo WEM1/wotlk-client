@@ -5,6 +5,7 @@
 // (`lua_topointer`) identifies the object for the host functions.
 
 import { Lua, LuaError, LuaType } from "../lua/Lua.ts";
+import { ProtectedActions } from "./ProtectedActions.ts";
 import { Frame, FontObject, FontString, Region, Texture, isA, type ObjectType, type ScriptObject, type UiObject, type WidgetType } from "./objects.ts";
 import { Animator } from "./animations.ts";
 import type { XmlElement } from "./Xml.ts";
@@ -79,8 +80,12 @@ export class UiRuntime {
   /** Report errors here as they happen (the console in the browser, the test in Node). */
   onError: ((error: UiError) => void) | undefined;
 
+  /** What tainted code may do and the hardware event in progress (Wow.exe CanPerformAction). */
+  readonly protectedActions: ProtectedActions;
+
   constructor() {
     this.lua = Lua.create();
+    this.protectedActions = new ProtectedActions({ lua: this.lua, fireEvent: (event, ...args) => this.fireEvent(event, ...args) });
   }
 
   close(): void {

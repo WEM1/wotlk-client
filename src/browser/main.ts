@@ -389,6 +389,8 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       bindings = new Bindings(ui.runtime, bindingsXml, defaultKeys);
       bindings.setModifiers(() => inputState);
       bindings.install();
+      // Protected actions are allowed out of combat only (SetRegenEnabled, Wow.exe 0x524600).
+      ui.runtime.protectedActions.allowProtected = () => ((client.world.player.fields.get(UNIT_FIELDS.UNIT_FIELD_FLAGS) ?? 0) & 0x80000) === 0;
       // The account's and the character's keys (account data 2 and 3), once the character is in.
       bindings.attach(accountDataOf(client.session));
       // The account's and the character's CVars (account data 0 and 1).

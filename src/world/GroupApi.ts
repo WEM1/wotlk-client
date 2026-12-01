@@ -230,6 +230,8 @@ export function installGroupApi(runtime: UiRuntime, host: GroupApiHost): void {
   // SetRaidSubgroup(index, subgroup) (0x573b50): moves raid member `index` to group 1-8 (by name).
   fn("SetRaidSubgroup", (vm) => {
     if (vm.type(1) !== LuaType.Number || vm.type(2) !== LuaType.Number) return vm.raise("Usage: SetRaidSubgroup(index, subgroup)");
+    // A protected action (CanPerformAction 11, 0x5191C0): not from add-on code in combat.
+    if (!runtime.protectedActions.canPerform(11, "SetRaidSubgroup")) return 0;
     const subgroup = Math.round(vm.toNumber(2)!) - 1;
     if (subgroup < 0 || subgroup >= 8) return vm.raise("Usage: SetRaidSubgroup(index, subgroup)");
     const member = group()?.raid[Math.round(vm.toNumber(1)!) - 1];
@@ -239,6 +241,7 @@ export function installGroupApi(runtime: UiRuntime, host: GroupApiHost): void {
   // SwapRaidSubgroup(index1, index2) (0x573c90): two raid members of different groups trade places.
   fn("SwapRaidSubgroup", (vm) => {
     if (vm.type(1) !== LuaType.Number || vm.type(2) !== LuaType.Number) return vm.raise("Usage: SwapRaidSubgroup(index1, index2)");
+    if (!runtime.protectedActions.canPerform(11, "SwapRaidSubgroup")) return 0;
     const raid = group()?.raid ?? [];
     const [first, second] = [raid[Math.round(vm.toNumber(1)!) - 1], raid[Math.round(vm.toNumber(2)!) - 1]];
     if (first && second && first.subgroup !== second.subgroup) group()!.swapSubgroups(first.name, second.name);
