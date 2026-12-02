@@ -24,6 +24,7 @@ import { Calendar } from "./Calendar.ts";
 import { CreatureNames, unitView } from "./Units.ts";
 import { Melee, type CombatParticipant } from "./Melee.ts";
 import { CombatLog } from "./CombatLog.ts";
+import { makesUnitDied } from "./UnitDied.ts";
 import { AURA_FLAG, Auras } from "./Auras.ts";
 import { Threat } from "./Threat.ts";
 import { SpellLog } from "./SpellLog.ts";
@@ -1421,9 +1422,24 @@ export class WorldClient {
     if (block.values) {
       const changed = new Set<number>();
       const flagsBefore = object.fields.get(F.UNIT_FIELD_FLAGS) ?? 0;
+      const healthBefore = created ? undefined : object.fields.get(F.UNIT_FIELD_HEALTH);
       for (const [field, value] of block.values) {
         if (object.fields.get(field) !== value) changed.add(field);
         object.fields.set(field, value);
+      }
+      // A unit that died: the client's own UNIT_DIED entry, no source, the unit as destination (UnitDied.ts).
+      const isUnit = object.type === TYPE_ID.unit || object.type === TYPE_ID.player;
+      if (isUnit && changed.has(F.UNIT_FIELD_HEALTH) && makesUnitDied({
+        healthBefore, healthAfter: object.fields.get(F.UNIT_FIELD_HEALTH),
+        isPlayer: object.type === TYPE_ID.player,
+        creatureTypeFlags: object.type === TYPE_ID.unit ? this.creatures.get(object.fields.get(3) ?? 0, block.guid)?.typeFlags : undefined,
+      })) {
+        const none = this.#participant(0n), dead = this.#participant(block.guid);
+        this.combatLog.add({
+          timestamp: Date.now() / 1000, event: "UNIT_DIED", params: [],
+          source: { guid: combatGuid(none.guid), name: none.name, flags: none.flags },
+          dest: { guid: combatGuid(dead.guid), name: dead.name, flags: dead.flags },
+        });
       }
       // A unit the player owns (its UNIT_FIELD_CHARMEDBY, else UNIT_FIELD_SUMMONEDBY) gaining or losing
       // UNIT_FLAG_PET_IN_COMBAT (0x800): the pet's attack state (IsPetAttackActive) and PET_ATTACK_START /
