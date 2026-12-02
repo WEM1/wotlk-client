@@ -70,17 +70,22 @@ export interface AutomationView {
  * `hits(x, y)`: the world pick there is the object. Screen points are interface units (768 high).
  */
 export function reachablePoint(middle: { x: number; y: number }, width: number, free: (x: number, y: number) => boolean,
-  hits: (x: number, y: number) => boolean, step = 24): { x: number; y: number } | undefined {
+  hits: (x: number, y: number) => boolean, step = 32, limit = 120): { x: number; y: number } | undefined {
   if (free(middle.x, middle.y)) return middle;
-  let best: { x: number; y: number; d: number } | undefined;
+  // Nearest first, and stop at the first: a world pick tests the models' triangles, and a few hundred
+  // of them over a large chest held the page past its answer time (Forge live run c9cd0f4a2145).
+  const points: { x: number; y: number; d: number }[] = [];
   for (let y = step / 2; y < 768; y += step) {
-    for (let x = step / 2; x < width; x += step) {
-      const d = Math.hypot(x - middle.x, y - middle.y);
-      if (best && d >= best.d) continue;
-      if (free(x, y) && hits(x, y)) best = { x, y, d };
-    }
+    for (let x = step / 2; x < width; x += step) points.push({ x, y, d: Math.hypot(x - middle.x, y - middle.y) });
   }
-  return best && { x: best.x, y: best.y };
+  points.sort((a, b) => a.d - b.d);
+  let picks = 0;
+  for (const point of points) {
+    if (!free(point.x, point.y)) continue;
+    if (hits(point.x, point.y)) return { x: point.x, y: point.y };
+    if (++picks >= limit) break;
+  }
+  return undefined;
 }
 
 interface Entry { seq: number; t: number }

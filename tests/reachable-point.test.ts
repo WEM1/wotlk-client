@@ -24,3 +24,14 @@ test("reachable point: none when the object shows only under the window", () => 
   const small = (x: number, y: number) => Math.hypot(x - 580, y - 420) < 40;
   assert.equal(reachablePoint({ x: 580, y: 420 }, 1160, free, small), undefined);
 });
+
+test("reachable point: nearest first, and a bounded number of world picks", () => {
+  let picks = 0;
+  const never = () => { picks++; return false; };
+  assert.equal(reachablePoint({ x: 580, y: 420 }, 1160, free, never), undefined);
+  assert.ok(picks <= 120, `${picks} picks`);
+  picks = 0;
+  const chest = (x: number, y: number) => { picks++; return x >= 200 && x <= 1000 && y >= 100 && y <= 700; };
+  reachablePoint({ x: 580, y: 420 }, 1160, free, chest);
+  assert.equal(picks, 1, "the first free point nearest the middle already shows the chest");
+});
