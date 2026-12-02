@@ -71,6 +71,27 @@ time, date, difftime = os.time, os.date, os.difftime
 function wipe(t) for k in pairs(t) do t[k] = nil end return t end
 table.wipe = wipe
 
+-- getglobal (Wow.exe 0x816910): lua_isstring on the name (a number counts), then lua_getfield on the
+-- globals table, so the key is the name as a string; anything else gives nil.
+-- setglobal (0x8168d0): luaL_checkstring on the name, lua_settop(2), lua_setfield on the globals.
+do
+  local type, tostring, error, select = type, tostring, error, select
+  local G = _G
+  function getglobal(name)
+    local kind = type(name)
+    if kind ~= "string" and kind ~= "number" then return nil end
+    return G[tostring(name)]
+  end
+  function setglobal(...)
+    local name, value = ...
+    local kind = type(name)
+    if kind ~= "string" and kind ~= "number" then
+      error("bad argument #1 to 'setglobal' (string expected, got " .. (select("#", ...) == 0 and "no value" or kind) .. ")", 2)
+    end
+    G[tostring(name)] = value
+  end
+end
+
 function strtrim(s, chars)
   chars = chars and ("[" .. chars:gsub("[%]%^%-%%]", "%%%0") .. "]") or "%s"
   return (s:gsub("^" .. chars .. "+", ""):gsub(chars .. "+$", ""))
