@@ -57,7 +57,8 @@ export interface OpenLockSpell { id: number; effects: { effect: number; miscValu
 export interface GameObjectsHost {
   session: SessionPort;
   object(guid: bigint): WorldObject | undefined;
-  player(): WorldObject | undefined;
+  /** The player (its unit fields: flags for combat and stuns). */
+  player(): { readonly fields: ReadonlyMap<number, number> } | undefined;
   playerDead(): boolean;
   /** Lock.dbc (set once the world tables are there). */
   lock?(id: number): LockRecord | undefined;

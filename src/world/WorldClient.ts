@@ -477,7 +477,9 @@ export class WorldClient {
     this.gameObjects = new GameObjects({
       session,
       object: (guid) => this.world.objects.get(guid),
-      player: () => this.world.objects.get(this.world.player.guid),
+      // The player is not in world.objects (#apply keeps it apart): its own record (Forge live run
+      // d3b1f02fedb8: looked up there, CanUse saw no player and refused every object).
+      player: () => this.world.player,
       playerDead: () => this.world.player.fields.get(F.UNIT_FIELD_HEALTH) === 0,
       lock: (id) => this.lockRecord?.(id),
       knownSpells: () => [...this.spells.known].flatMap((id) => {
