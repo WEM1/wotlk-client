@@ -11,6 +11,7 @@ import { combatText } from "./CombatText.ts";
 import { Death } from "./Death.ts";
 import { Trainer } from "./Trainer.ts";
 import { Merchant } from "./Merchant.ts";
+import { Trade } from "./Trade.ts";
 import { Quests } from "./Quests.ts";
 import { formatText, Loot } from "./Loot.ts";
 import { GameObjects, type LockRecord } from "./GameObjects.ts";
@@ -161,6 +162,7 @@ export class WorldClient {
   readonly lootRolls: LootRolls;
   readonly quests: Quests;
   readonly merchant: Merchant;
+  readonly trade: Trade;
   readonly trainer: Trainer;
   readonly death: Death;
   readonly auras: Auras;
@@ -448,7 +450,7 @@ export class WorldClient {
       }),
     });
     this.inventory = new Inventory(this.world);
-    this.cursor = new ItemCursor({ session, inventory: this.inventory, emit: (event, ...args) => this.emit(event, ...args), bonding: (entry) => this.itemCache.get(entry)?.bonding });
+    this.cursor = new ItemCursor({ session, inventory: this.inventory, emit: (event, ...args) => this.emit(event, ...args), bonding: (entry) => this.itemCache.get(entry)?.bonding, lockedElsewhere: (location) => this.trade.holds(location) });
     this.items = new Items({ world: this.world, inventory: this.inventory, emit: (event, ...args) => this.emit(event, ...args) });
     this.itemCache = new ItemCache({
       session, emit: (event, ...args) => this.emit(event, ...args),
@@ -538,6 +540,21 @@ export class WorldClient {
         await Promise.all([this.items.want(items), ...items.map((item) => this.itemCache.load(item))]);
       },
       log: (message, error) => this.log(message, error),
+    });
+    this.trade = new Trade({
+      session, emit: (event, ...args) => this.emit(event, ...args), text: (name) => this.text?.(name),
+      message: (index, ...args) => { this.gameMessage(index, ...args); },
+      setNpc: (guid) => { this.world.npc = guid; if (guid !== undefined) this.world.resolveUnit?.(guid); },
+      whenNamed: (guid, then) => this.chat.whenNamed(guid, then),
+      playerInSight: (guid) => this.world.objects.get(guid)?.type === TYPE_ID.player,
+      dead: () => (this.world.player.fields.get(F.UNIT_FIELD_HEALTH) ?? 1) === 0,
+      money: () => this.world.player.fields.get(F.PLAYER_FIELD_COINAGE) ?? 0,
+      cvar: (name) => this.cvar?.(name),
+      lockChanged: (location) => {
+        if ("inventory" in location) this.emit("ITEM_LOCK_CHANGED", location.inventory);
+        else this.emit("ITEM_LOCK_CHANGED", location.bag, location.slot);
+      },
+      now: () => performance.now(),
     });
     this.trainer = new Trainer({
       session, emit: (event, ...args) => this.emit(event, ...args),

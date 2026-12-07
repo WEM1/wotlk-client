@@ -24,10 +24,10 @@
 // PetAttack, CastPetAction, TogglePetAutocast (2); RunMacro, RunMacroText, StopMacro (3);
 // SetRaidSubgroup, SwapRaidSubgroup (11); CreateMacro, EditMacro, DeleteMacro (12); SetBinding,
 // LoadBindings (13); PickupAction, PlaceAction, PickupSpell, PickupMacro, ChangeActionBarPage (14);
-// CalendarAddEvent (19); AutoEquipCursorItem, EquipCursorItem (22).
+// AcceptTrade, CancelTradeAccept (7); CalendarAddEvent (19); AutoEquipCursorItem, EquipCursorItem (22).
 // Not checked: the movement functions this client does not implement. CastSpell, CastSpellByName and
 // CastSpellByID are protected by Wow.exe's Lua VM itself, not by CanPerformAction, and are not checked
-// either. AcceptTrade (7) is a stub: trading is not built.
+// either.
 
 import type { Lua } from "../lua/Lua.ts";
 

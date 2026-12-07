@@ -52,6 +52,8 @@ import type { Threat } from "./Threat.ts";
 import type { Loot } from "./Loot.ts";
 import type { Quests } from "./Quests.ts";
 import type { Merchant } from "./Merchant.ts";
+import type { Trade } from "./Trade.ts";
+import { installTradeApi } from "./TradeApi.ts";
 import { installTrainerApi, type Trainer } from "./Trainer.ts";
 import type { Death } from "./Death.ts";
 import { WorldMap } from "./WorldMap.ts";
@@ -96,6 +98,8 @@ export interface WorldHost extends CommonHost {
   readonly quests?: Quests;
   /** The vendor's window. */
   readonly merchant?: Merchant;
+  /** Trading with another player. */
+  readonly trade?: Trade;
   /** The trainer's window. */
   readonly trainer?: Trainer;
   /** Death, release and resurrection. */
@@ -194,7 +198,7 @@ const CLASS_ROLES: Readonly<Record<string, readonly [boolean, boolean, boolean]>
 
 /** Engine actions of game systems outside Milestone 1, named directly by FrameXML handlers. */
 export const WORLD_ACTIONS_NOT_IN_M1 = Object.freeze([
-  "AcceptTrade", "CancelTrade", "GuildRoster", "QueryGuildEventLog", "LeaveBattlefield", "RequestBattlefieldScoreData",
+  "GuildRoster", "QueryGuildEventLog", "LeaveBattlefield", "RequestBattlefieldScoreData",
   "VehicleAimUpStart", "VehicleAimUpStop", "VehicleAimDownStart", "VehicleAimDownStop", "SignPetition", "OfferPetition",
   "TurnInGuildCharter", "RefreshLFGList", "CancelSkillUps", "DropCursorMoney", "SetupFullscreenScale",
 ]);
@@ -387,6 +391,21 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
     if (!a || !b) return undefined;
     if (a === b) return 5;
     return reaction(tables, a.fields.get(F.UNIT_FIELD_FACTIONTEMPLATE) ?? 0, b.fields.get(F.UNIT_FIELD_FACTIONTEMPLATE) ?? 0);
+  };
+  /**
+   * Whether two players may trade (0x729b30): neither charms anything (UNIT_FIELD_CHARM) and their
+   * faction templates are of one group (FactionTemplate.dbc field 3; either unknown counts as one),
+   * and the player cannot attack the other (as UnitCanAttack answers).
+   */
+  const sameSide = (a: UnitState | undefined, b: UnitState | undefined): boolean => {
+    if (!a || !b || a === b) return false;
+    const charm = (unit: UnitState) => (unit.fields.get(F.UNIT_FIELD_CHARM) ?? 0) | (unit.fields.get(F.UNIT_FIELD_CHARM + 1) ?? 0);
+    if (charm(a) !== 0 || charm(b) !== 0) return false;
+    const group = (unit: UnitState) => tables.template(unit.fields.get(F.UNIT_FIELD_FACTIONTEMPLATE) ?? 0)?.group;
+    const [ga, gb] = [group(a), group(b)];
+    if (ga !== undefined && gb !== undefined && ga !== gb) return false;
+    const r = reactionOf(a, b);
+    return !(r !== undefined && r <= 4 && !(isPlayer(a) && isPlayer(b) && r === 4));
   };
   fn("UnitIsUnit", (vm) => {
     const a = unitAt(vm, 1);
@@ -1399,8 +1418,6 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   // Constants the client registers for secure code: nothing to do outside the native engine.
   fn("RegisterStaticConstants", nothing);
 
-  fn("GetPlayerTradeMoney", zero);
-  fn("GetTargetTradeMoney", zero);
   // The race's own language (ChrRaces base language, named in Languages.dbc): what /say speaks.
   fn("GetDefaultLanguage", (vm) => {
     const id = characters.raceLanguage(world.player.race);
@@ -1777,7 +1794,19 @@ export function installWorldApi(runtime: UiRuntime, host: WorldHost): void {
   installItemApi(runtime, {
     world, items: host.items, cache: host.itemCache, spells: host.spells, tables, characters, inventoryTypes: host.engine.inventoryTypes, inventory: host.inventory, cursor: host.cursor, ...(host.macros ? { macros: host.macros } : {}),
     send: (opcode, payload) => host.send(opcode, payload), ...(host.loot ? { loot: host.loot } : {}), ...(host.merchant ? { merchant: host.merchant } : {}),
+    ...(host.trade ? { trade: host.trade } : {}),
   });
+  if (host.trade) {
+    installTradeApi(runtime, {
+      trade: host.trade, cursor: host.cursor, inventory: host.inventory, cache: host.itemCache,
+      guidOf: (token) => world.guidOf(token), playerGuid: () => world.player.guid, playerLevel: () => world.player.level,
+      playerInSight: (guid) => world.objects.get(guid)?.type === TYPE_ID.player,
+      dead: () => (world.player.fields.get(F.UNIT_FIELD_HEALTH) ?? 1) === 0,
+      sameSide: (guid) => sameSide(world.player, world.resolveUnit?.(guid)),
+      icon: (entry) => { const record = host.items.records.get(entry); if (!record) void host.items.want([entry]); return record?.icon || undefined; },
+      spellName: (id) => { const record = host.spells.records.get(id); if (!record) void host.spells.want([id]); return record?.name; },
+    });
+  }
   // Logout (game menu), Exit Game and their countdown dialogs (src/world/Logout.ts).
   const logout = host.logout;
   fn("Logout", () => { logout?.request(false); return 0; });

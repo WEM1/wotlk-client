@@ -9,6 +9,7 @@
 import { macroIdOf, type Macros } from "./Macros.ts";
 import type { Loot } from "./Loot.ts";
 import type { Merchant } from "./Merchant.ts";
+import type { Trade } from "./Trade.ts";
 import type { CharacterTables } from "../data/CharacterTables.ts";
 import { itemQualityColor, type WorldTables } from "../data/WorldTables.ts";
 import { clientBoolean } from "../ui/methods.ts";
@@ -67,6 +68,8 @@ export interface ItemApiHost {
   readonly loot?: Loot;
   /** The vendor's window (src/world/Merchant.ts). */
   readonly merchant?: Merchant;
+  /** Trading (src/world/Trade.ts): the trade window's tooltips. */
+  readonly trade?: Trade;
 }
 
 /** The item id in an item link or item string ("item:6948:…"), or a plain id. */
@@ -565,6 +568,19 @@ export function installItemApi(runtime: UiRuntime, host: ItemApiHost): void {
     const entry = merchant?.buybackItems()[(vm.toNumber(2) ?? 0) - 1];
     const object = entry ? inventory.item(entry.guid) : undefined;
     return object ? content(object.entry, asInstance(object)) : undefined;
+  });
+
+  // GameTooltip:SetTradePlayerItem(index) (0x62eff0): the player's item in the slot, as a bag item's;
+  // SetTradeTargetItem(index) (0x62f1e0): the other player's, from the update's durability.
+  const trade = host.trade;
+  setTooltipContent(runtime, "SetTradePlayerItem", (vm) => {
+    const held = trade?.playerSlots[(vm.toNumber(2) ?? 0) - 1];
+    const item = held && inventory.item(held.guid);
+    return item ? content(item.entry, asInstance(item)) : undefined;
+  });
+  setTooltipContent(runtime, "SetTradeTargetItem", (vm) => {
+    const item = trade?.sides[1][(vm.toNumber(2) ?? 0) - 1];
+    return item ? content(item.entry, { durability: item.durability, maxDurability: item.maxDurability, flags: 0 }) : undefined;
   });
 
   setTooltipContent(runtime, "SetLootItem", (vm) => {

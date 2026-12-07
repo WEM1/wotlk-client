@@ -36,6 +36,8 @@ export interface ItemCursorHost {
   emit(event: string, ...args: (string | number | undefined)[]): void;
   /** An item's template bonding (2: bind on equip), when its template is known. */
   bonding?(entry: number): number | undefined;
+  /** Whether an item is locked elsewhere: in a trade slot (Trade.ts; its lock bit stays set, 0x513770 clears it). */
+  lockedElsewhere?(location: ItemLocation): boolean;
 }
 
 /**
@@ -81,9 +83,9 @@ export class ItemCursor {
     return "inventory" in location ? this.#host.inventory.slot(location.inventory - 1) : this.#host.inventory.bagItem(location.bag, location.slot);
   }
 
-  /** Whether a location is the held item's own (shown locked). */
+  /** Whether a location is the held item's own or lies in a trade slot (shown locked). */
   isLocked(location: ItemLocation): boolean {
-    return this.held !== undefined && same(this.held.location, location);
+    return (this.held !== undefined && same(this.held.location, location)) || this.#host.lockedElsewhere?.(location) === true;
   }
 
   /** A spell (type 0) or an item (0x80) onto the cursor; whatever it held goes back first (0x519280). */
@@ -100,7 +102,7 @@ export class ItemCursor {
     const held = this.held;
     if (!held) {
       const item = this.itemAt(location);
-      if (!item) return;
+      if (!item || this.#host.lockedElsewhere?.(location)) return;
       this.#hold({ location, item });
       return;
     }

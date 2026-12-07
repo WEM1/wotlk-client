@@ -329,7 +329,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       nearest: (mode, reverse) => controls.nearest?.(mode, reverse),
       setFocus: (guid) => client.setFocus(guid), cvar: (name) => cvars.get(name),
       interact: (guid) => controls.interact?.(guid),
-      combatLog: client.combatLog, melee: client.melee, auras: client.auras, threat: client.threat, loot: client.loot, lootRolls: client.lootRolls, quests: client.quests, merchant: client.merchant, trainer: client.trainer, death: client.death, position: () => client.position,
+      combatLog: client.combatLog, melee: client.melee, auras: client.auras, threat: client.threat, loot: client.loot, lootRolls: client.lootRolls, quests: client.quests, merchant: client.merchant, trade: client.trade, trainer: client.trainer, death: client.death, position: () => client.position,
       playerMoveFlags: () => client.playerMoveFlags?.() ?? 0,
       unitMoving: (guid) => {
         const object = client.world.objects.get(guid);

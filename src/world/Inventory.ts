@@ -50,6 +50,18 @@ export class Inventory {
     };
   }
 
+  /**
+   * Whether an item object is a bag (TYPEMASK_CONTAINER 0x4 in OBJECT_FIELD_TYPE) and whether one of
+   * its slots holds an item (CONTAINER_FIELD_SLOT_1 on, CONTAINER_FIELD_NUM_SLOTS of them).
+   */
+  container(guid: bigint): { empty: boolean } | undefined {
+    const fields = this.#world.items.get(guid);
+    if (!fields || ((fields.get(O.OBJECT_FIELD_TYPE) ?? 0) & 0x4) === 0) return undefined;
+    const size = fields.get(C.CONTAINER_FIELD_NUM_SLOTS) ?? 0;
+    for (let slot = 0; slot < size; slot++) if (guidAt(fields, C.CONTAINER_FIELD_SLOT_1 + slot * 2) !== 0n) return { empty: false };
+    return { empty: true };
+  }
+
   /** How many slots a bag has: the backpack 16, a worn bag its container's count, an empty bag slot 0. */
   bagSize(bag: number): number {
     if (bag === BACKPACK) return INVENTORY.backpackSize;
