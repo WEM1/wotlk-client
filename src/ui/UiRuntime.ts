@@ -151,6 +151,7 @@ export class UiRuntime {
         vm.pushFunction((lua) => lua.raise(`${type}:${name} is not implemented in wotlk-client`));
         vm.setField(-2, name);
         added.push(`${type}:${name}`);
+        this.notImplemented.add(`${type}:${name}`);
       }
       vm.pop(2);
     }
@@ -293,7 +294,15 @@ export class UiRuntime {
   setGlobalFunction(name: string, fn: (vm: Lua) => number): void {
     this.lua.setGlobalFunction(name, fn);
     this.#globalBodies.set(name, fn);
+    this.notImplemented.delete(name);
   }
+
+  /**
+   * The globals (`name`) and methods (`Type:name`) that only have the body raising "not implemented
+   * in wotlk-client" (src/client/ClientApi.ts). They exist in Lua, so the API gap scan and the ledger
+   * (tools/api-ledger.ts) read this list to count them as missing.
+   */
+  readonly notImplemented = new Set<string>();
 
   /** The globals that got a host function, in install order. */
   globalFunctionNames(): string[] {

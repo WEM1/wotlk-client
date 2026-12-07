@@ -66,6 +66,7 @@ export function installMissingGlobals(runtime: UiRuntime, names: ReadonlyMap<str
     lua.pop(1);
     if (!absent) continue;
     runtime.setGlobalFunction(name, (vm) => vm.raise(`${name} is not implemented in wotlk-client`));
+    runtime.notImplemented.add(name);
     filled.push(name);
   }
   return filled;

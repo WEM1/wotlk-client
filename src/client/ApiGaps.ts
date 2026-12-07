@@ -80,7 +80,8 @@ export function apiGaps(runtime: UiRuntime, sources: ReadonlyMap<string, string>
     end
     __AGENT_NAMES = nil
     return table.concat(found, "\\n")`);
-  const have = new Set(String(present.values?.[0] ?? "").split("\n"));
+  // A global whose only body raises "not implemented" (ClientApi.ts) is still missing.
+  const have = new Set(String(present.values?.[0] ?? "").split("\n").filter((name) => !runtime.notImplemented.has(name)));
   const known = runtime.methodNames();
   const sorted = (gaps: Gap[]) => gaps.sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name));
   return {

@@ -260,6 +260,10 @@ test("a function the native client has but this one lacks raises a named error",
   assert.deepEqual(filled, ["NotYetBuilt"]);
   assert.equal(evaluate(ui, "type(NotYetBuilt), Present()"), "function");
   assert.throws(() => ui.runtime.lua.run("NotYetBuilt()", "=test"), /NotYetBuilt is not implemented in wotlk-client/);
+  // The gap scan and the ledger count it as missing; a later real body takes it off the list.
+  assert.deepEqual([...ui.runtime.notImplemented], ["NotYetBuilt"]);
+  ui.runtime.setGlobalFunction("NotYetBuilt", () => 0);
+  assert.equal(ui.runtime.notImplemented.size, 0);
 });
 
 test("each file of an add-on gets its name and one shared table (FrameScript_ExecuteBuffer 0x818E50)", async () => {
@@ -287,6 +291,7 @@ test("a widget method the native client has but this one lacks raises a named er
   assert.ok(added.includes("Frame:NotYetBuiltMethod") && added.includes("Button:NotYetBuiltMethod"));
   assert.ok(!added.some((pair) => pair.endsWith(":Show")), "an existing method stays");
   assert.ok(!added.includes("Frame:OnlyOnTextures"));
+  assert.ok(ui.runtime.notImplemented.has("Frame:NotYetBuiltMethod") && !ui.runtime.notImplemented.has("Frame:Show"));
   assert.throws(() => ui.runtime.lua.run('local f = CreateFrame("Frame") f:NotYetBuiltMethod()', "=test"),
     /Frame:NotYetBuiltMethod is not implemented in wotlk-client/);
 });

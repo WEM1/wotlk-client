@@ -48,7 +48,11 @@ const gapsResponse = await fetch(`http://${config.host}:${config.port}/v1/dev/ag
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ command: "gaps", args: { all: true }, timeoutMs: 60000 }),
 });
-const uses = ((await gapsResponse.json()) as { result: { uses: { globals: Record<string, number>; methods: Record<string, number> } } }).result.uses;
+const gapsResult = ((await gapsResponse.json()) as { result: { uses: { globals: Record<string, number>; methods: Record<string, number> }; notImplemented: string[] } }).result;
+const uses = gapsResult.uses;
+// Globals (`name`) and methods (`Type:name`) whose only body raises "not implemented" (src/client/ClientApi.ts):
+// they exist in Lua but count as missing.
+const notImplemented = new Set(gapsResult.notImplemented);
 const globals = new Set<string>(JSON.parse((await lua(`local t = {} for k, v in pairs(_G) do if type(v) == "function" then t[#t + 1] = string.format("%q", k) end end
   for _, lib in ipairs({ "bit", "math", "table", "string", "coroutine" }) do if type(_G[lib]) == "table" then for k, v in pairs(_G[lib]) do if type(v) == "function" then t[#t + 1] = string.format("%q", lib .. "." .. k) end end end end
   return "[" .. table.concat(t, ",") .. "]"`))[0] as string) as string[]);
@@ -65,6 +69,8 @@ const PROBES: Record<string, string> = {
   Path: 'CreateFrame("Frame"):CreateAnimationGroup():CreateAnimation("Path")',
   ControlPoint: 'CreateFrame("Frame"):CreateAnimationGroup():CreateAnimation("Path"):CreateControlPoint()',
 };
+// The object type each probe makes, where it differs from the kind (notImplemented names the type).
+const PROBE_TYPES: Record<string, string> = { Region: "Texture" };
 const methods = new Map<string, Set<string> | undefined>();
 for (const [kind, expression] of Object.entries(PROBES)) {
   try {
@@ -88,10 +94,10 @@ for (const table of tables) {
     if (kind === "global") {
       const key = library ? `${library}.${name}` : name;
       if (glue !== (screen === "glue")) status = "unchecked";
-      else status = !globals.has(key) ? "missing" : stubs.has(name) ? "stub" : cited(address) ? "traced" : "built";
+      else status = !globals.has(key) || (!library && notImplemented.has(name)) ? "missing" : stubs.has(name) ? "stub" : cited(address) ? "traced" : "built";
     } else {
       const have = methods.get(kind);
-      status = !have ? "unchecked" : !have.has(name) ? "missing" : cited(address) ? "traced" : "built";
+      status = !have ? "unchecked" : !have.has(name) || notImplemented.has(`${PROBE_TYPES[kind] ?? kind}:${name}`) ? "missing" : cited(address) ? "traced" : "built";
     }
     const counted = kind === "global" ? (library ? 0 : uses.globals[name]) : uses.methods[name];
     rows.push({ table: table.table, kind, glue, name, address, status, uses: counted ?? -1 });
